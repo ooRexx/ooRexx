@@ -37,7 +37,10 @@
 
 .NOTPARALLEL:
 
+SUBDIRS			= doc
+DIST_SUBDIRS 	= doc
+
 MAINTAINERCLEANFILES 	= Makefile.in *~
 
-EXTRA_DIST = *.rex *.pdf
+EXTRA_DIST = *.rex
 
