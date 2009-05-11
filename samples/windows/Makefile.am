@@ -37,10 +37,8 @@
 
 .NOTPARALLEL:
 
-SUBDIRS			= api ole oodialog rexutils winsystem wsh
-DIST_SUBDIRS            = api ole oodialog rexutils winsystem wsh
+SUBDIRS			= api misc ole oodialog rexutils winsystem wsh
+DIST_SUBDIRS            = api misc ole oodialog rexutils winsystem wsh
 
 MAINTAINERCLEANFILES 	= Makefile.in *~
-
-EXTRA_DIST = *.rex
 
