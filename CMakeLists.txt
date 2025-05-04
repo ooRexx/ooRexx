@@ -45,10 +45,10 @@ if (APPLE)
     cmake_minimum_required (VERSION 3.12)
 else ()
     # for other platforms
-    cmake_minimum_required (VERSION 2.8.12)
+    cmake_minimum_required (VERSION 3.5)
 endif ()
 # CMP0091 introduced in 3.15 must stay OLD for our /MD -> /MT hack to work
-cmake_policy(VERSION 2.8...3.3)
+cmake_policy(VERSION 2.8...3.5)
 
 # must come before the project command
 # 10.13.6 High Sierra is the minimum system supported

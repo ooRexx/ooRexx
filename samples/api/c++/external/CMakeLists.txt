@@ -1,6 +1,6 @@
 #/*----------------------------------------------------------------------------*/
 #/*                                                                            */
-#/* Copyright (c) 2021 Rexx Language Association. All rights reserved.         */
+#/* Copyright (c) 2025 Rexx Language Association. All rights reserved.         */
 #/*                                                                            */
 #/* This program and the accompanying materials are made available under       */
 #/* the terms of the Common Public License v1.0 which accompanies this         */
@@ -43,9 +43,9 @@ if (APPLE)
     cmake_minimum_required (VERSION 3.12)
 else()
 #for other platforms
-    cmake_minimum_required (VERSION 2.8.12)
+    cmake_minimum_required (VERSION 3.5)
 endif()
-cmake_policy(VERSION 2.8...3.3)
+cmake_policy(VERSION 2.8...3.5)
 
 #/*----------------------------------------------------------------------------*/
 #/* Project settings                                                           */
