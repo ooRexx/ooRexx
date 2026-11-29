@@ -49,7 +49,7 @@
 ::CONSTANT UsaDate "MM/dd/yy"
 ::CONSTANT LongUsaDate "MM/dd/yyyy"
 ::CONSTANT CivilTime "h:mmtt"
-::CONSTANT NormalTime "hh:mm:ss"
+::CONSTANT NormalTime "HH:mm:ss"
 ::CONSTANT LongTime "HH:mm:ss.ffffff"
 ::CONSTANT OrdinalDate "yyyy'-'ddd"
 ::CONSTANT WeekNumberDate "yyyy'-W'ww'-'D"
@@ -146,7 +146,7 @@
      -- a number of the template operations are multi character
      -- with the first character repeated. If one of these, get the expanded
      -- operation
-     if type~matchChar(1, 'dDfhHkmMstywz') then do
+     if type~matchChar(1, 'dDfhHmMstywz') then do
        operation = self~getPattern
      end
      -- the operations are broken into categories for clarity
@@ -926,51 +926,46 @@
 
   select case(type)
     -- The offset as a signed number with no leading zeros
+    -- offsets can go up to 15 hours either way, the range that .DateTime accepts
     when "z" then do
-      self~offset = self~getSignedVariableNumber(2, 0, 12) * 60
+      offset = self~getSignedVariableNumber(2, 0, 15) * 60
     end
     -- The the offset as a signed two digit number
     when "zz" then do
-      self~offset = self~getSignedFixedNumber(2, 0, 12) * 60
+      offset = self~getSignedFixedNumber(2, 0, 15) * 60
     end
     -- The offset as "hhmm"
     when "zzz" then do
+      -- get the sign on its own, since the hours can be zero ("-0030")
+      sign = self~getSign
       -- get the hours part and convert it to minutes
-      base = self~getSignedFixedNumber(2, 0, 12) * 60
-      -- now add in the minutes part, respecting the sign
-      minutes = self~getFixedNumber(2, 0, 59)
-      -- respect the sign here. If the offset is negative, we need to subtract the minutes
-      if base < 0 then do
-        base -= minutes
-      end
-      else do
-        base += minutes
-      end
-      self~offset = base
+      base = self~getFixedNumber(2, 0, 15) * 60
+      -- now add in the minutes part and apply the sign
+      offset = (base + self~getFixedNumber(2, 0, 59)) * sign
     end
     -- The offset as "hh:mm", where ":" is the defined time separator
     when "zzzz" then do
+      -- get the sign on its own, since the hours can be zero ("-00:30")
+      sign = self~getSign
       -- get the hours part and convert it to minutes
-      base = self~getSignedFixedNumber(2, 0, 12) * 60
+      base = self~getFixedNumber(2, 0, 15) * 60
       -- allow for a time separator
       if \self~checkChar(self~formats~timeSeparator) then do
         self~parsingError
       end
-      -- now add in the minutes part, respecting the sign
-      minutes = self~getFixedNumber(2, 0, 59)
-      -- respect the sign here. If the offset is negative, we need to subtract the minutes
-      if base < 0 then do
-        base -= minutes
-      end
-      else do
-        base += minutes
-      end
-      self~offset = base
+      -- now add in the minutes part and apply the sign
+      offset = (base + self~getFixedNumber(2, 0, 59)) * sign
     end
     otherwise do
       self~templateError(type)
     end
   end
+
+  -- "+15:30" passes the checks above, but is out of range for .DateTime
+  if offset~abs > 900 then do
+    self~parsingError
+  end
+  self~offset = offset
 
 
 -- parse an expected time separator
@@ -1023,7 +1018,9 @@
 -- create a DateTime instance from the parsed off information, raising errors
 -- if there is a conflict
 ::METHOD createDate
-  use local today
+  -- date is the string being parsed, so the YYYYMMDD string and the
+  -- other temporaries must be local (parsingError shows date)
+  use local today yearDate pivot previousYear dateString timeString resultDate
 
   -- we will likely need some information from the current date, get it upfront
   today = .DateTime~new
@@ -1101,12 +1098,20 @@
       yearDate = .DateTime~new(year, 1, 1)
 
       yearDate = yearDate~addDays(ordinal - 1)
+      -- week 53 of a year that only has 52 weeks lands in week 1 of the next one
+      if yearDate~weekNumber \= weekNumber then do
+        self~parsingError
+      end
       month = yearDate~month
       day = yearDate~day
       -- we'll now pretend this was never specified
       ordinal = .nil
       weekNumber = .nil
       weekDay = .nil
+    end
+    -- a year alone does not give a date ("yyyy")
+    else do
+      self~parsingError
     end
   end
 
@@ -1127,8 +1132,8 @@
   -- at this point, we should have all of the bits we need, so
   -- create a .DateTime object from this
 
-  date = right(year, 4, '0')||right(month, 2, '0')||right(day, 2, '0')
-  time = right(hours, 2, '0')||":"||right(minutes, 2, '0')||":"||right(seconds, 2, '0')||"."||right(fraction, 6, '0')
+  dateString = right(year, 4, '0')||right(month, 2, '0')||right(day, 2, '0')
+  timeString = right(hours, 2, '0')||":"||right(minutes, 2, '0')||":"||right(seconds, 2, '0')||"."||right(fraction, 6, '0')
 
   -- needed because of the size of the values involved
   numeric digits 18
@@ -1139,7 +1144,7 @@
   end
 
   -- get this as a basedate value using the local time then create the date object using the offset
-  resultDate = .DateTime~new(date('F', date, 'S') + time("F", time, "L"), offset % 60000000)
+  resultDate = .DateTime~new(date('F', dateString, 'S') + time("F", timeString, "L"), offset % 60000000)
 
   -- now that we have this, see if there are any dangling elements to process
   if weekDay \= .nil, weekDay \= resultDate~weekDay then do
@@ -1304,7 +1309,7 @@
     when "H" then do
       -- we can't use this directly, since a zero value is expressed as
       -- twelve and values greater than 12 need to be adjusted backwards
-      if hours > 11 then do
+      if hours > 12 then do
         hours -= 12
       end
       else if hours < 1 then do
