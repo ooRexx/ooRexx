@@ -302,8 +302,13 @@
 
 -- perform the parsing operation
 ::METHOD parse
+  expose date datePosition
   -- process the template operation
   self~processTemplate
+  -- the whole date string must have been used by the template
+  if datePosition <= date~length then do
+    self~parsingError
+  end
   -- and create a completed date object from the parsed information
   return self~createDate
 
