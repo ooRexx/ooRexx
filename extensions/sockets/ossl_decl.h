@@ -1,0 +1,284 @@
+/*----------------------------------------------------------------------------*/
+/*                                                                            */
+/* Copyright (c) 2026 Rexx Language Association. All rights reserved.         */
+/*                                                                            */
+/* This program and the accompanying materials are made available under       */
+/* the terms of the Common Public License v1.0 which accompanies this         */
+/* distribution. A copy is also available at the following address:           */
+/* https://www.oorexx.org/license.html                                        */
+/*                                                                            */
+/* Redistribution and use in source and binary forms, with or                 */
+/* without modification, are permitted provided that the following            */
+/* conditions are met:                                                        */
+/*                                                                            */
+/* Redistributions of source code must retain the above copyright             */
+/* notice, this list of conditions and the following disclaimer.              */
+/* Redistributions in binary form must reproduce the above copyright          */
+/* notice, this list of conditions and the following disclaimer in            */
+/* the documentation and/or other materials provided with the distribution.   */
+/*                                                                            */
+/* Neither the name of Rexx Language Association nor the names                */
+/* of its contributors may be used to endorse or promote products             */
+/* derived from this software without specific prior written permission.      */
+/*                                                                            */
+/* THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS        */
+/* "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT          */
+/* LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS          */
+/* FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT   */
+/* OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,      */
+/* SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED   */
+/* TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA,        */
+/* OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY     */
+/* OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING    */
+/* NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS         */
+/* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.               */
+/*                                                                            */
+/*----------------------------------------------------------------------------*/
+
+/*
+ * The declarations of OpenSSL 3 that oosockets needs: the functions it
+ * calls (through the table of ossl.h), the types they take, which it only
+ * handles as pointers, and the constants it passes or compares. With them
+ * the library builds without OpenSSL's headers, so that building it
+ * depends on nothing but ooRexx (the user, 1/12/2026: ooRexx's own build
+ * must not need OpenSSL). They are OpenSSL 3's public interface, the same
+ * in every 3.x (its ABI: a library built against 3.0 runs with any 3.x);
+ * the library accepts no other OpenSSL at run time (ossl.h).
+ *
+ * scripts/check-ossl-decl.sh checks every line here against OpenSSL's own
+ * headers, where they are installed (the CI runs it on Linux, 64 and 32
+ * bit): each function declared again next to OpenSSL's declaration, each
+ * constant compared with OpenSSL's value. OOSOCKETS_OSSL_CHECK is that
+ * check's: OpenSSL's headers have been included, and their macros stand.
+ */
+
+#ifndef OOSOCKETS_OSSL_DECL_H
+#define OOSOCKETS_OSSL_DECL_H
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+
+// The types: all opaque.
+typedef struct bio_st BIO;
+typedef struct bio_method_st BIO_METHOD;
+typedef union bio_addr_st BIO_ADDR;
+typedef struct evp_md_st EVP_MD;
+typedef struct evp_pkey_st EVP_PKEY;
+typedef struct stack_st OPENSSL_STACK;
+typedef struct PKCS12_st PKCS12;
+typedef struct ssl_st SSL;
+typedef struct ssl_ctx_st SSL_CTX;
+typedef struct ssl_cipher_st SSL_CIPHER;
+typedef struct ssl_method_st SSL_METHOD;
+typedef struct x509_st X509;
+typedef struct x509_store_st X509_STORE;
+typedef struct x509_store_ctx_st X509_STORE_CTX;
+typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
+struct stack_st_X509;                           // STACK_OF(X509)
+typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
+typedef int (*SSL_verify_cb)(int preverify_ok, X509_STORE_CTX *x509_ctx);
+
+// The functions: the names of OSSL_FUNCTIONS in ossl.h, one for one.
+void BIO_ADDR_free(BIO_ADDR *);
+BIO_ADDR *BIO_ADDR_new(void);
+int BIO_ADDR_rawmake(BIO_ADDR *ap, int family, const void *where, size_t wherelen, unsigned short port);
+void BIO_clear_flags(BIO *b, int flags);
+int BIO_free(BIO *a);
+void *BIO_get_data(BIO *a);
+int BIO_get_new_index(void);
+BIO_METHOD *BIO_meth_new(int type, const char *name);
+int BIO_meth_set_create(BIO_METHOD *biom, int (*create)(BIO *));
+int BIO_meth_set_ctrl(BIO_METHOD *biom, long (*ctrl)(BIO *, int, long, void *));
+int BIO_meth_set_read(BIO_METHOD *biom, int (*read)(BIO *, char *, int));
+int BIO_meth_set_write(BIO_METHOD *biom, int (*write)(BIO *, const char *, int));
+BIO *BIO_new(const BIO_METHOD *type);
+BIO *BIO_new_mem_buf(const void *buf, int len);
+void BIO_set_data(BIO *a, void *ptr);
+void BIO_set_flags(BIO *b, int flags);
+void BIO_set_init(BIO *a, int init);
+int BIO_test_flags(const BIO *b, int flags);
+void CRYPTO_free(void *ptr, const char *file, int line);
+int CRYPTO_memcmp(const void *in_a, const void *in_b, size_t len);
+const SSL_METHOD *DTLS_client_method(void);
+const SSL_METHOD *DTLS_server_method(void);
+int DTLSv1_listen(SSL *s, BIO_ADDR *client);
+void ERR_clear_error(void);
+void ERR_error_string_n(unsigned long e, char *buf, size_t len);
+unsigned long ERR_get_error(void);
+unsigned long ERR_peek_last_error(void);
+const char *ERR_reason_error_string(unsigned long e);
+void EVP_PKEY_free(EVP_PKEY *pkey);
+const EVP_MD *EVP_sha256(void);
+unsigned char *HMAC(const EVP_MD *evp_md, const void *key, int key_len, const unsigned char *data,
+                    size_t data_len, unsigned char *md, unsigned int *md_len);
+void OPENSSL_sk_free(OPENSSL_STACK *);
+int OPENSSL_sk_num(const OPENSSL_STACK *);
+void *OPENSSL_sk_shift(OPENSSL_STACK *st);
+void *OPENSSL_sk_value(const OPENSSL_STACK *, int);
+unsigned long OpenSSL_version_num(void);
+EVP_PKEY *PEM_read_bio_PrivateKey(BIO *out, EVP_PKEY **x, pem_password_cb *cb, void *u);
+X509 *PEM_read_bio_X509(BIO *out, X509 **x, pem_password_cb *cb, void *u);
+void PKCS12_free(PKCS12 *a);
+int PKCS12_parse(PKCS12 *p12, const char *pass, EVP_PKEY **pkey, X509 **cert, struct stack_st_X509 **ca);
+int RAND_bytes(unsigned char *buf, int num);
+const char *SSL_CIPHER_get_name(const SSL_CIPHER *c);
+int SSL_CTX_check_private_key(const SSL_CTX *ctx);
+long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
+void SSL_CTX_free(SSL_CTX *);
+X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *);
+SSL_CTX *SSL_CTX_new(const SSL_METHOD *meth);
+void SSL_CTX_set_cert_verify_callback(SSL_CTX *ctx, int (*cb)(X509_STORE_CTX *, void *), void *arg);
+void SSL_CTX_set_cookie_generate_cb(SSL_CTX *ctx,
+         int (*app_gen_cookie_cb)(SSL *ssl, unsigned char *cookie, unsigned int *cookie_len));
+void SSL_CTX_set_cookie_verify_cb(SSL_CTX *ctx,
+         int (*app_verify_cookie_cb)(SSL *ssl, const unsigned char *cookie, unsigned int cookie_len));
+int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+int SSL_CTX_set_num_tickets(SSL_CTX *ctx, size_t num_tickets);
+uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
+void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
+int SSL_CTX_up_ref(SSL_CTX *ctx);
+int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *pkey);
+int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *x);
+long SSL_ctrl(SSL *ssl, int cmd, long larg, void *parg);
+int SSL_do_handshake(SSL *s);
+void SSL_free(SSL *ssl);
+X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
+const SSL_CIPHER *SSL_get_current_cipher(const SSL *s);
+int SSL_get_error(const SSL *s, int ret_code);
+void *SSL_get_ex_data(const SSL *ssl, int idx);
+int SSL_get_ex_data_X509_STORE_CTX_idx(void);
+long SSL_get_verify_result(const SSL *ssl);
+const char *SSL_get_version(const SSL *s);
+int SSL_is_init_finished(const SSL *s);
+SSL *SSL_new(SSL_CTX *ctx);
+int SSL_read_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
+int SSL_set1_host(SSL *s, const char *hostname);
+void SSL_set_accept_state(SSL *s);
+void SSL_set_bio(SSL *s, BIO *rbio, BIO *wbio);
+void SSL_set_connect_state(SSL *s);
+int SSL_set_ex_data(SSL *ssl, int idx, void *data);
+int SSL_shutdown(SSL *s);
+int SSL_write_ex(SSL *s, const void *buf, size_t num, size_t *written);
+const SSL_METHOD *TLS_client_method(void);
+const SSL_METHOD *TLS_server_method(void);
+X509 *X509_STORE_CTX_get0_cert(const X509_STORE_CTX *ctx);
+struct stack_st_X509 *X509_STORE_CTX_get0_untrusted(const X509_STORE_CTX *ctx);
+void *X509_STORE_CTX_get_ex_data(const X509_STORE_CTX *ctx, int idx);
+void X509_STORE_CTX_set_error(X509_STORE_CTX *ctx, int s);
+int X509_STORE_add_cert(X509_STORE *ctx, X509 *x);
+int X509_STORE_set_flags(X509_STORE *ctx, unsigned long flags);
+int X509_VERIFY_PARAM_set1_ip_asc(X509_VERIFY_PARAM *param, const char *ipasc);
+int X509_cmp(const X509 *a, const X509 *b);
+void X509_free(X509 *a);
+const char *X509_verify_cert_error_string(long n);
+PKCS12 *d2i_PKCS12(PKCS12 **a, const unsigned char **in, long len);
+X509 *d2i_X509(X509 **a, const unsigned char **in, long len);
+int i2d_X509(const X509 *a, unsigned char **out);
+
+} // extern "C"
+
+#ifndef OOSOCKETS_OSSL_CHECK
+
+// The constants (scripts/check-ossl-decl.sh compares each with OpenSSL's).
+#define BIO_CTRL_EOF                                 2
+#define BIO_CTRL_FLUSH                               11
+#define BIO_CTRL_DGRAM_SET_CONNECTED                 32
+#define BIO_CTRL_DGRAM_QUERY_MTU                     40
+#define BIO_CTRL_DGRAM_SET_MTU                       42
+#define BIO_CTRL_DGRAM_MTU_EXCEEDED                  43
+#define BIO_CTRL_DGRAM_SET_PEER                      44
+#define BIO_CTRL_DGRAM_GET_PEER                      46
+#define BIO_CTRL_DGRAM_GET_FALLBACK_MTU              47
+#define BIO_CTRL_DGRAM_GET_MTU_OVERHEAD              49
+#define BIO_FLAGS_READ                               1
+#define BIO_FLAGS_WRITE                              2
+#define BIO_FLAGS_IO_SPECIAL                         4
+#define BIO_FLAGS_RWS                                7
+#define BIO_FLAGS_SHOULD_RETRY                       8
+#define BIO_FLAGS_IN_EOF                             0x800
+#define BIO_TYPE_SOURCE_SINK                         0x400
+
+#define TLS1_2_VERSION                               0x303
+#define TLS1_3_VERSION                               0x304
+#define DTLS1_2_VERSION                              0xfefd
+// DTLS1_3_VERSION: not defined. No OpenSSL 3.0 has DTLS 1.3; the library
+// says so (minVersion "1.3" of a DTLS class).
+
+#define EVP_MAX_MD_SIZE                              64
+#define PKCS12_R_MAC_VERIFY_FAILURE                  113
+#define X509_R_KEY_VALUES_MISMATCH                   116
+
+#define SSL_ERROR_SSL                                1
+#define SSL_ERROR_WANT_READ                          2
+#define SSL_ERROR_WANT_WRITE                         3
+#define SSL_ERROR_SYSCALL                            5
+#define SSL_ERROR_ZERO_RETURN                        6
+#define SSL_MODE_ENABLE_PARTIAL_WRITE                1
+#define SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER          2
+#define SSL_VERIFY_PEER                              1
+#define DTLS_CTRL_GET_TIMEOUT                        73
+#define DTLS_CTRL_HANDLE_TIMEOUT                     74
+#define SSL_CTRL_EXTRA_CHAIN_CERT                    14
+#define SSL_CTRL_MODE                                33
+#define SSL_CTRL_SET_TLSEXT_HOSTNAME                 55
+#define SSL_CTRL_SET_MIN_PROTO_VERSION               123
+#define TLSEXT_NAMETYPE_host_name                    0
+// The options are 64 bits wide (SSL_CTX_set_options).
+#define SSL_OP_IGNORE_UNEXPECTED_EOF                 ((uint64_t)1 << 7)
+#define SSL_OP_COOKIE_EXCHANGE                       ((uint64_t)1 << 13)
+#define SSL_OP_NO_RENEGOTIATION                      ((uint64_t)1 << 30)
+
+#define X509_V_OK                                    0
+#define X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT         2
+#define X509_V_ERR_CERT_NOT_YET_VALID                9
+#define X509_V_ERR_CERT_HAS_EXPIRED                  10
+#define X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT       18
+#define X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN         19
+#define X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY 20
+#define X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE   21
+#define X509_V_ERR_CERT_REVOKED                      23
+#define X509_V_ERR_INVALID_PURPOSE                   26
+#define X509_V_ERR_CERT_UNTRUSTED                    27
+#define X509_V_ERR_APPLICATION_VERIFICATION          50
+#define X509_V_ERR_HOSTNAME_MISMATCH                 62
+#define X509_V_ERR_IP_ADDRESS_MISMATCH               64
+#define X509_V_FLAG_PARTIAL_CHAIN                    0x80000
+
+// An error code: the system's errors have the top bit, and their errno
+// below it; OpenSSL's, a reason in the low 23 bits.
+#define ERR_SYSTEM_FLAG                              0x80000000
+#define ERR_SYSTEM_MASK                              0x7fffffff
+#define ERR_REASON_MASK                              0x7fffff
+
+// What OpenSSL's headers have as macros over the functions above
+// (scripts/check-ossl-decl.sh compares what each does with OpenSSL's own).
+#define ERR_GET_REASON(e) \
+    ((int)((((unsigned long)(e)) & ERR_SYSTEM_FLAG) != 0 ? ((unsigned long)(e)) & ERR_SYSTEM_MASK \
+                                                         : ((unsigned long)(e)) & ERR_REASON_MASK))
+#define OPENSSL_free(p)            CRYPTO_free((p), __FILE__, __LINE__)
+#define BIO_clear_retry_flags(b)   BIO_clear_flags((b), BIO_FLAGS_RWS | BIO_FLAGS_SHOULD_RETRY)
+#define BIO_set_retry_read(b)      BIO_set_flags((b), BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY)
+#define BIO_set_retry_write(b)     BIO_set_flags((b), BIO_FLAGS_WRITE | BIO_FLAGS_SHOULD_RETRY)
+#define SSL_CTX_set_mode(ctx, op)  SSL_CTX_ctrl((ctx), SSL_CTRL_MODE, (op), NULL)
+#define SSL_CTX_set_min_proto_version(ctx, version) \
+    SSL_CTX_ctrl((ctx), SSL_CTRL_SET_MIN_PROTO_VERSION, (version), NULL)
+#define SSL_CTX_add_extra_chain_cert(ctx, x509) \
+    SSL_CTX_ctrl((ctx), SSL_CTRL_EXTRA_CHAIN_CERT, 0, (char *)(x509))
+#define SSL_set_tlsext_host_name(s, name) \
+    SSL_ctrl((s), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, (void *)(name))
+#define DTLSv1_get_timeout(ssl, arg) SSL_ctrl((ssl), DTLS_CTRL_GET_TIMEOUT, 0, (void *)(arg))
+#define DTLSv1_handle_timeout(ssl)   SSL_ctrl((ssl), DTLS_CTRL_HANDLE_TIMEOUT, 0, NULL)
+#define SSL_set_app_data(s, arg)   SSL_set_ex_data((s), 0, (char *)(arg))
+#define SSL_get_app_data(s)        SSL_get_ex_data((s), 0)
+#define SSL_get_cipher_name(s)     SSL_CIPHER_get_name(SSL_get_current_cipher(s))
+#define sk_X509_num(sk)            OPENSSL_sk_num((const OPENSSL_STACK *)(sk))
+#define sk_X509_value(sk, idx)     ((X509 *)OPENSSL_sk_value((const OPENSSL_STACK *)(sk), (idx)))
+#define sk_X509_shift(sk)          ((X509 *)OPENSSL_sk_shift((OPENSSL_STACK *)(sk)))
+#define sk_X509_free(sk)           OPENSSL_sk_free((OPENSSL_STACK *)(sk))
+#define STACK_OF(type)             struct stack_st_##type
+
+#endif // OOSOCKETS_OSSL_CHECK
+
+#endif // OOSOCKETS_OSSL_DECL_H
