@@ -35,7 +35,7 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
-/* sockets.cls: TCP and UDP sockets for ooRexx, IPv4 and IPv6, with TLS.
+/* oosockets.cls: TCP and UDP sockets for ooRexx, IPv4 and IPv6, with TLS.
 
    s = .Socket~new("localhost", 8888)      -- connects: IPv6 or IPv4
    s~lineOut("Hello")                      -- a socket is a Rexx stream

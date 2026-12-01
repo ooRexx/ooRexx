@@ -36,12 +36,12 @@
 /*----------------------------------------------------------------------------*/
 
 /*
- * oosockets: the native layer of sockets.cls.
+ * oosockets: the native layer of oosockets.cls.
  *
  * Deliberately small. It opens, connects, listens, accepts, sends and
  * receives bytes (and UDP datagrams), with optional timeouts, on IPv4 and IPv6, on Linux,
  * macOS and Windows. Everything a Rexx programmer sees (streams, lines,
- * NOTREADY, SYNTAX 48.900 and its message) is done in sockets.cls.
+ * NOTREADY, SYNTAX 48.900 and its message) is done in oosockets.cls.
  *
  * Results that can fail come back as an array whose first item is a
  * status word:
@@ -477,7 +477,7 @@ static Clock::time_point deadlineFrom(double seconds)
 // activation runs its next clause: a native call that waits for the
 // network until something arrives would keep it waiting forever. So no
 // native call waits more than SLICE_MS: it returns "AGAIN" (with the time
-// left), and sockets.cls calls it again, running a clause in between,
+// left), and oosockets.cls calls it again, running a clause in between,
 // where a HALT is raised. On Unix, a signal also ends the wait at once
 // (poll is interrupted).
 static const int SLICE_MS = 100;
@@ -2557,7 +2557,7 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
     }
     {
         // Checked again under the lock: two startTLS at once (which
-        // sockets.cls's guarded methods prevent) cannot both start.
+        // oosockets.cls's guarded methods prevent) cannot both start.
         std::lock_guard<std::mutex> guard(s->mu);
         if (s->sch != nullptr || s->ssl != nullptr)
         {
@@ -3471,7 +3471,7 @@ static bool isTls(Sock *s)
 }
 
 // Puts the Sock in TLS: a new SSL over our BIO. False (and ctx freed) if
-// TLS has started on it meanwhile: two startTLS at once, which sockets.cls's
+// TLS has started on it meanwhile: two startTLS at once, which oosockets.cls's
 // guarded methods prevent, cannot both attach (checked under the lock).
 static bool attachSsl(Sock *s, SSL_CTX *ctx)
 {
@@ -4885,6 +4885,21 @@ static int viaHelper(Sock *s, struct sockaddr_storage &to, socklen_type &toLen, 
 static int ensureHelper(Sock *s);
 #endif
 
+// The most a datagram can carry to an address: 65,507 bytes over IPv4 (an
+// IPv4 address mapped into IPv6 too), 65,535 less the IP and UDP headers,
+// and 65,527 over IPv6. Checked here, since not every system refuses more
+// (NetBSD 11 takes 65,508 bytes for 127.0.0.1 and reports nothing:
+// measured, platforms.yml).
+static size_t maxDatagram(const struct sockaddr *to)
+{
+    if (to->sa_family == AF_INET6
+        && !IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)to)->sin6_addr))
+    {
+        return 65527;
+    }
+    return 65507;
+}
+
 // nSend(data, host, port): one datagram; host "" on a connected socket.
 RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CSTRING, host, CSTRING, port)
 {
@@ -4919,6 +4934,23 @@ RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
         {
             return errorResult(context, e);
         }
+#endif
+    }
+    else
+    {
+        socklen_type len = sizeof(to);
+        memset(&to, 0, sizeof(to));
+        if (getpeername(s->fd, (struct sockaddr *)&to, &len) != 0)
+        {
+            to.ss_family = AF_UNSPEC;        // not connected: the system says so
+        }
+    }
+    if (to.ss_family != AF_UNSPEC && size > maxDatagram((struct sockaddr *)&to))
+    {
+#ifdef _WIN32
+        return errorResult(context, WSAEMSGSIZE);
+#else
+        return errorResult(context, EMSGSIZE);
 #endif
     }
     for (;;)
