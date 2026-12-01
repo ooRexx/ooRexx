@@ -138,7 +138,16 @@
 #include "ossl.h"                           // OpenSSL loaded when first used
 
 #ifdef __APPLE__
+  #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
   #include <Security/Security.h>
+  // An older SDK (SourceForge's macOS 10 builder) does not declare what came
+  // with macOS 10.14: SecTrustEvaluateWithError. It is called only when the SDK
+  // has it and the system is 10.14 or later; else the older call is used.
+  #if defined(MAC_OS_X_VERSION_MAX_ALLOWED) && MAC_OS_X_VERSION_MAX_ALLOWED >= 101400
+    #define OOSOCKETS_HAVE_SECTRUSTEVALUATEWITHERROR 1
+  #endif
+  // errSecCertificateValidityPeriodTooLong (-67901) is in newer SDKs only.
+  #define OOSOCKETS_ERR_VALIDITY_TOO_LONG (-67901)
 #endif
 
 
@@ -1065,14 +1074,17 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
     if (SecTrustCreateWithCertificates(certs, policy, &trust) == errSecSuccess)
     {
         CFErrorRef err = nullptr;
+#ifdef OOSOCKETS_HAVE_SECTRUSTEVALUATEWITHERROR
         if (__builtin_available(macOS 10.14, *))
         {
             ok = SecTrustEvaluateWithError(trust, &err);
         }
         else
+#endif
         {
-            // macOS 10.13, which ooRexx's own build still targets: the
-            // older call, which says only whether, not why.
+            // macOS 10.13, which ooRexx's own build still targets (or an SDK
+            // that does not know the newer call): the older call, which says
+            // only whether, not why.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
             SecTrustResultType result = kSecTrustResultInvalid;
@@ -1105,7 +1117,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
                     why.name = "errSecCertificateRevoked"; why.text = CERT_REVOKED; break;
                 case errSecInvalidExtendedKeyUsage:
                     why.name = "errSecInvalidExtendedKeyUsage"; why.text = CERT_USAGE; break;
-                case errSecCertificateValidityPeriodTooLong:
+                case OOSOCKETS_ERR_VALIDITY_TOO_LONG:
                     why.name = "errSecCertificateValidityPeriodTooLong"; why.text = CERT_TOO_LONG; break;
                 default:
                 {
