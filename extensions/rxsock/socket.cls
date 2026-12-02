@@ -129,7 +129,7 @@ return SockGetHostName()
 /* Description: convert a number to an address family.                        */
 /*----------------------------------------------------------------------------*/
 
-::method convert_address_family private
+::method convert_address_family private unguarded
 use strict arg fam
 if fam~datatype('W') <> 1 then return fam
 select
@@ -170,7 +170,7 @@ return fam
 /*----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
 
-::attribute errno get
+::attribute errno get unguarded
 
 /*----------------------------------------------------------------------------*/
 /* Method: accept                                                             */
@@ -210,7 +210,7 @@ return retc
 /* Arguments: none                                                            */
 /*----------------------------------------------------------------------------*/
 
-::method close
+::method close unguarded
 expose s errno
 use strict arg
 call SockShutDown s, 2
@@ -241,7 +241,7 @@ return retc
 /*         name - the name of an option                                       */
 /*----------------------------------------------------------------------------*/
 
-::method getOption
+::method getOption unguarded
 expose s errno
 use strict arg name
 name = name~upper()
@@ -261,7 +261,7 @@ return value
 /* Arguments: none                                                            */
 /*----------------------------------------------------------------------------*/
 
-::method getPeerName
+::method getPeerName unguarded
 expose s errno
 use strict arg
 retc = SockGetPeerName(s, 'stem.!')
@@ -275,7 +275,7 @@ return .InetAddress~new(stem.!addr, stem.!port, self~convert_address_family(stem
 /* Arguments: none                                                            */
 /*----------------------------------------------------------------------------*/
 
-::method getSockName
+::method getSockName unguarded
 expose s errno
 use strict arg
 retc = SockGetSockName(s, 'stem.!')
@@ -329,6 +329,14 @@ return
 ::method ioctl
 expose s errno
 use strict arg cmd, data
+-- FIONREAD: SockIoctl() assigns the count to the variable that data names,
+-- here, where the caller cannot see it; it is what this method returns
+if cmd~upper() = 'FIONREAD' then do
+   retc = SockIoctl(s, cmd, 'COUNT')
+   if retc = -1 then
+      return .nil
+   return count
+   end
 retc = SockIoctl(s, cmd, data)
 if retc = -1 then
    return .nil
@@ -395,7 +403,7 @@ return xxx
 /*         reads   - an array of sockets                                      */
 /*         writes  - an array of sockets                                      */
 /*         excepts - an array of sockets                                      */
-/*         timeout - timeout in seconds                                       */
+/*         timeout - timeout in seconds (0: do not wait)                      */
 /*----------------------------------------------------------------------------*/
 
 ::method select
@@ -405,32 +413,43 @@ use strict arg reads, writes, excepts, timeout
 .validate~classType('reads', reads, .Array)
 .validate~classType('writes', writes, .Array)
 .validate~classType('excepts', excepts, .Array)
+-- the socket instances by their numbers, to give them back
+readSockets = .directory~new
 reads.0 = reads~items
 do i = 1 to reads~items
    reads.i = reads[i]~string
+   readSockets[reads.i] = reads[i]
    end
+writeSockets = .directory~new
 writes.0 = writes~items
 do i = 1 to writes~items
    writes.i = writes[i]~string
+   writeSockets[writes.i] = writes[i]
    end
+exceptSockets = .directory~new
 excepts.0 = excepts~items
 do i = 1 to excepts~items
    excepts.i = excepts[i]~string
+   exceptSockets[excepts.i] = excepts[i]
    end
 retc = SockSelect('reads.', 'writes.', 'excepts.', timeout)
 if retc = -1 then
    return .nil
 reads~empty()
-do i = 1 to reads.0
-   reads[i] = reads.i
-   end
 writes~empty()
-do i = 1 to writes.0
-   writes[i] = writes.i
-   end
 excepts~empty()
+-- when the time limit expires SockSelect() leaves the stems as they were:
+-- no socket is ready
+if retc = 0 then
+   return retc
+do i = 1 to reads.0
+   reads[i] = readSockets[reads.i]
+   end
+do i = 1 to writes.0
+   writes[i] = writeSockets[writes.i]
+   end
 do i = 1 to excepts.0
-   excepts[i] = excepts.i
+   excepts[i] = exceptSockets[excepts.i]
    end
 return retc
 
@@ -441,7 +460,7 @@ return retc
 /*         data - data to send over the socket                                */
 /*----------------------------------------------------------------------------*/
 
-::method send
+::method send unguarded
 expose s errno
 use strict arg data
 retc = SockSend(s, data)
@@ -472,7 +491,7 @@ return retc
 /* Description: returns a string representing the socket.                     */
 /*----------------------------------------------------------------------------*/
 
-::method string
+::method string unguarded
 expose s
 return s
 
@@ -617,7 +636,9 @@ if self~name = '' | arg() > 0 then use strict arg self~name
 if name~verify('0123456789.') = 0 then ,
  retc = SockGetHostByAddr(name, 'hostinfo.!')
 else retc = SockGetHostByName(name, 'hostinfo.!')
-if retc = -1 then return
+-- both functions return 1 when they find the host and 0 when they do not
+if retc <> 1 then return
+name = hostinfo.!name
 address = hostinfo.!addr
 -- sometimes no alias or addr info is returned, test for that
 if hostinfo.!alias.0~datatype('W') = 1 then do i = 1 to hostinfo.!alias.0

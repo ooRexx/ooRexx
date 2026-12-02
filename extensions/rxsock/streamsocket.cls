@@ -75,14 +75,21 @@ return x
 
 /*----------------------------------------------------------------------------*/
 /* Method: Write                                                              */
-/* Description: write a message or block of bytes to the socket               */
+/* Description: write a message or block of bytes to the socket; returns the  */
+/*              number of bytes that could not be written (0: all written)    */
 /*----------------------------------------------------------------------------*/
 
 ::method write private
-expose state description s
+expose s
 use strict arg msg
-retc = s~send(msg)
-return retc -- return the number of bytes written
+-- a send may take only a part of the data: go on until all of it is sent
+sent = 0
+do while sent < msg~length
+   retc = s~send(msg~substr(sent + 1))
+   if retc < 1 then leave
+   sent = sent + retc
+   end
+return msg~length - sent
 
 /*----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -113,9 +120,12 @@ return
 
 /*----------------------------------------------------------------------------*/
 /* Method: charIn                                                             */
-/* Description: read one character from the stream                            */
-/* Arguments: none                                                            */
-/*         len - number of bytes to read                                      */
+/* Description: read characters from the stream; when the connection ends     */
+/*              before len of them have arrived, returns those that have and  */
+/*              raises NOTREADY                                               */
+/* Arguments:                                                                 */
+/*         start - (optional) the start position (ignored)                    */
+/*         len   - (optional) number of bytes to read, default 1              */
 /*----------------------------------------------------------------------------*/
 
 ::method charIn
@@ -129,44 +139,49 @@ use strict arg start = 0, len = 1
 if len < 0 then raise syntax 93.906 array (2, len)
 if state = 'NOTREADY' then raise notready array('Socket') return ''
 do while rcvbuf~length < len
-   rcvbuf~append(self~read())
-   if rcvbuf~length = 0 then do
+   buf = self~read()
+   if buf~length = 0 then do
+      -- the connection has ended (or failed): no more will come
       state = 'NOTREADY'
       description = s~errno
-      raise notready array('Socket') return ''
+      rest = rcvbuf~string
+      rcvbuf~delete(1)
+      raise notready array('Socket') return (rest)
       end
+   rcvbuf~append(buf)
    end
 state = 'READY'
 description = ''
-x = rcvbuf~substr(1, len)
+chunk = rcvbuf~substr(1, len)
 rcvbuf~delete(1, len)
-return x
+return chunk
 
 /*----------------------------------------------------------------------------*/
 /* Method: charOut                                                            */
-/* Description: this is an invalid method for stream sockets                  */
+/* Description: write characters to the stream; returns the count of          */
+/*              characters that could not be written (0: all written)         */
 /* Arguments:                                                                 */
-/*         str   - the string to be written                                   */
+/*         str   - (optional) the string to be written                        */
 /*         start - (optional) the start position (ignored)                    */
 /*----------------------------------------------------------------------------*/
 
 ::method charOut
-expose opened
+expose state description s opened
+use strict arg str = '', start = 0
+-- we ignore start since this is not a persistent stream
 if opened = .false then do
    retc = self~open()
-   if retc <> 'READY:' then return 0
+   if retc <> 'READY:' then return str~length
    end
-use strict arg str, start = 0
--- we ignore start since this is not a persistent stream
-retc = self~write(str)
-if retc = -1 then do
+left = self~write(str)
+if left > 0 then do
    state = 'NOTREADY'
    description = s~errno
-   raise notready array('Socket') return 0
+   raise notready array('Socket') return (left)
    end
 state = 'READY'
 description = ''
-return retc
+return 0
 
 /*----------------------------------------------------------------------------*/
 /* Method: chars                                                              */
@@ -249,7 +264,8 @@ return
 
 /*----------------------------------------------------------------------------*/
 /* Method: lineIn                                                             */
-/* Description: read one line from the stream                                 */
+/* Description: read one line from the stream; a line ends with a line feed,  */
+/*              with or without a carriage return before it                   */
 /* Arguments:                                                                 */
 /*         line - line start position (ignored)                               */
 /*         cnt  - the number of lines to read (either 0 or 1, default is 1)   */
@@ -266,10 +282,11 @@ use strict arg line = 0, cnt = 1
 if cnt = 0 then return ''
 if cnt > 1 then raise syntax 93.908 array(2, 1)
 if state = 'NOTREADY' then raise notready array('Socket') return ''
-do while rcvbuf~pos('0D0A'x) = 0
+do while rcvbuf~pos('0A'x) = 0
    buf = self~read()
    if buf~length() = 0 then do
-      if rcvbuf~length() > 0 then buf = '0D0A'x
+      -- the connection has ended: what is left is the last line
+      if rcvbuf~length() > 0 then buf = '0A'x
       end
    rcvbuf~append(buf)
    if rcvbuf~length() = 0 then do
@@ -280,35 +297,38 @@ do while rcvbuf~pos('0D0A'x) = 0
    end
 state = 'READY'
 description = ''
-x = rcvbuf~substr(1, rcvbuf~pos('0D0A'x) - 1) -- strip the CRLF
-rcvbuf~delete(1, rcvbuf~pos('0D0A'x) + 1)
-return x
+eol = rcvbuf~pos('0A'x)
+text = rcvbuf~substr(1, eol - 1)
+rcvbuf~delete(1, eol)
+if text~right(1) == '0D'x then text = text~left(text~length - 1) -- strip the CR of a CRLF
+return text
 
 /*----------------------------------------------------------------------------*/
 /* Method: lineOut                                                            */
-/* Description: write line to the socket                                      */
+/* Description: write line to the socket; returns 0 if the line was written   */
+/*              and 1 if it was not                                           */
 /* Arguments:                                                                 */
 /*         str  - the string to be written                                    */
 /*         line - (optional) the line start position (ignored)                */
 /*----------------------------------------------------------------------------*/
 
 ::method lineOut
-expose opened
-if opened = .false then do
-   retc = self~open()
-   if retc <> 'READY:' then return 0
-   end
+expose state description s opened
 use strict arg str = '', line = 0
 -- we ignore line since this is not a persistent stream
-retc = self~write(str || '0D0A'x)
-if retc = -1 then do
+if opened = .false then do
+   retc = self~open()
+   if retc <> 'READY:' then return 1
+   end
+left = self~write(str || '0D0A'x)
+if left > 0 then do
    state = 'NOTREADY'
    description = s~errno
-   raise notready array('Socket') return 0
+   raise notready array('Socket') return 1
    end
 state = 'READY'
 description = ''
-return retc
+return 0
 
 /*----------------------------------------------------------------------------*/
 /* Method: lines                                                              */

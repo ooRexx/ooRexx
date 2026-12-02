@@ -248,7 +248,7 @@ response = ''               -- parsed last command response from the server
 rhost = ''                  -- host name or ip address of the smtp server
 smtperrno = ''              -- last smtp response code
 strmsock = .nil             -- get a stream socket instance
-localhost = .socket~gethostbyaddr('127.0.0.l') -- get our host info
+localhost = .socket~gethostbyaddr('127.0.0.1') -- get our host info
 return
 
 
@@ -314,7 +314,7 @@ if tport <> '' then do
    end
 strmsock = .streamsocket~new(rhost, rcport)
 retc = strmsock~open()
-if retc = .true then return -1
+if retc <> 'READY:' then return -1
 /* get the header message from the server */
 self~debugsay('waiting on the header from' rhost)
 /* get the response, possibly multiple lines */
