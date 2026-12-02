@@ -1891,10 +1891,15 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
     {
         raiseInfo->put(conditionobj, 6);
     }
+    // (ending the blocks takes the trace indentation back with them: the
+    // activation keeps it for its traceback line, if the condition ends up
+    // as an error)
+    size_t indentation = getIndent();
     if (!leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
     {
         return;
     }
+    setIndent(indentation);
 
     // are we at the top level?  This is basically an
     // exit instruction because there's nobody able to handle this.
@@ -1916,15 +1921,51 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
         // the same for the parent: it goes on with its FINALLY clauses.  But
         // a new SYNTAX error is raised at the top level of the program as
         // any error is, with its blocks still active: their CATCH clauses
-        // can catch it, and trap() runs their FINALLY clauses
-        if (!(parent->isTopLevelCall() && condition->strCompare(GlobalNames::SYNTAX)) &&
-            !parent->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
+        // can catch it, and trap() runs their FINALLY clauses.  So is the
+        // error that a HALT or NOMETHOD condition becomes when the caller
+        // does not trap it
+        if (!(parent->isTopLevelCall() &&
+              (condition->strCompare(GlobalNames::SYNTAX) || parent->raiseBecomesError(condition, conditionobj))))
         {
-            throw parent;
+            indentation = parent->getIndent();
+            if (!parent->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
+            {
+                throw parent;
+            }
+            parent->setIndent(indentation);
         }
         // propagate to the parent
         parent->raiseExit(condition, rc, description, additional, resultObj, conditionobj);
     }
+}
+
+
+/**
+ * Test if a RAISE in this activation is going to end as an error:
+ * a HALT or NOMETHOD condition that the caller does not trap is
+ * error 4.1, 97.1 or 97.5, raised by raise() in this activation, not
+ * in the caller.
+ *
+ * @param condition  The condition name (or PROPAGATE).
+ * @param conditionobj
+ *                   The condition object of a PROPAGATE.
+ *
+ * @return true if raise() is going to raise the error.
+ */
+bool RexxActivation::raiseBecomesError(RexxString *condition, DirectoryClass *conditionobj)
+{
+    if (condition->strCompare(GlobalNames::PROPAGATE) && conditionobj != OREF_NULL)
+    {
+        condition = (RexxString *)conditionobj->get(GlobalNames::CONDITION);
+    }
+    if (condition == OREF_NULL ||
+        !(condition->strCompare(GlobalNames::HALT) || condition->strCompare(GlobalNames::NOMETHOD)))
+    {
+        return false;
+    }
+    // what raise() asks with trapRaised(), without doing it
+    ActivationBase *_sender = senderActivation(condition);
+    return _sender == OREF_NULL || !_sender->willTrap(condition);
 }
 
 
@@ -1949,8 +1990,13 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
 
     // every form but a new SYNTAX error (which is raised here, as any
     // error) ends this activation: the FINALLY clauses of its active blocks
-    // run first, and the RAISE goes on when the last one reaches its END
-    if (!condition->strCompare(GlobalNames::SYNTAX) && hasFinallyToRun())
+    // run first, and the RAISE goes on when the last one reaches its END.
+    // A HALT or NOMETHOD condition that the caller does not trap is an
+    // error too (4.1, 97.1 or 97.5), raised here below with the blocks still
+    // active: a CATCH SYNTAX clause catches it as a SIGNAL ON SYNTAX trap
+    // traps it, and trap() runs the FINALLY clauses
+    if (!condition->strCompare(GlobalNames::SYNTAX) && hasFinallyToRun() &&
+        !raiseBecomesError(condition, conditionobj))
     {
         Protected<ArrayClass> raiseInfo = new_array(6);
         raiseInfo->put(condition, 1);

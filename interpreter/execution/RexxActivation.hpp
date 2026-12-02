@@ -199,6 +199,7 @@ class RexxActivation : public ActivationBase
    void              toggleAddress();
    void              guardOn();
    void              raiseExit(RexxString *, RexxObject *, RexxString *, RexxObject *, RexxObject *, DirectoryClass *);
+   bool              raiseBecomesError(RexxString *condition, DirectoryClass *conditionobj);
    ActivationBase  * senderActivation(RexxString *conditionName);
    RexxActivation  * external();
    void              interpret(RexxString *);
