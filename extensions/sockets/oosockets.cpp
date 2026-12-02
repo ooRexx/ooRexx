@@ -61,6 +61,7 @@
  */
 
 #include <string>
+#include <algorithm>
 #include <vector>
 #include <cstring>
 #include <cctype>
@@ -201,6 +202,15 @@ struct Sock : PeerCheck
     int mcTtl = 1;
     int mcLoop = 1;
     unsigned mcIf = 0;
+    // NetBSD (see "MulticastSocket", MCAST_SPLIT): split, fd takes IPv6 only
+    // and the helper, made with it, all of IPv4; only, once connected, the
+    // one of the two the peer is on (4 the helper, 6 fd; 0 both are read);
+    // filter, the datagrams of a group not joined here are dropped; groups,
+    // those joined (4 or 16 bytes each, as often as joined), under mu.
+    bool split = false;
+    int only = 0;
+    bool filter = false;
+    std::vector<std::string> groups;
     // TCP connect in progress (socket_connect, socket_connect_more)
     std::vector<struct sockaddr_storage> addrs;
     std::vector<socklen_type> addrLens;
@@ -209,6 +219,40 @@ struct Sock : PeerCheck
     int connectErr = 0;
     Sock(sock_t f) : fd(f) { }
 };
+
+// NetBSD: a socket bound to every address also gets the datagrams of the
+// groups that other sockets on its port joined, and a socket of IPv6 that
+// takes IPv4 is not told where an IPv4 datagram was sent to (measured:
+// probes/platforms, B). So there a MulticastSocket without an address is
+// two sockets from the start: fd takes IPv6 only, and the helper, on the
+// same port, all of IPv4 (groups, and what is sent to the port alone); each
+// asks the system for every datagram's destination, and receive drops the
+// datagrams of a group that was not joined on this MulticastSocket. A
+// MulticastSocket with an address is one socket, and drops them the same
+// way: MCAST_FILTER. FreeBSD 14 needs only that, for IPv6 groups: there a
+// socket of IPv6 gets the IPv6 groups other sockets on its port joined,
+// and is told where a datagram was sent to (measured: platforms.yml,
+// test_only_the_ipv6_groups_joined). (OOSOCKETS_MCAST_SPLIT: to compile
+// all of this elsewhere, for a check.)
+#if defined(__NetBSD__) || defined(OOSOCKETS_MCAST_SPLIT)
+  #define MCAST_SPLIT 1
+#endif
+#if defined(MCAST_SPLIT) || defined(__FreeBSD__)
+  #define MCAST_FILTER 1
+#endif
+
+// The socket a connected UDPSocket's peer is on: fd, or the IPv4 half of
+// a MulticastSocket in two (MCAST_SPLIT).
+static sock_t peerSocket(Sock *s)
+{
+#ifdef MCAST_SPLIT
+    if (s->only == 4 && s->helper != BAD_SOCKET)
+    {
+        return s->helper;
+    }
+#endif
+    return s->fd;
+}
 
 
 /*----------------------------------------------------------------------------*/
@@ -4301,8 +4345,8 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
     struct sockaddr_storage ss;
     socklen_type len = sizeof(ss);
     int rc = (which[0] == 'R' || which[0] == 'r')
-             ? getpeername(s->fd, (struct sockaddr *)&ss, &len)
-             : getsockname(s->fd, (struct sockaddr *)&ss, &len);
+             ? getpeername(peerSocket(s), (struct sockaddr *)&ss, &len)
+             : getsockname(peerSocket(s), (struct sockaddr *)&ss, &len);
     if (rc != 0)
     {
         return errorResult(context, lastError());
@@ -4591,7 +4635,7 @@ static void connReset(sock_t fd, bool on)
 // IPv4 group (macOS: EHOSTUNREACH, measured, probes/multicast; FreeBSD 14:
 // EINVAL, measured, platforms.yml). A MulticastSocket sends those through
 // an IPv4 helper socket (viaHelper).
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || defined(MCAST_SPLIT)
   #define MCAST_V4_HELPER 1
 #endif
 
@@ -4647,9 +4691,10 @@ static int bindDatagram(sock_t fd, const struct sockaddr *sa, socklen_type len, 
 }
 
 // A bound UDP socket: on port, address "" meaning every address (IPv6 and
-// IPv4 on one socket, IPv4 alone where there is no IPv6). 0 and the socket
-// in fd; or an error code (a getaddrinfo one if gai is set).
-static int openDatagram(const char *port, const char *address, bool shared, sock_t &out, bool &gai)
+// IPv4 on one socket, IPv4 alone where there is no IPv6; v6only: the socket
+// of IPv6 takes no IPv4, see MCAST_SPLIT). 0 and the socket in fd; or an
+// error code (a getaddrinfo one if gai is set).
+static int openDatagram(const char *port, const char *address, bool shared, bool v6only, sock_t &out, bool &gai)
 {
     gai = false;
     out = BAD_SOCKET;
@@ -4660,8 +4705,8 @@ static int openDatagram(const char *port, const char *address, bool shared, sock
         if (fd != BAD_SOCKET)
         {
             prepareSocket(fd);
-            int zero = 0;
-            setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&zero, sizeof(zero));
+            int only6 = v6only ? 1 : 0;
+            setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&only6, sizeof(only6));
             struct sockaddr_in6 sa;
             memset(&sa, 0, sizeof(sa));
             sa.sin6_family = AF_INET6;
@@ -4758,16 +4803,193 @@ static void onlyJoinedGroups(sock_t fd)
 #endif
 }
 
+#ifdef MCAST_V4_HELPER
+static int viaHelper(Sock *s, struct sockaddr_storage &to, socklen_type &toLen, sock_t &out);
+static int ensureHelper(Sock *s);
+#endif
+static int socketFamily(sock_t fd);
+
+#ifdef MCAST_FILTER
+// Asks the system for the destination of every datagram the socket gets.
+static void wantDestination(sock_t fd)
+{
+    int one = 1;
+    if (socketFamily(fd) == AF_INET6)
+    {
+        setsockopt(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, (const char *)&one, sizeof(one));
+    }
+    else
+    {
+  #ifdef IP_RECVDSTADDR
+        setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&one, sizeof(one));
+  #else
+        setsockopt(fd, IPPROTO_IP, IP_PKTINFO, (const char *)&one, sizeof(one));
+  #endif
+    }
+}
+
+// A group as it is kept in Sock::groups: 4 bytes for IPv4 (also when it
+// comes as ::ffff:a.b.c.d), 16 for IPv6.
+static std::string groupKey(const struct in6_addr &a)
+{
+    const char *b = (const char *)&a;
+    return IN6_IS_ADDR_V4MAPPED(&a) ? std::string(b + 12, 4) : std::string(b, 16);
+}
+
+// recvfrom, and dropped: the datagram was sent to a group that was not
+// joined on this MulticastSocket (another socket on the port joined it).
+static long receiveFiltered(Sock *s, sock_t fd, char *buf, size_t size, struct sockaddr_storage &from,
+                            socklen_type &fromLen, bool &dropped)
+{
+    dropped = false;
+    struct iovec iov;
+    iov.iov_base = buf;
+    iov.iov_len = size;
+    char control[512];
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_name = &from;
+    m.msg_namelen = sizeof(from);
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control;
+    m.msg_controllen = sizeof(control);
+    long n = (long)recvmsg(fd, &m, 0);
+    if (n < 0)
+    {
+        return n;
+    }
+    fromLen = m.msg_namelen;
+    std::string group;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+    {
+        if (c->cmsg_level == IPPROTO_IP)
+        {
+            struct in_addr a;
+            bool have = false;
+  #ifdef IP_RECVDSTADDR
+            if (c->cmsg_type == IP_RECVDSTADDR)
+            {
+                memcpy(&a, CMSG_DATA(c), sizeof(a));
+                have = true;
+            }
+  #else
+            if (c->cmsg_type == IP_PKTINFO)
+            {
+                struct in_pktinfo info;
+                memcpy(&info, CMSG_DATA(c), sizeof(info));
+                a = info.ipi_addr;
+                have = true;
+            }
+  #endif
+            if (have && IN_MULTICAST(ntohl(a.s_addr)))
+            {
+                group.assign((const char *)&a, 4);
+            }
+        }
+        else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO)
+        {
+            struct in6_pktinfo info;
+            memcpy(&info, CMSG_DATA(c), sizeof(info));
+            std::string key = groupKey(info.ipi6_addr);
+            bool multicast = key.size() == 4 ? (unsigned char)key[0] >= 224 && (unsigned char)key[0] <= 239
+                                             : IN6_IS_ADDR_MULTICAST(&info.ipi6_addr) != 0;
+            if (multicast)
+            {
+                group = key;
+            }
+        }
+    }
+    if (!group.empty())
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        dropped = std::find(s->groups.begin(), s->groups.end(), group) == s->groups.end();
+    }
+    return n;
+}
+#endif
+
+// A group was joined (or left) on the socket: see MCAST_FILTER.
+static void noteGroup(Sock *s, const struct sockaddr_storage &g, bool join)
+{
+#ifdef MCAST_FILTER
+    std::string key;
+    if (g.ss_family == AF_INET)
+    {
+        key.assign((const char *)&((const struct sockaddr_in *)&g)->sin_addr, 4);
+    }
+    else
+    {
+        key = groupKey(((const struct sockaddr_in6 *)&g)->sin6_addr);
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    if (join)
+    {
+        s->groups.push_back(key);
+    }
+    else
+    {
+        auto it = std::find(s->groups.begin(), s->groups.end(), key);
+        if (it != s->groups.end())
+        {
+            s->groups.erase(it);
+        }
+    }
+#else
+    (void)s;
+    (void)g;
+    (void)join;
+#endif
+}
+
 // nOpen(port, address, shared): address "" means every address; shared
 // (MulticastSocket) lets other sockets take the same port.
 RexxMethod3(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_t, shared)
 {
     sock_t fd;
     bool gai;
-    int err = openDatagram(port, address, shared != 0, fd, gai);
-    if (err != 0)
+    Sock *s = nullptr;
+#ifdef MCAST_SPLIT
+    bool split = shared != 0 && address[0] == '\0';
+#else
+    bool split = false;
+#endif
+    for (int attempt = 0; ; attempt++)
     {
-        return gai ? gaiErrorResult(context, err) : errorResult(context, err);
+        int err = openDatagram(port, address, shared != 0, split, fd, gai);
+        if (err != 0)
+        {
+            return gai ? gaiErrorResult(context, err) : errorResult(context, err);
+        }
+        s = new Sock(fd);
+        s->shared = shared != 0;
+#ifdef MCAST_SPLIT
+        if (split && socketFamily(fd) == AF_INET6)
+        {
+            // The IPv4 half, on the same port. A port the system chose for
+            // IPv6 may be somebody's over IPv4: then another one.
+            int e = ensureHelper(s);
+            if (e != 0)
+            {
+                closesock(fd);
+                delete s;
+                if (e == EADDRINUSE && atoi(port) == 0 && attempt < 16)
+                {
+                    continue;
+                }
+                return errorResult(context, e);
+            }
+            s->split = true;
+        }
+#endif
+#ifdef MCAST_FILTER
+        if (shared)
+        {
+            s->filter = true;
+            wantDestination(fd);
+        }
+#endif
+        break;
     }
     datagramBuffers(fd);
     connReset(fd, false);
@@ -4776,8 +4998,6 @@ RexxMethod3(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
     {
         onlyJoinedGroups(fd);
     }
-    Sock *s = new Sock(fd);
-    s->shared = shared != 0;
     setCself(context, s);
     return statusResult(context, "OK");
 }
@@ -4829,7 +5049,13 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
     }
     memset(&to, 0, sizeof(to));
     bool found = true;
-    if (v4 != nullptr && takes4 && me.ss_family == AF_INET)
+#ifdef MCAST_SPLIT
+    // In two: IPv4 goes out through the IPv4 half, as IPv4.
+    bool asIPv4 = me.ss_family == AF_INET || (s->split && v4 != nullptr);
+#else
+    bool asIPv4 = me.ss_family == AF_INET;
+#endif
+    if (v4 != nullptr && asIPv4)
     {
         memcpy(&to, v4->ai_addr, v4->ai_addrlen);
         toLen = (socklen_type)v4->ai_addrlen;
@@ -4883,6 +5109,28 @@ RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     {
         return bad;
     }
+#ifdef MCAST_SPLIT
+    if (s->split)
+    {
+        // The half the peer is on is connected and, from now on, the only
+        // one read and sent on; an earlier connect of the other is undone.
+        bool v4 = to.ss_family == AF_INET;
+        struct sockaddr none;
+        memset(&none, 0, sizeof(none));
+        none.sa_family = AF_UNSPEC;
+  #ifdef __NetBSD__
+        none.sa_len = sizeof(none);
+  #endif
+        connect(v4 ? s->fd : s->helper, &none, sizeof(none));
+        if (connect(v4 ? s->helper : s->fd, (struct sockaddr *)&to, toLen) != 0)
+        {
+            return errorResult(context, lastError());
+        }
+        s->only = v4 ? 4 : 6;
+        s->connected = true;
+        return statusResult(context, "OK");
+    }
+#endif
     if (connect(s->fd, (struct sockaddr *)&to, toLen) != 0)
     {
         return errorResult(context, lastError());
@@ -4891,11 +5139,6 @@ RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     connReset(s->fd, true);
     return statusResult(context, "OK");
 }
-
-#ifdef MCAST_V4_HELPER
-static int viaHelper(Sock *s, struct sockaddr_storage &to, socklen_type &toLen, sock_t &out);
-static int ensureHelper(Sock *s);
-#endif
 
 // The most a datagram can carry to an address: 65,507 bytes over IPv4 (an
 // IPv4 address mapped into IPv6 too), 65,535 less the IP and UDP headers,
@@ -4947,12 +5190,19 @@ RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
             return errorResult(context, e);
         }
 #endif
+#ifdef MCAST_SPLIT
+        if (s->split && to.ss_family == AF_INET)
+        {
+            out = s->helper;
+        }
+#endif
     }
     else
     {
+        out = peerSocket(s);
         socklen_type len = sizeof(to);
         memset(&to, 0, sizeof(to));
-        if (getpeername(s->fd, (struct sockaddr *)&to, &len) != 0)
+        if (getpeername(out, (struct sockaddr *)&to, &len) != 0)
         {
             to.ss_family = AF_UNSPEC;        // not connected: the system says so
         }
@@ -4969,7 +5219,7 @@ RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
     {
         long n = host[0] != '\0'
                  ? (long)sendto(out, p, (int)size, SEND_FLAGS, (struct sockaddr *)&to, toLen)
-                 : (long)send(s->fd, p, (int)size, SEND_FLAGS);
+                 : (long)send(out, p, (int)size, SEND_FLAGS);
         if (n >= 0)
         {
             return statusResult(context, "OK");
@@ -4993,6 +5243,22 @@ RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
     }
 }
 
+// One datagram from fd, as recvfrom; dropped: see receiveFiltered.
+static long receiveOne(Sock *s, sock_t fd, std::vector<char> &buf, struct sockaddr_storage &from,
+                       socklen_type &fromLen, bool &dropped)
+{
+    dropped = false;
+#ifdef MCAST_FILTER
+    if (s->filter)
+    {
+        return receiveFiltered(s, fd, buf.data(), buf.size(), from, fromLen, dropped);
+    }
+#else
+    (void)s;
+#endif
+    return (long)recvfrom(fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from, &fromLen);
+}
+
 // nReceive(timeout): "OK", data, address, port; or "TIMEOUT"; or "AGAIN"
 // and the seconds left; or an error.
 // timeout < 0: as long as it takes.
@@ -5003,29 +5269,53 @@ RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
     {
         return closedResult(context);
     }
-    sock_t fd = s->fd;
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::vector<char> buf(65536);
+    int drops = 0;
     for (;;)
     {
+        // The sockets to read: fd and, if there is one, the helper; once
+        // connected in two (MCAST_SPLIT), only the half the peer is on.
+        sock_t fd = peerSocket(s);
+        sock_t helper = s->helper;
+#ifdef MCAST_SPLIT
+        if (s->only != 0)
+        {
+            helper = BAD_SOCKET;
+        }
+#endif
         struct sockaddr_storage from;
         socklen_type fromLen = sizeof(from);
         memset(&from, 0, sizeof(from));
-        long n = (long)recvfrom(fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from, &fromLen);
-        sock_t helper = s->helper;
+        bool dropped = false;
+        long n = receiveOne(s, fd, buf, from, fromLen, dropped);
         if (n < 0 && helper != BAD_SOCKET && wouldBlock(lastError()))
         {
-            // macOS's helper (see "MulticastSocket"): what is sent to the
+            // The helper (see "MulticastSocket"): what is sent to the
             // port over IPv4 may reach it rather than this socket.
             fromLen = sizeof(from);
-            n = (long)recvfrom(helper, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from, &fromLen);
+            n = receiveOne(s, helper, buf, from, fromLen, dropped);
         }
         // close in another activity wakes the wait (Linux: as an empty
         // datagram); that is not something received.
         if (s->closing)
         {
             return closedResult(context);
+        }
+        if (n >= 0 && dropped)
+        {
+            // Not for this socket (MCAST_FILTER): as if it had not come. The
+            // deadline still counts, and HALT is looked at now and then.
+            if (hasDeadline && msLeft(hasDeadline, deadline) <= 0)
+            {
+                return statusResult(context, "TIMEOUT");
+            }
+            if (++drops >= 64)
+            {
+                return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            }
+            continue;
         }
         if (n >= 0)
         {
@@ -5047,7 +5337,7 @@ RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
         if (wouldBlock(e))
         {
             int err = 0;
-            int w = waitSlice(fd, POLLIN, hasDeadline, deadline, &err, s->helper);
+            int w = waitSlice(fd, POLLIN, hasDeadline, deadline, &err, helper);
             if (s->closing)
             {
                 return closedResult(context);
@@ -5372,6 +5662,9 @@ static int ensureHelper(Sock *s)
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&s->mcTtl, sizeof(s->mcTtl));
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&s->mcLoop, sizeof(s->mcLoop));
         setIf4(h, s->mcIf);
+#ifdef MCAST_FILTER
+        wantDestination(h);
+#endif
         s->helper = h;
     }
     return 0;
@@ -5407,6 +5700,12 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         getsockopt(s->fd, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&v6only, &len);
         takes4 = v6only == 0;
     }
+#ifdef MCAST_SPLIT
+    if (s->split)
+    {
+        takes4 = true;                       // through its IPv4 half
+    }
+#endif
     // The group's address of the family the socket takes (IPv4 first, for
     // a name with both).
     struct addrinfo *pick = nullptr;
@@ -5453,6 +5752,27 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         return errorArray(context, std::string("no such network interface: ") + iface, "ENXIO", 0, "", "SOCKET");
     }
     setSaLen(g);
+    auto joined = [&]() { noteGroup(s, g, join != 0); return statusResult(context, "OK"); };
+
+#ifdef MCAST_SPLIT
+    // In two: an IPv4 group is the IPv4 half's.
+    if (s->split && g.ss_family == AF_INET)
+    {
+        struct ip_mreq hm;
+        memset(&hm, 0, sizeof(hm));
+        hm.imr_multiaddr = ((struct sockaddr_in *)&g)->sin_addr;
+        if (!interfaceIPv4(index, hm.imr_interface))
+        {
+            return errorArray(context, std::string("the network interface has no IPv4 address: ") + iface,
+                              "EADDRNOTAVAIL", 0, "", "SOCKET");
+        }
+        if (setsockopt(s->helper, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const char *)&hm, sizeof(hm)) != 0)
+        {
+            return errorResult(context, lastError());
+        }
+        return joined();
+    }
+#endif
 
     int first = 0;
     // 1. RFC 3678's MCAST_JOIN_GROUP, at the group's own level (NetBSD has
@@ -5466,7 +5786,7 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         int level = g.ss_family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
         if (setsockopt(s->fd, level, join ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, (const char *)&r, sizeof(r)) == 0)
         {
-            return statusResult(context, "OK");
+            return joined();
         }
         first = lastError();
     }
@@ -5480,7 +5800,7 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         m.ipv6mr_interface = index;
         if (setsockopt(s->fd, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, (const char *)&m, sizeof(m)) == 0)
         {
-            return statusResult(context, "OK");
+            return joined();
         }
         return errorResult(context, lastError());
     }
@@ -5497,7 +5817,7 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         m.ipv6mr_interface = index;
         if (setsockopt(s->fd, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, (const char *)&m, sizeof(m)) == 0)
         {
-            return statusResult(context, "OK");
+            return joined();
         }
     }
 #ifdef MCAST_V4_HELPER
@@ -5512,7 +5832,7 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         if (interfaceIPv4(index, hm.imr_interface) &&
             setsockopt(s->helper, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const char *)&hm, sizeof(hm)) == 0)
         {
-            return statusResult(context, "OK");
+            return joined();
         }
     }
 #endif
@@ -5531,7 +5851,7 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
     {
         if (setsockopt(s->fd, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const char *)&m, sizeof(m)) == 0)
         {
-            return statusResult(context, "OK");
+            return joined();
         }
         if (first == 0)
         {
@@ -7099,7 +7419,7 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, CSTRI
     SSL_CTX_set_cookie_verify_cb(ctx, cookieCheck);
     sock_t fd;
     bool gai;
-    int err = openDatagram(port, address, false, fd, gai);
+    int err = openDatagram(port, address, false, false, fd, gai);
     if (err != 0)
     {
         SSL_CTX_free(ctx);
