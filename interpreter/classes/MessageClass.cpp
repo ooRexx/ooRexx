@@ -285,7 +285,12 @@ RexxObject *MessageClass::result()
     // condition here.
     if (raiseError())
     {
-        ActivityManager::currentActivity.load()->reraiseException(condition);
+        // raise a copy: raising it again gives the condition the position
+        // of this call, and the trap that takes it adds its own information.
+        // The condition we keep for errorCondition must not change with
+        // every result message (and several activities can ask at once).
+        // reraiseException() anchors the copy.
+        ActivityManager::currentActivity.load()->reraiseException((DirectoryClass *)condition->copy());
     }
     // since this is requested via a method that will give an error if used
     // in an expression, return .nil if there is no return value.
