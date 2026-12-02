@@ -2981,6 +2981,16 @@ bool RexxActivation::leaveBlocks(DoBlock *until, FinallyAction action, RexxInter
 void RexxActivation::startFinally(DoBlock *block)
 {
     RexxInstructionCatch *clause = block->getFinally();
+    // a line typed at a debug pause of this activation is leaving the block
+    // (RETURN, EXIT, SIGNAL, RAISE): the pause is over, and the clause is
+    // traced and run as any other code.  An EXIT or a RAISE comes back with
+    // a throw, and debugInterpret() does not turn the pause off then.  (The
+    // code of the pause itself stays as it is, when a block typed there has
+    // a FINALLY clause.)
+    if (debugPause && !(isInterpret() && parent->debugPause))
+    {
+        debugPause = false;
+    }
     blockNest = block->getNest();
     // the block has ended, as it has in a CATCH clause: its CATCH clauses
     // do not catch the conditions raised here
