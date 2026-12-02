@@ -201,8 +201,12 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
     // Reasonable defaults are set up, now see if we have explicit things given
     if (description != OREF_NULL)
     {
-        _description = (RexxString *)description->evaluate(context, stack);
-        context->traceKeywordResult(GlobalNames::DESCRIPTION, _description);
+        // the character string value of the expression, as rexxref says:
+        // CONDITION('D') and the DESCRIPTION entry are strings (bug #2199)
+        RexxObject *value = description->evaluate(context, stack);
+        context->traceKeywordResult(GlobalNames::DESCRIPTION, value);
+        _description = value->requestString();
+        stack->push(_description);
     }
 
     // is this the ARRAY form of passing information?

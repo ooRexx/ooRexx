@@ -2186,8 +2186,9 @@ void RexxObject::decodeMessageName(RexxObject *target, RexxObject *message, Prot
 
     requiredArgument(message, "message name");
 
-    // if 1st arg is a string, we can do this quickly
-    if (!isString(message))
+    // if 1st arg is a string, we can do this quickly.  A number is a
+    // string too, even when it is kept internally as a number (bug #2199)
+    if (!isString(message) && !isInteger(message) && !isNumberString(message))
     {
         // get the array form and verify we got a single-dimension array back.
         Protected<ArrayClass> messageArray = message->requestArray();
