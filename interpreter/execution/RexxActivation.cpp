@@ -2746,8 +2746,11 @@ bool RexxActivation::trap(RexxString *condition, DirectoryClass *exceptionObject
             return false;
         }
         // display the errors encountered during debug, then do the
-        // error unwind to terminate the debug pause activation.
-        activity->displayDebug(exceptionObject);
+        // error unwind to terminate the debug pause activation.  A thrown
+        // condition other than SYNTAX is shown as the 4.1 or 4.901 error
+        // it would become uncaught: displayDebug() needs RC and ERRORTEXT
+        ProtectedObject shown = activity->uncaughtThrown(exceptionObject);
+        activity->displayDebug((DirectoryClass *)(RexxObject *)shown);
         debugError = true;
         throw this;
     }
