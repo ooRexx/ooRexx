@@ -220,7 +220,8 @@ struct Sock : PeerCheck
     std::vector<struct sockaddr_storage> addrs;
     std::vector<socklen_type> addrLens;
     size_t nextAddr = 0;
-    sock_t trying = BAD_SOCKET;
+    std::vector<sock_t> trying;  // the attempts under way (see connectStep)
+    std::chrono::steady_clock::time_point nextStart;  // when the next address may be tried
     int connectErr = 0;
     Sock(sock_t f) : fd(f) { }
 };
@@ -650,11 +651,11 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
     }
     s->closing = true;
     std::lock_guard<std::mutex> guard(s->mu);
-    if (s->trying != BAD_SOCKET)
+    for (sock_t t : s->trying)
     {
-        closesock(s->trying);
-        s->trying = BAD_SOCKET;
+        closesock(t);
     }
+    s->trying.clear();
     if (s->helper != BAD_SOCKET)
     {
         closesock(s->helper);
@@ -4000,21 +4001,123 @@ static RexxArrayObject tlsSend(RexxMethodContext *context, Sock *s, const char *
 /* Socket                                                                     */
 /*----------------------------------------------------------------------------*/
 
-// One step of a connect: tries the addresses in turn, waiting SLICE_MS at
-// most. "OK" (the Sock has its socket), "AGAIN" and the seconds left,
-// "TIMEOUT", or the last address's error.
+// A host's addresses are tried as RFC 8305 ("Happy Eyeballs") says, so that
+// an address that does not answer (a broken IPv6 route, typically) neither
+// spends the connectTimeout nor makes the program wait for the system's own
+// timeout before the next one is tried: the families alternate, in the
+// resolver's order (interleave); an attempt that has neither succeeded nor
+// failed after ATTEMPT_DELAY_MS is left under way and the next address is
+// tried as well; an attempt that fails makes the next one start at once;
+// the first connection made wins, and the others are closed.
+static const int ATTEMPT_DELAY_MS = 250;     // RFC 8305, section 5
+
+// The addresses of each family in the resolver's order, the families
+// alternating, the first address's family first (RFC 8305, section 4).
+static void interleave(std::vector<struct sockaddr_storage> &addrs, std::vector<socklen_type> &lens)
+{
+    if (addrs.size() < 3)
+    {
+        return;
+    }
+    int first = addrs[0].ss_family;
+    std::vector<size_t> same, other, order;
+    for (size_t i = 0; i < addrs.size(); i++)
+    {
+        (addrs[i].ss_family == first ? same : other).push_back(i);
+    }
+    for (size_t i = 0; i < same.size() || i < other.size(); i++)
+    {
+        if (i < same.size())
+        {
+            order.push_back(same[i]);
+        }
+        if (i < other.size())
+        {
+            order.push_back(other[i]);
+        }
+    }
+    std::vector<struct sockaddr_storage> a;
+    std::vector<socklen_type> l;
+    for (size_t i : order)
+    {
+        a.push_back(addrs[i]);
+        l.push_back(lens[i]);
+    }
+    addrs.swap(a);
+    lens.swap(l);
+}
+
+// A socket connected to itself: its own address and port are its peer's. TCP
+// allows it (a "simultaneous open"), and it happens when nobody listens on
+// the port and the system gives the connecting socket that very port as its
+// own. NetBSD does, for a connection to ::1 and the port an IPv4 server has
+// just been given (measured, Platforms: a TLSSocket to "localhost" made its
+// handshake with itself, "unexpected message"); Linux now and then, for
+// ports in its range. Such a connection is nobody's: connection refused.
+static bool connectedToItself(sock_t fd)
+{
+    struct sockaddr_storage me, peer;
+    socklen_type meLen = sizeof(me), peerLen = sizeof(peer);
+    memset(&me, 0, sizeof(me));
+    memset(&peer, 0, sizeof(peer));
+    if (getsockname(fd, (struct sockaddr *)&me, &meLen) != 0 || getpeername(fd, (struct sockaddr *)&peer, &peerLen) != 0)
+    {
+        return false;
+    }
+    if (me.ss_family != peer.ss_family)
+    {
+        return false;
+    }
+    if (me.ss_family == AF_INET)
+    {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)&me, *b = (const struct sockaddr_in *)&peer;
+        return a->sin_port == b->sin_port && a->sin_addr.s_addr == b->sin_addr.s_addr;
+    }
+    if (me.ss_family == AF_INET6)
+    {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)&me, *b = (const struct sockaddr_in6 *)&peer;
+        return a->sin6_port == b->sin6_port && memcmp(&a->sin6_addr, &b->sin6_addr, sizeof(a->sin6_addr)) == 0;
+    }
+    return false;
+}
+
+static int refusedError()
+{
+#ifdef _WIN32
+    return WSAECONNREFUSED;
+#else
+    return ECONNREFUSED;
+#endif
+}
+
+// The attempts under way are given up, but for keep (the one that won).
+static void endAttempts(Sock *s, sock_t keep = BAD_SOCKET)
+{
+    std::lock_guard<std::mutex> guard(s->mu);
+    for (sock_t t : s->trying)
+    {
+        if (t != keep)
+        {
+            closesock(t);
+        }
+    }
+    s->trying.clear();
+}
+
+// One step of a connect, SLICE_MS at most: "OK" (the Sock has its socket),
+// "AGAIN" and the seconds left, "TIMEOUT" (the deadline is for the whole
+// connect), or the error of the address that failed last.
 static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double timeout)
 {
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
     for (;;)
     {
-        if (s->trying == BAD_SOCKET)
+        // The next address: at once if nothing is under way, else when the
+        // last attempt has had its ATTEMPT_DELAY_MS.
+        while (s->nextAddr < s->addrs.size() && (s->trying.empty() || Clock::now() >= s->nextStart))
         {
-            if (s->nextAddr >= s->addrs.size())
-            {
-                return errorResult(context, s->connectErr);
-            }
             size_t i = s->nextAddr++;
             const struct sockaddr *sa = (const struct sockaddr *)&s->addrs[i];
             sock_t fd = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
@@ -4027,6 +4130,13 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             setBlocking(fd, false);
             if (connect(fd, sa, s->addrLens[i]) == 0)
             {
+                if (connectedToItself(fd))
+                {
+                    s->connectErr = refusedError();
+                    closesock(fd);
+                    continue;
+                }
+                endAttempts(s);
                 s->fd = fd;
                 return statusResult(context, "OK");
             }
@@ -4037,42 +4147,125 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
                 closesock(fd);
                 continue;
             }
-            s->trying = fd;
+            {
+                std::lock_guard<std::mutex> guard(s->mu);
+                s->trying.push_back(fd);
+            }
+            s->nextStart = Clock::now() + std::chrono::milliseconds(ATTEMPT_DELAY_MS);
         }
-        int err = 0;
-        int w = waitSlice(s->trying, POLLOUT, hasDeadline, deadline, &err);
-        if (w == 2)
+        if (s->trying.empty())
+        {
+            return errorResult(context, s->connectErr);      // every address failed
+        }
+
+        // Wait for any of the attempts: until the slice ends, the deadline,
+        // or the time to try the next address.
+        Clock::time_point now = Clock::now();
+        Clock::time_point until = sliceEnd;
+        if (hasDeadline && deadline < until)
+        {
+            until = deadline;
+        }
+        if (s->nextAddr < s->addrs.size() && s->nextStart < until)
+        {
+            until = s->nextStart;
+        }
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count();
+        if (until > now && ms < 1)
+        {
+            ms = 1;
+        }
+        if (ms < 0)
+        {
+            ms = 0;
+        }
+        std::vector<struct pollfd> p(s->trying.size());
+        for (size_t i = 0; i < p.size(); i++)
+        {
+            p[i].fd = s->trying[i];
+            p[i].events = POLLOUT;
+            p[i].revents = 0;
+        }
+        int rc = pollsock(p.data(), (unsigned long)p.size(), (int)ms);
+        if (rc < 0)
+        {
+            int e = lastError();
+            if (interrupted(e))
+            {
+                return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            }
+            endAttempts(s);
+            return errorResult(context, e);
+        }
+        if (rc > 0)
+        {
+            bool failed = false;
+            for (size_t i = 0; i < p.size(); i++)
+            {
+                if (p[i].revents == 0)
+                {
+                    continue;
+                }
+                int soerr = 0;
+                socklen_type len = sizeof(soerr);
+                if (getsockopt(p[i].fd, SOL_SOCKET, SO_ERROR, (char *)&soerr, &len) != 0)
+                {
+                    soerr = lastError();
+                }
+                if (soerr == 0)
+                {
+                    // No error: connected, if the socket has a peer (a
+                    // system may wake the wait early, or report a failure
+                    // without its error).
+                    struct sockaddr_storage peer;
+                    socklen_type peerLen = sizeof(peer);
+                    if (getpeername(p[i].fd, (struct sockaddr *)&peer, &peerLen) != 0)
+                    {
+                        if ((p[i].revents & (POLLERR | POLLHUP | POLLNVAL)) == 0)
+                        {
+                            continue;                        // still on its way
+                        }
+                        soerr = lastError();
+                    }
+                    else if (connectedToItself(p[i].fd))
+                    {
+                        soerr = refusedError();
+                    }
+                }
+                if (soerr == 0)
+                {
+                    endAttempts(s, p[i].fd);                 // the first connection made wins
+                    s->fd = p[i].fd;
+                    return statusResult(context, "OK");
+                }
+                s->connectErr = soerr;
+                failed = true;
+                std::lock_guard<std::mutex> guard(s->mu);
+                closesock(p[i].fd);
+                s->trying.erase(std::find(s->trying.begin(), s->trying.end(), p[i].fd));
+            }
+            if (failed)
+            {
+                s->nextStart = Clock::now();                 // the next address at once
+            }
+            continue;
+        }
+        now = Clock::now();
+        if (hasDeadline && now >= deadline)
+        {
+            endAttempts(s);
+            return statusResult(context, "TIMEOUT");
+        }
+        if (now >= sliceEnd)
         {
             return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
         }
-        if (w == 0)
-        {
-            closesock(s->trying);
-            s->trying = BAD_SOCKET;
-            return statusResult(context, "TIMEOUT");   // the deadline is for the whole connect
-        }
-        if (w > 0)
-        {
-            int soerr = 0;
-            socklen_type len = sizeof(soerr);
-            getsockopt(s->trying, SOL_SOCKET, SO_ERROR, (char *)&soerr, &len);
-            err = soerr;
-        }
-        if (err == 0)
-        {
-            s->fd = s->trying;
-            s->trying = BAD_SOCKET;
-            return statusResult(context, "OK");
-        }
-        s->connectErr = err;
-        closesock(s->trying);
-        s->trying = BAD_SOCKET;
     }
 }
 
-// nConnect(host, port, timeout): timeout < 0 means none (the system's).
-// The Sock is made at once, without a socket; see connectStep.
-RexxMethod3(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout)
+// The addresses of host (a name or an address) and port, added to the Sock's.
+// 0, or getaddrinfo's error.
+static int addAddresses(Sock *s, const char *host, const char *port)
 {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
@@ -4100,9 +4293,8 @@ RexxMethod3(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
     }
     if (rc != 0)
     {
-        return gaiErrorResult(context, rc);
+        return rc;
     }
-    Sock *s = new Sock(BAD_SOCKET);
     for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
     {
         struct sockaddr_storage ss;
@@ -4112,6 +4304,45 @@ RexxMethod3(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
         s->addrLens.push_back((socklen_type)ai->ai_addrlen);
     }
     freeaddrinfo(list);
+    return 0;
+}
+
+// nConnect(host, port, timeout, list): timeout < 0 means none (the
+// system's). The Sock is made at once, without a socket; see connectStep.
+// list 1 (the tests only: oosockets.cls, Socket's init): host is several
+// hosts separated by blanks, whose addresses are tried in the order given.
+RexxMethod4(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout, int, list)
+{
+    Sock *s = new Sock(BAD_SOCKET);
+    int rc = 0;
+    if (list)
+    {
+        std::string all = host;
+        size_t at = 0;
+        while (rc == 0 && at < all.size())
+        {
+            size_t end = all.find(' ', at);
+            if (end == std::string::npos)
+            {
+                end = all.size();
+            }
+            if (end > at)
+            {
+                rc = addAddresses(s, all.substr(at, end - at).c_str(), port);
+            }
+            at = end + 1;
+        }
+    }
+    else
+    {
+        rc = addAddresses(s, host, port);
+        interleave(s->addrs, s->addrLens);
+    }
+    if (rc != 0)
+    {
+        delete s;
+        return gaiErrorResult(context, rc);
+    }
     setCself(context, s);
     return connectStep(context, s, timeout);
 }

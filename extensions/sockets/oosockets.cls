@@ -244,7 +244,11 @@ halted:
 
   name = hostAndPort(host, port)
   peerHost = host; peerPort = port
-  r = self~nConnect(host, port, timeout)
+  -- For the tests of how several addresses are tried (oosockets.cpp,
+  -- connectStep): the addresses to try instead of host's, in this order.
+  addresses = .local["OOSOCKETS.TEST.ADDRESSES"]
+  if addresses == .nil then r = self~nConnect(host, port, timeout, 0)
+  else r = self~nConnect(addresses~string, port, timeout, 1)
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nConnectMore(r[2])
   end
