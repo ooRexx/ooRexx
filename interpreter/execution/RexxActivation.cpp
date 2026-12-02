@@ -2722,20 +2722,25 @@ bool RexxActivation::trap(RexxString *condition, DirectoryClass *exceptionObject
         // we are not really here, so we can't handle this
         return false;
     }
-    // if this condition is going to end blocks with FINALLY clauses that
-    // have not run, they run first, and the condition is raised again when
-    // the last one reaches its END (this does not return then)
-    finallyBeforeTrap(condition, exceptionObject);
-
     // a SYNTAX error, or a condition thrown by THROW (RFE #31)
     bool thrown = Activity::isThrown(condition, exceptionObject);
 
     // do we need to notify a message object of a syntax error?
-    // send it the notification message.
+    // send it the notification message.  This comes before any FINALLY
+    // clause runs: the clause can end this activation, or send other
+    // messages, and the condition is raised again after it.  The message
+    // is settled once, so it is not notified again then (bug #2198)
     if (notifyObject != OREF_NULL && thrown)
     {
-        notifyObject->error(exceptionObject);
+        Protected<MessageClass> notify = notifyObject;
+        notifyObject = OREF_NULL;
+        notify->error(exceptionObject);
     }
+
+    // if this condition is going to end blocks with FINALLY clauses that
+    // have not run, they run first, and the condition is raised again when
+    // the last one reaches its END (this does not return then)
+    finallyBeforeTrap(condition, exceptionObject);
 
     // are we in a debug pause?  ignore any condition other than a syntax error,
     // unless a CATCH clause of a block typed at the pause catches it
