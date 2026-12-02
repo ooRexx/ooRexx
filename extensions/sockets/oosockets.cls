@@ -108,6 +108,100 @@
   if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then prefix = "TLS error:"
   raise syntax 48.900 array(prefix r[2] "("host")", r[3], r[4], r[5], r[6])
 
+::method nPoll class private external "LIBRARY oosockets sockets_poll"
+
+/** select(sockets [, timeout [, mode]]): waits until one of the sockets
+    is ready, and returns a new array with those that are, in the order
+    given; an empty one when the timeout (seconds; .nil, the default: as
+    long as it takes; 0: no wait) expires. sockets is an array or another
+    collection of sockets of any of the package's classes. mode:
+      "R" (default)  it can be read without waiting: a Socket has data, or
+                     its connection has ended, failed or been closed; a
+                     server socket has a client to accept; a UDP or DTLS
+                     socket has a datagram to receive;
+      "L"            as "R", but a Socket needs a whole line (or its end);
+      "W"            a connected socket takes more data without waiting.
+    The collection itself is not changed. */
+::method select class
+  signal on halt name halted
+  use strict arg sockets, timeout = .nil, mode = "R"
+  return self~selectFor(sockets, timeout, mode, "Socket~select")
+halted:
+  raise propagate
+
+-- select, for who (select itself, or a socket's readable).
+::method selectFor class package
+  signal on halt name halted
+  use arg sockets, timeout, mode, who
+  if \sockets~isA(.Collection) then
+    raise syntax 88.900 array(who": the sockets must be in an array or another collection; found" sockets)
+  list = sockets~makeArray
+  timeout = checkTimeout(timeout, who, "timeout")
+  mode = mode~string~upper
+  if \.array~of("R", "L", "W")~hasItem(mode) then
+    raise syntax 88.900 array(who': the mode must be "R", "L" or "W"; found' mode)
+  kinds = ""
+  do i = 1 to list~items
+    o = list[i]
+    select
+      when o~isA(.Socket) | o~isA(.ServerSocket) | o~isA(.UDPSocket) then kinds ||= "S"
+      when o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then kinds ||= "D"
+      otherwise
+        raise syntax 88.900 array(who": item" i "is not a socket; found" o)
+    end
+  end
+  reading = mode \== "W"
+  nativeMode = mode
+  if mode == "L" then nativeMode = "R"
+  left = timeout
+  if left == .nil then left = -1
+  -- A Socket is ready by what its own buffer has. First, without
+  -- waiting, what was kept to send goes out (it may be the request whose
+  -- reply is waited for) and what has arrived comes in, TLS's too.
+  if reading then
+    do o over list
+      if o~isA(.Socket) then o~fillNow(.true)
+    end
+  loop
+    -- Those ready by what oosockets.cls itself knows, and then the
+    -- system's word on all of them: without waiting if some are ready
+    -- already, so that the answer has every socket that is ready now.
+    some = .false
+    do o over list while \some
+      some = o~readyNow(mode)
+    end
+    wait = left
+    if some then wait = 0
+    r = self~nPoll(list, kinds, nativeMode, wait)
+    flagged = .array~new(list~items)
+    select
+      when r[1] == "TIMEOUT" then if \some then return .array~new
+      when r[1] == "AGAIN" then left = r[2]
+      when r[1] == "OK" then do
+        if \some then left = r[3]
+        -- Ready at the system. A Socket that is read takes it in, and
+        -- its buffer says whether that made it ready (a part of a line,
+        -- or of a TLS record, does not); the others are ready.
+        do i over r[2]
+          o = list[i]
+          if reading, o~isA(.Socket) then o~fillNow(.false)
+          else flagged[i] = .true
+        end
+      end
+      otherwise
+        raise syntax 48.900 array("Socket error:" r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
+    end
+    ready = .array~new
+    do i = 1 to list~items
+      if flagged[i] == .true then ready~append(list[i])
+      else if list[i]~readyNow(mode) then ready~append(list[i])
+    end
+    if ready~items > 0 then return ready
+  end
+  return
+halted:
+  raise propagate
+
 /* ---- making one --------------------------------------------------------- */
 
 /** new(host, port [, connectTimeout]): connects. port is a number, or a
@@ -512,9 +606,42 @@ halted:
   raise propagate
 
 /** host:port, as given or as accepted ("[::1]:8888" for IPv6). */
+/** readable([timeout [, mode]]): .true when the socket is ready, waiting
+    for it up to timeout seconds (.nil, the default: as long as it takes;
+    0: no wait). mode as in Socket~select: "R" (default), "L", "W". */
+::method readable unguarded
+  signal on halt name halted
+  use strict arg timeout = .nil, mode = "R"
+  return .Socket~selectFor(.array~of(self), timeout, mode, "Socket~readable")~items > 0
+halted:
+  raise propagate
+
 ::method string unguarded
   expose name
   return name
+
+-- select: ready without asking the system?
+::method readyNow package unguarded
+  expose buffer atEnd closed st
+  use arg mode
+  if atEnd | closed | st == "ERROR" then return .true
+  if mode == "R" then return buffer \== ""
+  if mode == "L" then return buffer~pos("0a"x) > 0
+  return .false
+
+-- select: what has arrived comes into the buffer, without waiting;
+-- before that (first), what was kept to send goes out.
+::method fillNow package
+  expose atEnd closed st
+  signal on halt name halted
+  use arg first
+  if atEnd | closed | st == "ERROR" then return
+  if first, self~keptLength > 0 then
+    if \self~sendKept then return
+  self~fill(0, .true)
+  return
+halted:
+  raise propagate
 
 /* ---- private ------------------------------------------------------------ */
 
@@ -942,6 +1069,20 @@ halted:
   use arg pointer
   return .Socket~new(pointer)
 
+/** readable([timeout]): .true when a client is waiting to be accepted,
+    waiting for one up to timeout seconds (.nil, the default: as long as
+    it takes; 0: no wait). See Socket~select. */
+::method readable unguarded
+  signal on halt name halted
+  use strict arg timeout = .nil, mode = "R"
+  return .Socket~selectFor(.array~of(self), timeout, mode, "ServerSocket~readable")~items > 0
+halted:
+  raise propagate
+
+::method readyNow package unguarded
+  expose closed
+  return closed
+
 ::method localAddress unguarded
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
@@ -1163,6 +1304,20 @@ halted:
 ::method string unguarded
   expose port
   return "a UDPSocket on port" port
+
+/** readable([timeout [, mode]]): .true when a datagram is waiting to be
+    received, waiting for one up to timeout seconds (.nil, the default: as
+    long as it takes; 0: no wait). See Socket~select. */
+::method readable unguarded
+  signal on halt name halted
+  use strict arg timeout = .nil, mode = "R"
+  return .Socket~selectFor(.array~of(self), timeout, mode, "UDPSocket~readable")~items > 0
+halted:
+  raise propagate
+
+::method readyNow package unguarded
+  expose closed
+  return closed
 
 ::method checkOpen private unguarded
   expose closed port
@@ -1458,6 +1613,21 @@ halted:
   expose host port
   return hostAndPort(host, port)
 
+/** readable([timeout [, mode]]): .true when a datagram is waiting to be
+    received (or the connection has ended), waiting up to timeout seconds
+    (.nil, the default: as long as it takes; 0: no wait). See
+    Socket~select. */
+::method readable unguarded
+  signal on halt name halted
+  use strict arg timeout = .nil, mode = "R"
+  return .Socket~selectFor(.array~of(self), timeout, mode, "DTLSSocket~readable")~items > 0
+halted:
+  raise propagate
+
+::method readyNow package unguarded
+  expose closed
+  return closed
+
 ::method checkOpen private unguarded
   expose closed host port
   if closed then
@@ -1556,6 +1726,20 @@ halted:
   closed = .true
   self~nClose
   return "READY:"
+
+/** readable([timeout]): .true when a client is waiting to be accepted,
+    waiting for one up to timeout seconds (.nil, the default: as long as
+    it takes; 0: no wait). See Socket~select. */
+::method readable unguarded
+  signal on halt name halted
+  use strict arg timeout = .nil, mode = "R"
+  return .Socket~selectFor(.array~of(self), timeout, mode, "DTLSServerSocket~readable")~items > 0
+halted:
+  raise propagate
+
+::method readyNow package unguarded
+  expose closed
+  return closed
 
 ::method localAddress unguarded
   r = self~nAddress("L")

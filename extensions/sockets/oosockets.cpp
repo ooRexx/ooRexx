@@ -69,6 +69,7 @@
 #include <cerrno>
 #include <chrono>
 #include <mutex>
+#include <thread>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -4839,7 +4840,7 @@ static std::string groupKey(const struct in6_addr &a)
 // recvfrom, and dropped: the datagram was sent to a group that was not
 // joined on this MulticastSocket (another socket on the port joined it).
 static long receiveFiltered(Sock *s, sock_t fd, char *buf, size_t size, struct sockaddr_storage &from,
-                            socklen_type &fromLen, bool &dropped)
+                            socklen_type &fromLen, bool &dropped, int flags = 0)
 {
     dropped = false;
     struct iovec iov;
@@ -4854,7 +4855,7 @@ static long receiveFiltered(Sock *s, sock_t fd, char *buf, size_t size, struct s
     m.msg_iovlen = 1;
     m.msg_control = control;
     m.msg_controllen = sizeof(control);
-    long n = (long)recvmsg(fd, &m, 0);
+    long n = (long)recvmsg(fd, &m, flags);
     if (n < 0)
     {
         return n;
@@ -7785,6 +7786,292 @@ RexxMethod1(RexxObjectPtr, dtls_free, CSELF, cself)
 }
 
 /*----------------------------------------------------------------------------*/
+/* Waiting on several sockets (Socket~select, readable)                       */
+/*                                                                            */
+/* nPoll(objects, kinds, mode, timeout): which of the objects are ready, at   */
+/* the system. kinds has a letter for each object, "S" when its CSELF is a    */
+/* Sock and "D" when it is a DtlsHandle; mode is "R" (something to read, a    */
+/* connection to accept, a datagram) or "W" (it takes more data). Returns     */
+/* "OK", the indexes of the ready ones and the seconds left; "TIMEOUT";       */
+/* "AGAIN" and the seconds left (no wait is longer than SLICE_MS: see         */
+/* waitSlice); or an error. A Socket's own buffer and what TLS holds are      */
+/* oosockets.cls's to look at: a Socket reported here has something at the    */
+/* system, which need not be a byte for the program yet (a part of a TLS      */
+/* record, say).                                                              */
+/*                                                                            */
+/* A DTLS object is ready by what its endpoint has sorted out (a datagram for */
+/* the connection, its end, a client past the cookie), so this reads the      */
+/* endpoints' sockets as any waiter of theirs does (see dtlsWait).            */
+/*----------------------------------------------------------------------------*/
+
+#ifdef MCAST_FILTER
+// A MulticastSocket's socket has a datagram: is it one receive would give
+// back? Those it would drop (see receiveFiltered) are taken away here.
+static bool keepsNext(Sock *s, sock_t fd)
+{
+    for (int i = 0; i < 64; i++)
+    {
+        struct sockaddr_storage from;
+        socklen_type fromLen = sizeof(from);
+        char byte;
+        bool dropped = false;
+        long n = receiveFiltered(s, fd, &byte, 1, from, fromLen, dropped, MSG_PEEK);
+        if (n < 0)
+        {
+            return !wouldBlock(lastError());     // an error: receive reports it
+        }
+        if (!dropped)
+        {
+            return true;
+        }
+        recv(fd, &byte, 1, 0);                   // the whole datagram goes
+    }
+    return false;
+}
+#endif
+
+RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, kinds, CSTRING, mode, double, timeout)
+{
+    size_t count = context->ArrayItems(objects);
+    if (strlen(kinds) != count)
+    {
+        return errorArray(context, "invalid argument", "EINVAL", 0, "", "SOCKET");
+    }
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    bool writing = mode[0] == 'W';
+    short events = writing ? POLLOUT : POLLIN;
+
+    struct Item
+    {
+        Sock *s = nullptr;
+        DtlsHandle *h = nullptr;
+        bool ready = false;
+        int p1 = -1, p2 = -1;                    // its sockets in the poll
+    };
+    std::vector<Item> items(count);
+    std::vector<DtlsEndpoint *> eps;             // the DTLS endpoints, each once
+    for (size_t i = 0; i < count; i++)
+    {
+        RexxObjectPtr o = context->ArrayAt(objects, i + 1);
+        void *cself = o != NULLOBJECT ? context->ObjectToCSelf(o) : nullptr;
+        Item &it = items[i];
+        if (kinds[i] == 'D')
+        {
+            it.h = (DtlsHandle *)cself;
+            if (it.h == nullptr)
+            {
+                it.ready = true;                 // closed and freed
+            }
+            else if (std::find(eps.begin(), eps.end(), it.h->ep.get()) == eps.end())
+            {
+                eps.push_back(it.h->ep.get());
+            }
+        }
+        else
+        {
+            it.s = (Sock *)cself;
+            if (it.s == nullptr || it.s->fd == BAD_SOCKET || it.s->closing)
+            {
+                it.ready = true;
+            }
+        }
+    }
+    // With the endpoint's lock held.
+    auto dtlsReady = [&](const Item &it) -> bool
+    {
+        DtlsEndpoint *ep = it.h->ep.get();
+        if (ep->closing || ep->fd == BAD_SOCKET)
+        {
+            return true;
+        }
+        if (it.h->conn != nullptr)
+        {
+            return writing || !it.h->conn->app.empty() || it.h->conn->state > DtlsConn::OPEN;
+        }
+        return !writing && !ep->ready.empty();
+    };
+    auto result = [&]() -> RexxArrayObject
+    {
+        RexxArrayObject ready = context->NewArray(0);
+        for (size_t i = 0; i < count; i++)
+        {
+            if (items[i].ready)
+            {
+                context->ArrayAppend(ready, context->WholeNumber((wholenumber_t)(i + 1)));
+            }
+        }
+        if (context->ArrayItems(ready) > 0)
+        {
+            RexxArrayObject r = context->NewArray(3);
+            context->ArrayAppendString(r, "OK", 2);
+            context->ArrayAppend(r, ready);
+            context->ArrayAppend(r, context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            return r;
+        }
+        return NULLOBJECT;
+    };
+
+    // What is ready without waiting; DTLS's timers on the way.
+    int timer = -1;
+    for (DtlsEndpoint *ep : eps)
+    {
+        std::lock_guard<std::mutex> guard(ep->mu);
+        if (!ep->closing && ep->fd != BAD_SOCKET)
+        {
+            int t = dtlsTimers(ep);
+            if (t >= 0 && (timer < 0 || t < timer))
+            {
+                timer = t;
+            }
+        }
+        for (Item &it : items)
+        {
+            if (it.h != nullptr && it.h->ep.get() == ep)
+            {
+                it.ready = dtlsReady(it);
+            }
+        }
+    }
+    RexxArrayObject r = result();
+    if (r != NULLOBJECT)
+    {
+        return r;
+    }
+
+    // One wait, for a slice at most, on every socket.
+    std::vector<struct pollfd> p;
+    auto add = [&](sock_t fd, short ev) -> int
+    {
+        struct pollfd one;
+        one.fd = fd;
+        one.events = ev;
+        one.revents = 0;
+        p.push_back(one);
+        return (int)p.size() - 1;
+    };
+    for (Item &it : items)
+    {
+        if (it.s != nullptr)
+        {
+            it.p1 = add(peerSocket(it.s), events);
+            sock_t helper = it.s->helper;
+            if (helper != BAD_SOCKET && it.s->only == 0 && !writing)
+            {
+                it.p2 = add(helper, events);
+            }
+        }
+    }
+    std::vector<int> epPoll(eps.size(), -1);
+    bool busy = false;                           // another waiter reads an endpoint
+    for (size_t k = 0; k < eps.size(); k++)
+    {
+        DtlsEndpoint *ep = eps[k];
+        std::lock_guard<std::mutex> guard(ep->mu);
+        if (!ep->reading && !ep->closing && ep->fd != BAD_SOCKET)
+        {
+            ep->reading = true;
+            epPoll[k] = add(ep->fd, POLLIN);
+        }
+        else
+        {
+            busy = true;
+        }
+    }
+    int ms = msLeft(hasDeadline, deadline);
+    if (ms < 0 || ms > SLICE_MS)
+    {
+        ms = SLICE_MS;
+    }
+    if (timer >= 0 && timer < ms)
+    {
+        ms = timer < 1 ? 1 : timer;
+    }
+    if (busy && ms > 10)
+    {
+        ms = 10;
+    }
+    int rc = 0, e = 0;
+    if (p.empty())
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+    else
+    {
+        rc = pollsock(p.data(), (unsigned)p.size(), ms);
+        e = rc < 0 ? lastError() : 0;
+    }
+    for (size_t k = 0; k < eps.size(); k++)
+    {
+        if (epPoll[k] < 0)
+        {
+            continue;
+        }
+        DtlsEndpoint *ep = eps[k];
+        std::lock_guard<std::mutex> guard(ep->mu);
+        ep->reading = false;
+        if (ep->closeAfterRead)
+        {
+            ep->closeAfterRead = false;
+            closesock(ep->fd);
+            ep->fd = BAD_SOCKET;
+        }
+        if (rc > 0 && p[epPoll[k]].revents != 0 && !ep->closing && ep->fd != BAD_SOCKET)
+        {
+            pump(ep);
+        }
+        ep->cv.notify_all();
+    }
+    if (rc < 0 && !interrupted(e))
+    {
+        return errorResult(context, e);
+    }
+    short any = (short)(events | POLLERR | POLLHUP | POLLNVAL);
+    for (Item &it : items)
+    {
+        if (it.s != nullptr)
+        {
+            if (it.s->closing)
+            {
+                it.ready = true;
+            }
+            else if (rc > 0)
+            {
+                for (int index : {it.p1, it.p2})
+                {
+                    if (index < 0 || (p[index].revents & any) == 0)
+                    {
+                        continue;
+                    }
+#ifdef MCAST_FILTER
+                    if (it.s->filter && !writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
+                    {
+                        continue;
+                    }
+#endif
+                    it.ready = true;
+                }
+            }
+        }
+        else if (it.h != nullptr)
+        {
+            std::lock_guard<std::mutex> guard(it.h->ep->mu);
+            it.ready = dtlsReady(it);
+        }
+    }
+    r = result();
+    if (r != NULLOBJECT)
+    {
+        return r;
+    }
+    if (hasDeadline && msLeft(hasDeadline, deadline) <= 0)
+    {
+        return statusResult(context, "TIMEOUT");
+    }
+    return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+}
+
+/*----------------------------------------------------------------------------*/
 /* The package                                                                */
 /*----------------------------------------------------------------------------*/
 
@@ -7807,6 +8094,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_shutdown, socket_shutdown),
     REXX_METHOD(socket_nodelay,  socket_nodelay),
     REXX_METHOD(socket_resolve,  socket_resolve),
+    REXX_METHOD(sockets_poll,    sockets_poll),
     REXX_METHOD(sock_close,      sock_close),
     REXX_METHOD(sock_free,       sock_free),
     REXX_METHOD(sock_address,    sock_address),
