@@ -259,7 +259,7 @@ halted:
     connection is open (more may come); 0 at its end. Never waits. */
 ::method chars
   expose buffer atEnd closed st
-  if buffer == "", \(atEnd | closed), st \== "ERROR" then self~fill(0)
+  if buffer == "", \(atEnd | closed), st \== "ERROR" then self~fill(0, .true)
   if buffer \== "" then return buffer~length
   if atEnd | closed | st == "ERROR" then return 0
   return 1
@@ -269,7 +269,7 @@ halted:
 ::method lines
   expose buffer atEnd closed st
   use strict arg option = "N"
-  if buffer == "", \(atEnd | closed), st \== "ERROR" then self~fill(0)
+  if buffer == "", \(atEnd | closed), st \== "ERROR" then self~fill(0, .true)
   if buffer \== "" then return 1
   if atEnd | closed | st == "ERROR" then return 0
   return 1
@@ -571,11 +571,14 @@ halted:
   raise propagate
 
 -- Reads what arrives into the buffer. "OK", "EOF", "TIMEOUT" or "ERROR";
--- the state is set for the last three (but not for a poll, timeout 0).
+-- the state is set for the last three, but a poll (chars and lines, which
+-- only look: timeout 0, poll .true) leaves it alone when nothing has come.
+-- A read whose readTimeout is 0 is not a poll: its NOTREADY has its
+-- description, as with any other timeout.
 ::method fill private
   expose buffer atEnd closed st desc
   signal on halt name halted
-  use arg timeout
+  use arg timeout, poll = .false
   if closed then do
     st = "NOTREADY"; desc = "NOTREADY:closed"
     return "ERROR"
@@ -583,7 +586,7 @@ halted:
   if timeout == .nil then timeout = -1
   -- About to wait: what was kept goes out first (it may be the request
   -- whose reply this read is waiting for).
-  if timeout \= 0, self~keptLength > 0 then
+  if \poll, self~keptLength > 0 then
     if \self~sendKept then do
       if st == "NOTREADY", desc == "NOTREADY:TIMEOUT" then return "TIMEOUT"
       return "ERROR"
@@ -602,7 +605,7 @@ halted:
       return "EOF"
     end
     when r[1] == "TIMEOUT" then do
-      if timeout \= 0 then do
+      if \poll then do
         st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
       end
       return "TIMEOUT"
@@ -846,7 +849,7 @@ halted:
 
 /** The certificate's file and password, as an array, or .nil if none was
     given (for TLSServerSocket and startTLSServer). */
-::method identity
+::method identity package
   expose identity
   if var("identity") == 0 then return .nil
   return identity~copy
@@ -1113,6 +1116,7 @@ halted:
   expose closed
   closed = .true                -- first: a receive it wakes must see it
   self~nClose
+  return "READY:"
 
 /** Seconds receive may wait; .nil, the default: as long as it takes. */
 ::attribute receiveTimeout get unguarded
@@ -1375,7 +1379,7 @@ halted:
   end
   if r[1] == "OK" then return
   if r[1] == "TIMEOUT" then
-    self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0))
+    self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
   self~raiseError(r)
   return
 halted:
@@ -1407,6 +1411,7 @@ halted:
   expose closed
   closed = .true
   self~nClose
+  return "READY:"
 
 /** Seconds receive may wait; .nil, the default: as long as it takes. */
 ::attribute receiveTimeout get unguarded
@@ -1550,6 +1555,7 @@ halted:
   expose closed
   closed = .true
   self~nClose
+  return "READY:"
 
 ::method localAddress unguarded
   r = self~nAddress("L")
