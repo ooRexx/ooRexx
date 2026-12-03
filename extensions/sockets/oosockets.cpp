@@ -4534,7 +4534,7 @@ static int setKeepIdle(sock_t fd, int seconds)
     }
   #endif
     // Before: idle time and interval together (the interval, Windows' usual
-    // second); this also turns keep-alive on.
+    // second); this also turns keep-alive on (socket_keep_option puts it back).
     struct tcp_keepalive ka;
     ka.onoff = 1;
     ka.keepalivetime = (u_long)seconds * 1000;
@@ -4576,24 +4576,14 @@ static int setKeepIdle(sock_t fd, int seconds)
 #endif
 }
 
-// nKeepAlive(value, idle): SO_KEEPALIVE. value 1 or 0 sets it, -1 only
-// asks; idle > 0, with value 1: the seconds without traffic before the first
-// probe, set first (if they cannot be set, an error, and nothing changed).
+// nKeepAlive(value): SO_KEEPALIVE. value 1 or 0 sets it, -1 only asks.
 // Returns "OK", 1 or 0 (the option as it is now).
-RexxMethod3(RexxArrayObject, socket_keepalive, CSELF, cself, int, value, int, idle)
+RexxMethod2(RexxArrayObject, socket_keepalive, CSELF, cself, int, value)
 {
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
         return closedResult(context);
-    }
-    if (value > 0 && idle > 0)
-    {
-        int err = setKeepIdle(s->fd, idle);
-        if (err != 0)
-        {
-            return errorResult(context, err);
-        }
     }
     if (value >= 0)
     {
@@ -4610,6 +4600,66 @@ RexxMethod3(RexxArrayObject, socket_keepalive, CSELF, cself, int, value, int, id
         return errorResult(context, lastError());
     }
     return statusResult(context, "OK", context->WholeNumber(flag ? 1 : 0));
+}
+
+// nKeepOption(which, value): keep-alive's three numbers. which "D": the
+// seconds without traffic before the first probe (setKeepIdle); "I": the
+// seconds between two probes that get no answer (TCP_KEEPINTVL); "C": how
+// many probes without an answer end the connection (TCP_KEEPCNT). "OK",
+// or the error (ENOPROTOOPT where the system has no such option for one
+// socket: OpenBSD; Windows before Windows 10 for the last two). None of
+// them turns keep-alive on or off.
+RexxMethod3(RexxArrayObject, socket_keep_option, CSELF, cself, CSTRING, which, int, value)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    if (which[0] == 'D' || which[0] == 'd')
+    {
+        // Windows' older way of setting it turns keep-alive on: as it was
+        int flag = 0;
+        socklen_type len = sizeof(flag);
+        bool known = getsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&flag, &len) == 0;
+        int err = setKeepIdle(s->fd, value);
+        if (known)
+        {
+            setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, sizeof(flag));
+        }
+        if (err != 0)
+        {
+            return errorResult(context, err);
+        }
+        return statusResult(context, "OK");
+    }
+    bool interval = which[0] == 'I' || which[0] == 'i';
+    int option = -1;
+    if (interval)
+    {
+#ifdef TCP_KEEPINTVL
+        option = TCP_KEEPINTVL;
+#endif
+    }
+    else
+    {
+#ifdef TCP_KEEPCNT
+        option = TCP_KEEPCNT;
+#endif
+    }
+    if (option == -1)
+    {
+#ifdef _WIN32
+        return errorResult(context, WSAENOPROTOOPT);
+#else
+        return errorResult(context, ENOPROTOOPT);
+#endif
+    }
+    if (setsockopt(s->fd, IPPROTO_TCP, option, (const char *)&value, sizeof(value)) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    return statusResult(context, "OK");
 }
 
 // nLingerWait(timeout) (Socket~close with linger set, after nShutdown):
@@ -8584,6 +8634,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_shutdown, socket_shutdown),
     REXX_METHOD(socket_nodelay,  socket_nodelay),
     REXX_METHOD(socket_keepalive, socket_keepalive),
+    REXX_METHOD(socket_keep_option, socket_keep_option),
     REXX_METHOD(socket_linger_wait, socket_linger_wait),
     REXX_METHOD(socket_abort,    socket_abort),
     REXX_METHOD(sock_buffer_size, sock_buffer_size),

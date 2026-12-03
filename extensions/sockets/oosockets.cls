@@ -89,6 +89,7 @@
 ::method nShutdown private unguarded external "LIBRARY oosockets socket_shutdown"
 ::method nNoDelay  private unguarded external "LIBRARY oosockets socket_nodelay"
 ::method nKeepAlive private unguarded external "LIBRARY oosockets socket_keepalive"
+::method nKeepOption private unguarded external "LIBRARY oosockets socket_keep_option"
 ::method nLingerWait private unguarded external "LIBRARY oosockets socket_linger_wait"
 ::method nAbort    private unguarded external "LIBRARY oosockets socket_abort"
 ::method nBufferSize private unguarded external "LIBRARY oosockets sock_buffer_size"
@@ -212,11 +213,11 @@ halted:
     service name ("http"). connectTimeout in seconds (fractions allowed);
     without it, the system's. */
 ::method init
-  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle linger
+  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle keepInterval keepCount linger
   signal on halt name halted          -- to the caller: see "halted" below
   self~init:super
   buffer = ""; atEnd = .false; closed = .false
-  keepIdle = .nil; linger = .nil
+  keepIdle = .nil; keepInterval = .nil; keepCount = .nil; linger = .nil
   st = "READY"; desc = "READY:"
   lineEnd = "0d0a"x
   readTimeout = .nil; writeTimeout = .nil
@@ -593,35 +594,85 @@ halted:
   end
 
 /** .false (the default): a connection without traffic is never checked.
-    .true: the system probes the peer now and then (TCP keep-alive, with
-    the system's timings: typically the first probe after two hours), and
-    a peer that is gone makes the next read or write fail. A number of
-    seconds (more than 1): .true, with the first probe after that long
-    without traffic; where the system cannot set that for one socket,
-    SYNTAX 48.900 (ENOPROTOOPT) and nothing changes. Reads back as .false,
-    .true, or the seconds if they were ever set on this socket (they
-    stay). 1 and 0 are .true and .false. */
+    .true: the system probes the peer now and then (TCP keep-alive), and a
+    peer that is gone makes a waiting read, or the next read or write,
+    fail. When and how often: keepAliveIdle, keepAliveInterval and
+    keepAliveCount, each the system's own until it is set (typically the
+    first probe after two hours). 1 and 0 are .true and .false. */
 ::attribute keepAlive get unguarded
-  expose keepIdle
-  r = self~nKeepAlive(-1, 0)
+  r = self~nKeepAlive(-1)
   if r[1] \== "OK" then return .false
-  if r[2] \== 1 then return .false
-  if keepIdle \== .nil then return keepIdle
-  return .true
+  return r[2] == 1
 ::attribute keepAlive set unguarded
-  expose keepIdle
   use strict arg value
   select
-    when value == .true then r = self~nKeepAlive(1, 0)
-    when value == .false then r = self~nKeepAlive(0, 0)
-    when value~isA(.String), value~dataType("W"), value > 1 then do
-      r = self~nKeepAlive(1, value + 0)
-      if r[1] == "OK" then keepIdle = value + 0
-    end
+    when value == .true then r = self~nKeepAlive(1)
+    when value == .false then r = self~nKeepAlive(0)
     otherwise
-      raise syntax 88.900 array("Socket~keepAlive=: the value must be .true, .false or a whole number of seconds greater than 1; found" value)
+      raise syntax 88.900 array("Socket~keepAlive=: the value must be .true or .false; found" value)
   end
   if r[1] \== "OK" then self~optionFailed(r)
+
+/** The seconds without traffic before the first keep-alive probe: a whole
+    number, 1 or more. Reads back what was set, or .nil while it is the
+    system's own (often two hours). It counts once keepAlive is .true, and
+    does not turn the probes on itself. Where the system cannot set it for
+    one socket (OpenBSD), SYNTAX 48.900 (ENOPROTOOPT). */
+::attribute keepAliveIdle get unguarded
+  expose keepIdle
+  return keepIdle
+::attribute keepAliveIdle set unguarded
+  expose keepIdle
+  use strict arg value
+  if \value~isA(.String) then signal bad
+  if \value~dataType("W") then signal bad
+  if value < 1 then signal bad
+  r = self~nKeepOption("D", value + 0)
+  if r[1] \== "OK" then self~optionFailed(r)
+  keepIdle = value + 0
+  return
+bad:
+  raise syntax 88.900 array("Socket~keepAliveIdle=: the value must be a whole number of seconds, 1 or more; found" value)
+
+/** The seconds between two keep-alive probes that get no answer
+    (TCP_KEEPINTVL): a whole number, 1 or more. Reads back what was set, or
+    .nil while it is the system's own (often 75 seconds). Where the system
+    cannot set it for one socket, SYNTAX 48.900 (ENOPROTOOPT). See
+    keepAlive, which turns the probes on. */
+::attribute keepAliveInterval get unguarded
+  expose keepInterval
+  return keepInterval
+::attribute keepAliveInterval set unguarded
+  expose keepInterval
+  use strict arg value
+  if \value~isA(.String) then signal bad
+  if \value~dataType("W") then signal bad
+  if value < 1 then signal bad
+  r = self~nKeepOption("I", value + 0)
+  if r[1] \== "OK" then self~optionFailed(r)
+  keepInterval = value + 0
+  return
+bad:
+  raise syntax 88.900 array("Socket~keepAliveInterval=: the value must be a whole number of seconds, 1 or more; found" value)
+
+/** How many keep-alive probes without an answer end the connection
+    (TCP_KEEPCNT): a whole number, 1 or more. Reads back what was set, or
+    .nil while it is the system's own. As keepAliveInterval. */
+::attribute keepAliveCount get unguarded
+  expose keepCount
+  return keepCount
+::attribute keepAliveCount set unguarded
+  expose keepCount
+  use strict arg value
+  if \value~isA(.String) then signal bad
+  if \value~dataType("W") then signal bad
+  if value < 1 then signal bad
+  r = self~nKeepOption("C", value + 0)
+  if r[1] \== "OK" then self~optionFailed(r)
+  keepCount = value + 0
+  return
+bad:
+  raise syntax 88.900 array("Socket~keepAliveCount=: the value must be a whole number of probes, 1 or more; found" value)
 
 /** .nil (the default): close returns at once, and the system goes on
     sending what was written; the program does not learn whether it
