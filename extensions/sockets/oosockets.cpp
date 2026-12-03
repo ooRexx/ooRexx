@@ -294,6 +294,7 @@ static ErrInfo errInfo(int code)
         case WSAEINVAL:        return {"EINVAL",        "invalid argument"};
         case WSAEMSGSIZE:      return {"EMSGSIZE",      "message too long"};
         case WSAENOPROTOOPT:   return {"ENOPROTOOPT",   "option not supported"};
+        case WSAEOPNOTSUPP:    return {"EOPNOTSUPP",    "operation not supported"};
     }
 #else
     switch (code)
@@ -315,6 +316,8 @@ static ErrInfo errInfo(int code)
         case EINVAL:        return {"EINVAL",        "invalid argument"};
         case EMSGSIZE:      return {"EMSGSIZE",      "message too long"};
         case ENOPROTOOPT:   return {"ENOPROTOOPT",   "option not supported"};
+        case EOPNOTSUPP:    return {"EOPNOTSUPP",    "operation not supported"};
+        case EPERM:         return {"EPERM",         "operation not permitted"};
     }
 #endif
     return {"", nullptr};
@@ -4786,6 +4789,237 @@ RexxMethod3(RexxArrayObject, sock_buffer_size, CSELF, cself, CSTRING, which, int
     return statusResult(context, "OK", context->WholeNumber(size));
 }
 
+/*----------------------------------------------------------------------------*/
+/* option: the system's socket options by name                                */
+/*----------------------------------------------------------------------------*/
+
+// The options option(name [, value]) reaches (Socket, ServerSocket and
+// UDPSocket), by the names the systems give them. Each is compiled in where
+// the system's headers have it; whether the system then takes it for a given
+// socket is the system's business (its error is reported).
+enum OptKind
+{
+    OPT_BOOL,        // 1 or 0
+    OPT_INT,         // a whole number
+    OPT_BOOL_GET,    // 1 or 0, cannot be set
+    OPT_INT_GET,     // a whole number, cannot be set
+    OPT_TYPE,        // SO_TYPE: STREAM, DGRAM or RAW, cannot be set
+    OPT_KEEPIDLE,    // TCP_KEEPIDLE: its name and unit differ (setKeepIdle)
+    OPT_REXX         // answered by oosockets.cls (its attributes), not here
+};
+
+struct OptInfo
+{
+    const char *name;
+    int level;
+    int option;
+    OptKind kind;
+};
+
+static const OptInfo optionTable[] =
+{
+    // in the order of their names (the order of .Socket~options)
+#ifdef IPV6_TCLASS
+    {"IPV6_TCLASS",     IPPROTO_IPV6, IPV6_TCLASS,     OPT_INT},
+#endif
+#ifdef IPV6_V6ONLY
+    {"IPV6_V6ONLY",     IPPROTO_IPV6, IPV6_V6ONLY,     OPT_BOOL_GET},
+#endif
+#ifdef IP_TOS
+    {"IP_TOS",          IPPROTO_IP,   IP_TOS,          OPT_INT},
+#endif
+#ifdef IP_TTL
+    {"IP_TTL",          IPPROTO_IP,   IP_TTL,          OPT_INT},
+#endif
+    {"SO_BROADCAST",    SOL_SOCKET,   SO_BROADCAST,    OPT_BOOL},
+#ifdef SO_DEBUG
+    {"SO_DEBUG",        SOL_SOCKET,   SO_DEBUG,        OPT_BOOL},
+#endif
+#ifdef SO_DONTROUTE
+    {"SO_DONTROUTE",    SOL_SOCKET,   SO_DONTROUTE,    OPT_BOOL},
+#endif
+    {"SO_ERROR",        SOL_SOCKET,   SO_ERROR,        OPT_INT_GET},
+    {"SO_KEEPALIVE",    SOL_SOCKET,   SO_KEEPALIVE,    OPT_BOOL},
+    {"SO_LINGER",       0,            0,               OPT_REXX},
+#ifdef SO_OOBINLINE
+    {"SO_OOBINLINE",    SOL_SOCKET,   SO_OOBINLINE,    OPT_BOOL},
+#endif
+    {"SO_RCVBUF",       SOL_SOCKET,   SO_RCVBUF,       OPT_INT},
+#ifdef SO_RCVLOWAT
+    {"SO_RCVLOWAT",     SOL_SOCKET,   SO_RCVLOWAT,     OPT_INT},
+#endif
+    {"SO_RCVTIMEO",     0,            0,               OPT_REXX},
+    {"SO_REUSEADDR",    SOL_SOCKET,   SO_REUSEADDR,    OPT_BOOL},
+#ifdef SO_REUSEPORT
+    {"SO_REUSEPORT",    SOL_SOCKET,   SO_REUSEPORT,    OPT_BOOL},
+#endif
+    {"SO_SNDBUF",       SOL_SOCKET,   SO_SNDBUF,       OPT_INT},
+#ifdef SO_SNDLOWAT
+    {"SO_SNDLOWAT",     SOL_SOCKET,   SO_SNDLOWAT,     OPT_INT},
+#endif
+    {"SO_SNDTIMEO",     0,            0,               OPT_REXX},
+    {"SO_TYPE",         SOL_SOCKET,   SO_TYPE,         OPT_TYPE},
+#ifdef SO_USELOOPBACK
+    {"SO_USELOOPBACK",  SOL_SOCKET,   SO_USELOOPBACK,  OPT_BOOL},
+#endif
+#ifdef TCP_KEEPCNT
+    {"TCP_KEEPCNT",     IPPROTO_TCP,  TCP_KEEPCNT,     OPT_INT},
+#endif
+#if defined(_WIN32) || defined(TCP_KEEPIDLE) || defined(TCP_KEEPALIVE) || defined(TCP_KEEPALIVE_THRESHOLD)
+    {"TCP_KEEPIDLE",    IPPROTO_TCP,  0,               OPT_KEEPIDLE},
+#endif
+#ifdef TCP_KEEPINTVL
+    {"TCP_KEEPINTVL",   IPPROTO_TCP,  TCP_KEEPINTVL,   OPT_INT},
+#endif
+    {"TCP_NODELAY",     IPPROTO_TCP,  TCP_NODELAY,     OPT_BOOL},
+};
+
+static const OptInfo *findOption(const char *name)
+{
+    for (const OptInfo &o : optionTable)
+    {
+        if (strcmp(o.name, name) == 0)
+        {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+// The seconds before the first keep-alive probe, as the system has them.
+static int getKeepIdle(sock_t fd, int *seconds)
+{
+    int value = 0;
+    socklen_type len = sizeof(value);
+#if defined(__APPLE__) && defined(TCP_KEEPALIVE)
+    if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, (char *)&value, &len) != 0)
+    {
+        return lastError();
+    }
+#elif defined(TCP_KEEPIDLE)
+    if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&value, &len) != 0)
+    {
+        return lastError();
+    }
+#elif defined(TCP_KEEPALIVE_THRESHOLD)
+    if (getsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE_THRESHOLD, (char *)&value, &len) != 0)
+    {
+        return lastError();
+    }
+    value /= 1000;
+#else
+    (void)fd;
+    (void)len;
+  #ifdef _WIN32
+    return WSAENOPROTOOPT;
+  #else
+    return ENOPROTOOPT;
+  #endif
+#endif
+    *seconds = value;
+    return 0;
+}
+
+// nOptions (.Socket~options): the names in the table, in alphabetical order.
+RexxMethod0(RexxArrayObject, socket_options)
+{
+    RexxArrayObject names = context->NewArray(sizeof(optionTable) / sizeof(optionTable[0]));
+    for (const OptInfo &o : optionTable)
+    {
+        context->ArrayAppend(names, context->String(o.name));
+    }
+    return names;
+}
+
+// nOption(name, set, value): one option of the table, of the socket of a
+// Socket, a ServerSocket or a UDPSocket. set 1: value is set first. Returns
+// "OK" and the value the system says the option has now; "UNKNOWN" (no such
+// name here), "REXX" (oosockets.cls answers it), "READONLY" (it cannot be
+// set), "BOOLEAN" (it takes 1 or 0 only), or the system's error.
+RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set, int, value)
+{
+    const OptInfo *o = findOption(name);
+    if (o == nullptr)
+    {
+        return statusResult(context, "UNKNOWN");
+    }
+    if (o->kind == OPT_REXX)
+    {
+        return statusResult(context, "REXX");
+    }
+    if (set && (o->kind == OPT_BOOL_GET || o->kind == OPT_INT_GET || o->kind == OPT_TYPE))
+    {
+        return statusResult(context, "READONLY");
+    }
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    if (o->kind == OPT_KEEPIDLE)
+    {
+        if (set)
+        {
+            // Windows' older way of setting it turns keep-alive on: as it was
+            int flag = 0;
+            socklen_type flagLen = sizeof(flag);
+            bool known = getsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&flag, &flagLen) == 0;
+            int err = setKeepIdle(s->fd, value);
+            if (known)
+            {
+                setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, sizeof(flag));
+            }
+            if (err != 0)
+            {
+                return errorResult(context, err);
+            }
+        }
+        int seconds = 0;
+        int err = getKeepIdle(s->fd, &seconds);
+        if (err != 0)
+        {
+            if (set)
+            {
+                return statusResult(context, "OK", context->WholeNumber(value));   // set, and cannot be read
+            }
+            return errorResult(context, err);
+        }
+        return statusResult(context, "OK", context->WholeNumber(seconds));
+    }
+    if (set && o->kind == OPT_BOOL && value != 0 && value != 1)
+    {
+        return statusResult(context, "BOOLEAN");
+    }
+    if (set)
+    {
+        int v = value;
+        if (setsockopt(s->fd, o->level, o->option, (const char *)&v, sizeof(v)) != 0)
+        {
+            return errorResult(context, lastError());
+        }
+    }
+    int now = 0;
+    socklen_type len = sizeof(now);
+    if (getsockopt(s->fd, o->level, o->option, (char *)&now, &len) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    if (o->kind == OPT_TYPE)
+    {
+        const char *type = now == SOCK_STREAM ? "STREAM" : now == SOCK_DGRAM ? "DGRAM" : now == SOCK_RAW ? "RAW" : "";
+        if (type[0] == '\0')
+        {
+            return statusResult(context, "OK", context->WholeNumber(now));
+        }
+        return statusResult(context, "OK", context->String(type));
+    }
+    if (o->kind == OPT_BOOL || o->kind == OPT_BOOL_GET)
+    {
+        now = now ? 1 : 0;
+    }
+    return statusResult(context, "OK", context->WholeNumber(now));
+}
+
 // nShutdown: no more output (the peer reads end of stream).
 RexxMethod1(RexxArrayObject, socket_shutdown, CSELF, cself)
 {
@@ -8638,6 +8872,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_linger_wait, socket_linger_wait),
     REXX_METHOD(socket_abort,    socket_abort),
     REXX_METHOD(sock_buffer_size, sock_buffer_size),
+    REXX_METHOD(sock_option,     sock_option),
+    REXX_METHOD(socket_options,  socket_options),
     REXX_METHOD(socket_resolve,  socket_resolve),
     REXX_METHOD(sockets_poll,    sockets_poll),
     REXX_METHOD(sock_close,      sock_close),
