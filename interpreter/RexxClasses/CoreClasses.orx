@@ -2421,7 +2421,15 @@ nomethod:
   syntax:
   raise syntax 88.918 array("date", date)
 
+::ATTRIBUTE weekStart       class  private
+::ATTRIBUTE localeWeekStart class  private
+::METHOD init               class
+expose weekStart localeWeekStart
 
+  weekStart       = 1    -- default from ISO8601 (Monday)
+  localeWeekStart = .nil
+
+::ATTRIBUTE weekStart              private
 -- initialize a DateTime instance.  There are multiple forms of this:
 --
 -- init(fulltime<,offset>)
@@ -2433,6 +2441,10 @@ nomethod:
 --      initialize from a fully specified time specification.  The microseconds
 --      are optional and default to zero.
 ::METHOD init
+expose weekstart
+
+  weekStart = self~class~weekStart
+
   numeric digits 18    -- need higher digits for time calculations
 
   argCount = arg()
@@ -3076,6 +3088,81 @@ nomethod:
       parse arg year
       return (year + year % 4 - year % 100 + year % 400 ) // 7
 
+-- allow caller to specify which day of week the week starts on
+-- for use in startOf and endOf methods
+::METHOD SetStartOfWeek
+expose weekstart
+Use arg StartofWeek = 1, scope = 'Instance'
+
+  wkDays      = .array~of('MON','TUE','WED','THU','FRI','SAT','SUN')
+  wkDaysIndex = wkdays~index(startofWeek~left(3)~upper)
+  select
+     when StartofWeek~upper = 'LOCALE'
+        then do
+           if self~class~localeWeekStart~isNil
+           then self~class~localeWeekStart = self~fetchLocalefirstDayOfWeek()
+           weekStart = self~class~localeWeekStart
+        end /* DO */
+     when \wkDaysIndex~isNil
+        then weekstart = wkDaysIndex
+     when startofWeek~datatype('w') & startOfWeek <= 7
+        then weekStart = startofWeek
+     otherwise
+        RAISE syntax 88.916 array ("1", wkDays~makestring('l',', ')||", 1, 2, 3, 4, 5, 6, 7 or Locale", startofWeek)
+  end /* select */
+
+  if 'Class'~caselessAbbrev(scope,1) then self~class~weekstart = weekStart
+
+
+-- fetch the weekstart day number for this locale from os
+::METHOD fetchLocalefirstDayOfWeek                                   private
+
+  parse upper source os .
+
+  if os = 'WINDOWSNT'
+  then do
+  -- Windows locale first day of week is stored (0 indexed) in registry
+  -- at HKEY_CURRENT_USER\Control Panel\International\iFirstDayOfWeek
+     if   \.WindowsRegistry~isA(.Class)
+     then call 'winsystm.cls'
+--.context~package~loadPackage('winsystm.cls')
+
+     reg = .WindowsRegistry~new
+     key = reg~open(reg~current_user, 'Control Panel\International', 'READ')
+     if key \= 0 then do
+     -- val is a stem with entries "DATA" and "TYPE"
+        val = reg~getValue(key, 'iFirstDayOfWeek')
+        reg~close(key)
+        if val \== .nil, val['DATA']~datatype('W')
+        then win_day = val['DATA']
+        if win_day >= 0, win_day <=6
+        then RETURN win_day + 1        -- Windows 0 indexes this    -->|
+     end
+
+     RAISE syntax 93.900 array ('Unable to determine first day of week from Windows registry')
+  end
+  else do
+     out = .array~new
+     if os = 'DARWIN'  -- MacOS
+     then cmd = 'osascript -l JavaScript -e "ObjC.import(''Foundation''); $.NSCalendar.currentCalendar.firstWeekday"'
+     else cmd = 'locale first_weekday'
+
+     address system cmd with output using (out)
+
+     if rc = 0, out~items > 0
+     then do
+        wkDay1 = out[1]~strip
+        -- POSIX & MacOS locale first_weekday: 1=Sun, 2=Mon, ..., 7=Sat
+        if wkDay1~datatype('W'), wkDay1 >= 1, wkDay1 <= 7
+        then do
+           if wkDay1 = 1 then return 7
+           return wkDay1 - 1
+        end
+     end
+
+     RAISE syntax 93.900 array ('Unable to determine first day of week from' os 'locale')
+
+  end
 
 -- Returns a string form for this date time.  The string value
 -- is the ISO date.
