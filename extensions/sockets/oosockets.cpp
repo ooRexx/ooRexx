@@ -4093,6 +4093,43 @@ static int refusedError()
 #endif
 }
 
+// How far a failed attempt got: a host answered (3), no answer in time
+// (2), no way to the host or its network (1), the rest (0).
+static int connectRank(int e)
+{
+#ifdef _WIN32
+    switch (e)
+    {
+        case WSAECONNREFUSED: case WSAECONNRESET: return 3;
+        case WSAETIMEDOUT: return 2;
+        case WSAEHOSTUNREACH: case WSAENETUNREACH: return 1;
+        default: return 0;
+    }
+#else
+    switch (e)
+    {
+        case ECONNREFUSED: case ECONNRESET: return 3;
+        case ETIMEDOUT: return 2;
+        case EHOSTUNREACH: case ENETUNREACH: return 1;
+        default: return 0;
+    }
+#endif
+}
+
+// An address failed. When every address fails, the error reported is that
+// of the attempt that got furthest, and of the first of those: not the
+// last to fail, which depends on the order of the addresses, and that on
+// the system's resolver (a host with both families, from a machine with no
+// IPv6 route: "connection refused" on every system, not "network
+// unreachable" on some).
+static void connectFailed(Sock *s, int e)
+{
+    if (s->connectErr == 0 || connectRank(e) > connectRank(s->connectErr))
+    {
+        s->connectErr = e;
+    }
+}
+
 // The attempts under way are given up, but for keep (the one that won).
 static void endAttempts(Sock *s, sock_t keep = BAD_SOCKET)
 {
@@ -4109,7 +4146,7 @@ static void endAttempts(Sock *s, sock_t keep = BAD_SOCKET)
 
 // One step of a connect, SLICE_MS at most: "OK" (the Sock has its socket),
 // "AGAIN" and the seconds left, "TIMEOUT" (the deadline is for the whole
-// connect), or the error of the address that failed last.
+// connect), or the error of the address that got furthest (connectFailed).
 static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double timeout)
 {
     bool hasDeadline = timeout >= 0;
@@ -4126,7 +4163,7 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             sock_t fd = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
             if (fd == BAD_SOCKET)
             {
-                s->connectErr = lastError();
+                connectFailed(s, lastError());
                 continue;
             }
             prepareSocket(fd);
@@ -4135,7 +4172,7 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             {
                 if (connectedToItself(fd))
                 {
-                    s->connectErr = refusedError();
+                    connectFailed(s, refusedError());
                     closesock(fd);
                     continue;
                 }
@@ -4146,7 +4183,7 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             int e = lastError();
             if (!inProgress(e))
             {
-                s->connectErr = e;
+                connectFailed(s, e);
                 closesock(fd);
                 continue;
             }
@@ -4241,7 +4278,7 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
                     s->fd = p[i].fd;
                     return statusResult(context, "OK");
                 }
-                s->connectErr = soerr;
+                connectFailed(s, soerr);
                 failed = true;
                 std::lock_guard<std::mutex> guard(s->mu);
                 closesock(p[i].fd);
@@ -6388,6 +6425,40 @@ RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
 #endif
         return errorResult(context, e);
     }
+}
+
+// nAvailable: "OK" and the size of the next datagram, 0 if none waits (or
+// the socket is closed). Looked at, not taken: the system's own count
+// (FIONREAD) is of every datagram that waits on Windows, and has the
+// addresses in it on macOS.
+RexxMethod1(RexxArrayObject, udp_available, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET || s->closing)
+    {
+        return statusResult(context, "OK", context->WholeNumber(0));
+    }
+    std::vector<char> buf(65536);
+    sock_t fds[2] = {peerSocket(s), s->helper};
+#ifdef MCAST_SPLIT
+    if (s->only != 0)
+    {
+        fds[1] = BAD_SOCKET;
+    }
+#endif
+    for (sock_t fd : fds)
+    {
+        if (fd == BAD_SOCKET)
+        {
+            continue;
+        }
+        long n = (long)recv(fd, buf.data(), (int)buf.size(), MSG_PEEK);
+        if (n > 0)
+        {
+            return statusResult(context, "OK", context->WholeNumber(n));
+        }
+    }
+    return statusResult(context, "OK", context->WholeNumber(0));
 }
 
 // nBroadcast(value): SO_BROADCAST. value 1 or 0 sets it, -1 only asks.
@@ -9140,6 +9211,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(udp_connect,     udp_connect),
     REXX_METHOD(udp_send,        udp_send),
     REXX_METHOD(udp_receive,     udp_receive),
+    REXX_METHOD(udp_available,   udp_available),
     REXX_METHOD(udp_broadcast,   udp_broadcast),
     REXX_METHOD(mcast_group,     mcast_group),
     REXX_METHOD(mcast_option,    mcast_option),
