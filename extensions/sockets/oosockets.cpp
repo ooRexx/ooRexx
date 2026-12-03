@@ -4804,6 +4804,9 @@ enum OptKind
     OPT_BOOL_GET,    // 1 or 0, cannot be set
     OPT_INT_GET,     // a whole number, cannot be set
     OPT_TYPE,        // SO_TYPE: STREAM, DGRAM or RAW, cannot be set
+    OPT_ERROR,       // SO_ERROR: 0 or the error's name, cannot be set
+    OPT_TOS,         // IP_TOS and IPV6_TCLASS: one, by the socket's family
+    OPT_HOPS,        // IP_TTL and IPV6_UNICAST_HOPS: the same
     OPT_KEEPIDLE,    // TCP_KEEPIDLE: its name and unit differ (setKeepIdle)
     OPT_REXX         // answered by oosockets.cls (its attributes), not here
 };
@@ -4819,6 +4822,11 @@ struct OptInfo
 // An option of the table that this system's headers do not have.
 static const int NO_OPTION = -0x7fffffff;
 
+#ifdef IPV6_UNICAST_HOPS
+  #define OO_IPV6_UNICAST_HOPS IPV6_UNICAST_HOPS
+#else
+  #define OO_IPV6_UNICAST_HOPS NO_OPTION
+#endif
 #ifdef IPV6_TCLASS
   #define OO_IPV6_TCLASS IPV6_TCLASS
 #else
@@ -4937,22 +4945,23 @@ static const int NO_OPTION = -0x7fffffff;
 // ENOPROTOOPT, not the program's mistake.
 static const OptInfo optionTable[] =
 {
-    {"IPV6_TCLASS",     IPPROTO_IPV6, OO_IPV6_TCLASS,     OPT_INT},
+    {"IPV6_TCLASS",     0,            0,                  OPT_TOS},
+    {"IPV6_UNICAST_HOPS", 0,          0,                  OPT_HOPS},
     {"IPV6_V6ONLY",     IPPROTO_IPV6, OO_IPV6_V6ONLY,     OPT_BOOL_GET},
-    {"IP_TOS",          IPPROTO_IP,   OO_IP_TOS,          OPT_INT},
-    {"IP_TTL",          IPPROTO_IP,   OO_IP_TTL,          OPT_INT},
+    {"IP_TOS",          0,            0,                  OPT_TOS},
+    {"IP_TTL",          0,            0,                  OPT_HOPS},
     {"SO_BROADCAST",    SOL_SOCKET,   OO_SO_BROADCAST,    OPT_BOOL},
     {"SO_DEBUG",        SOL_SOCKET,   OO_SO_DEBUG,        OPT_BOOL},
     {"SO_DONTROUTE",    SOL_SOCKET,   OO_SO_DONTROUTE,    OPT_BOOL},
-    {"SO_ERROR",        SOL_SOCKET,   OO_SO_ERROR,        OPT_INT_GET},
+    {"SO_ERROR",        SOL_SOCKET,   OO_SO_ERROR,        OPT_ERROR},
     {"SO_KEEPALIVE",    SOL_SOCKET,   OO_SO_KEEPALIVE,    OPT_BOOL},
     {"SO_LINGER",       0,            0,                  OPT_REXX},
     {"SO_OOBINLINE",    SOL_SOCKET,   OO_SO_OOBINLINE,    OPT_BOOL},
     {"SO_RCVBUF",       SOL_SOCKET,   OO_SO_RCVBUF,       OPT_INT},
     {"SO_RCVLOWAT",     SOL_SOCKET,   OO_SO_RCVLOWAT,     OPT_INT},
     {"SO_RCVTIMEO",     0,            0,                  OPT_REXX},
-    {"SO_REUSEADDR",    SOL_SOCKET,   OO_SO_REUSEADDR,    OPT_BOOL},
-    {"SO_REUSEPORT",    SOL_SOCKET,   OO_SO_REUSEPORT,    OPT_BOOL},
+    {"SO_REUSEADDR",    0,            0,                  OPT_REXX},
+    {"SO_REUSEPORT",    0,            0,                  OPT_REXX},
     {"SO_SNDBUF",       SOL_SOCKET,   OO_SO_SNDBUF,       OPT_INT},
     {"SO_SNDLOWAT",     SOL_SOCKET,   OO_SO_SNDLOWAT,     OPT_INT},
     {"SO_SNDTIMEO",     0,            0,                  OPT_REXX},
@@ -5010,56 +5019,118 @@ static int getKeepIdle(sock_t fd, int *seconds)
     return 0;
 }
 
-// Which options of the table can be read here: asked once, of a scratch
-// socket of each kind (TCP and UDP, IPv4 and IPv6). The headers alone do
-// not say: Windows' define SO_RCVLOWAT, which it does not have, and an
-// older Windows 10 has not the keep-alive options its SDK names.
-static std::once_flag optionsProbed;
-static bool optionWorks[sizeof(optionTable) / sizeof(optionTable[0])];
+// IP_TOS and IPV6_TCLASS are one option, and so are IP_TTL and
+// IPV6_UNICAST_HOPS: which of the two a socket has depends on its family,
+// and that on the order of the resolver's addresses, which differs between
+// systems. Either name is the one of the socket's family; set, also the
+// other where the system takes it (an IPv6 socket that carries IPv4, with
+// mapped addresses, marks its packets by IPv4's).
+struct OptPair
+{
+    int level;
+    int option;
+};
 
-static void probeOptions()
+static void optionPairs(OptKind kind, sock_t fd, bool named6, OptPair &first, OptPair &second)
+{
+    OptPair v4 = {IPPROTO_IP, kind == OPT_TOS ? OO_IP_TOS : OO_IP_TTL};
+    OptPair v6 = {IPPROTO_IPV6, kind == OPT_TOS ? OO_IPV6_TCLASS : OO_IPV6_UNICAST_HOPS};
+    struct sockaddr_storage me;
+    socklen_type meLen = sizeof(me);
+    bool is6 = named6;                       // a socket with no address yet: as named
+    if (fd != BAD_SOCKET && getsockname(fd, (struct sockaddr *)&me, &meLen) == 0 &&
+        (me.ss_family == AF_INET || me.ss_family == AF_INET6))
+    {
+        is6 = me.ss_family == AF_INET6;
+    }
+    first = is6 ? v6 : v4;
+    second = is6 ? v4 : v6;
+}
+
+static int getPair(sock_t fd, const OptPair &p, int *value)
+{
+    if (p.option == NO_OPTION)
+    {
+#ifdef _WIN32
+        return WSAENOPROTOOPT;
+#else
+        return ENOPROTOOPT;
+#endif
+    }
+    socklen_type len = sizeof(*value);
+    return getsockopt(fd, p.level, p.option, (char *)value, &len) == 0 ? 0 : lastError();
+}
+
+static int setPair(sock_t fd, const OptPair &p, int value)
+{
+    if (p.option == NO_OPTION)
+    {
+#ifdef _WIN32
+        return WSAENOPROTOOPT;
+#else
+        return ENOPROTOOPT;
+#endif
+    }
+    return setsockopt(fd, p.level, p.option, (const char *)&value, sizeof(value)) == 0 ? 0 : lastError();
+}
+
+// nOptions (.Socket~options): a StringTable of every name of the table,
+// the same on every system, with the value the system gives the option of
+// a new socket: asked, at every call, of a scratch socket of each kind,
+// and taken from the first that answers, in the order TCP over IPv4, TCP
+// over IPv6, UDP over IPv4, UDP over IPv6. .nil: no socket of this system
+// (as it is configured) answers. The headers alone do not say: Windows'
+// define SO_RCVLOWAT, which it does not have, and an older Windows 10 has
+// not the keep-alive options its SDK names. The names oosockets.cls
+// answers, SO_TYPE and SO_ERROR are .nil here: oosockets.cls sets them.
+RexxMethod0(RexxObjectPtr, socket_options)
 {
     sock_t scratch[4];
     scratch[0] = socket(AF_INET, SOCK_STREAM, 0);
     scratch[1] = socket(AF_INET6, SOCK_STREAM, 0);
     scratch[2] = socket(AF_INET, SOCK_DGRAM, 0);
     scratch[3] = socket(AF_INET6, SOCK_DGRAM, 0);
-    size_t i = 0;
+    RexxStringTableObject all = context->NewStringTable();
     for (const OptInfo &o : optionTable)
     {
-        bool works = false;
-        if (o.kind == OPT_REXX)
-        {
-            works = true;                    // an attribute of ours
-        }
-        else if (o.option == NO_OPTION)
-        {
-            works = false;
-        }
-        else if (o.kind == OPT_KEEPIDLE)
-        {
-#ifdef _WIN32
-            works = true;                    // set in Windows' older way, if not by name
-#else
-            int seconds = 0;
-            works = (scratch[0] != BAD_SOCKET && getKeepIdle(scratch[0], &seconds) == 0) ||
-                    (scratch[1] != BAD_SOCKET && getKeepIdle(scratch[1], &seconds) == 0);
-#endif
-        }
-        else
+        RexxObjectPtr value = context->Nil();
+        if (o.kind != OPT_REXX && o.kind != OPT_TYPE && o.kind != OPT_ERROR && o.option != NO_OPTION)
         {
             for (sock_t fd : scratch)
             {
-                int value = 0;
-                socklen_type len = sizeof(value);
-                if (fd != BAD_SOCKET && getsockopt(fd, o.level, o.option, (char *)&value, &len) == 0)
+                if (fd == BAD_SOCKET)
                 {
-                    works = true;
+                    continue;
+                }
+                int now = 0;
+                bool read;
+                if (o.kind == OPT_KEEPIDLE)
+                {
+                    read = getKeepIdle(fd, &now) == 0;
+                }
+                else if (o.kind == OPT_TOS || o.kind == OPT_HOPS)
+                {
+                    OptPair first, second;
+                    optionPairs(o.kind, fd, false, first, second);
+                    read = getPair(fd, first, &now) == 0 || getPair(fd, second, &now) == 0;
+                }
+                else
+                {
+                    socklen_type len = sizeof(now);
+                    read = getsockopt(fd, o.level, o.option, (char *)&now, &len) == 0;
+                }
+                if (read)
+                {
+                    if (o.kind == OPT_BOOL || o.kind == OPT_BOOL_GET)
+                    {
+                        now = now ? 1 : 0;
+                    }
+                    value = context->WholeNumber(now);
                     break;
                 }
             }
         }
-        optionWorks[i++] = works;
+        context->StringTablePut(all, value, o.name);
     }
     for (sock_t fd : scratch)
     {
@@ -5068,24 +5139,7 @@ static void probeOptions()
             closesock(fd);
         }
     }
-}
-
-// nOptions (.Socket~options): the names of the table that work on this
-// system, in alphabetical order. all 1: every name, the same everywhere.
-RexxMethod1(RexxArrayObject, socket_options, OPTIONAL_int, all)
-{
-    std::call_once(optionsProbed, probeOptions);
-    RexxArrayObject names = context->NewArray(sizeof(optionTable) / sizeof(optionTable[0]));
-    size_t i = 0;
-    for (const OptInfo &o : optionTable)
-    {
-        if (all || optionWorks[i])
-        {
-            context->ArrayAppend(names, context->String(o.name));
-        }
-        i++;
-    }
-    return names;
+    return (RexxObjectPtr)all;
 }
 
 // nOption(name, set, value): one option of the table, of the socket of a
@@ -5105,7 +5159,7 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
     {
         return statusResult(context, "REXX");
     }
-    if (set && (o->kind == OPT_BOOL_GET || o->kind == OPT_INT_GET || o->kind == OPT_TYPE))
+    if (set && (o->kind == OPT_BOOL_GET || o->kind == OPT_INT_GET || o->kind == OPT_TYPE || o->kind == OPT_ERROR))
     {
         return statusResult(context, "READONLY");
     }
@@ -5156,6 +5210,26 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
         }
         return statusResult(context, "OK", context->WholeNumber(seconds));
     }
+    if (o->kind == OPT_TOS || o->kind == OPT_HOPS)
+    {
+        OptPair first, second;
+        optionPairs(o->kind, s->fd, strncmp(o->name, "IPV6_", 5) == 0, first, second);
+        if (set)
+        {
+            int err = setPair(s->fd, first, value);
+            if (setPair(s->fd, second, value) != 0 && err != 0)
+            {
+                return errorResult(context, err);        // neither: the error of the socket's own
+            }
+        }
+        int now = 0;
+        int err = getPair(s->fd, first, &now);
+        if (err != 0 && getPair(s->fd, second, &now) != 0)
+        {
+            return errorResult(context, err);
+        }
+        return statusResult(context, "OK", context->WholeNumber(now));
+    }
     if (set)
     {
         int v = value;
@@ -5178,6 +5252,15 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
             return statusResult(context, "OK", context->WholeNumber(now));
         }
         return statusResult(context, "OK", context->String(type));
+    }
+    if (o->kind == OPT_ERROR && now != 0)
+    {
+        // by its name, the same on every system (ECONNREFUSED is 111, 61 or 10061)
+        ErrInfo e = errInfo(now);
+        if (e.name != nullptr && e.name[0] != '\0')
+        {
+            return statusResult(context, "OK", context->String(e.name));
+        }
     }
     if (o->kind == OPT_BOOL || o->kind == OPT_BOOL_GET)
     {

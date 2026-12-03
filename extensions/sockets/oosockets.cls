@@ -116,16 +116,23 @@
   if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then prefix = "TLS error:"
   raise syntax 48.900 array(prefix r[2] "("host")", r[3], r[4], r[5], r[6])
 
-/** The names of the options that work on this system, in alphabetical
-    order: those the system answers when asked (see OptionsByName, below).
-    option takes more names, the same on every system. */
+/** A StringTable of every name option knows, the same on every system
+    (see OptionsByName, below), with the value the option of a new Socket
+    has on this system; .nil for an option this system has not (as it is
+    configured), and where no value is known (SO_ERROR; TCP_KEEPIDLE on a
+    Windows that sets it and cannot read it). A new table at every call. */
 ::method options class
-  return self~nOptions(0)
-
-/** Every name option knows, in alphabetical order: the same on every
-    system, whether the system has the option or not. */
-::method allOptions class
-  return self~nOptions(1)
+  all = self~nOptions
+  all["SO_ERROR"] = .nil
+  all["SO_KEEPALIVE"] = 0
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_REUSEADDR"] = 0
+  all["SO_REUSEPORT"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_TYPE"] = "STREAM"
+  all["TCP_NODELAY"] = 0
+  return all
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
@@ -1001,6 +1008,7 @@ halted:
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("Socket", name, set, readTimeout, "readTimeout")
     when "SO_SNDTIMEO" then return optionMilliseconds("Socket", name, set, writeTimeout, "writeTimeout")
+    when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse("Socket", name, set, 0)
     when "SO_LINGER" then do
       if set then do
         -- "onoff seconds", as the system's structure
@@ -1182,8 +1190,8 @@ halted:
 /** option(name [, value]): the value of an option of the system's; with a
     value, sets it first. option, without arguments: a StringTable of every
     name with its value, .nil where this system or this socket has no such
-    option; the same names on every system (all but SO_ERROR: reading it
-    clears it). Read on a closed socket, a name that is an attribute is
+    option; the names of .Socket~options (SO_ERROR is .nil: reading it
+    clears it, so it is read by name only). Read on a closed socket, a name that is an attribute is
     what the attribute is then; the others, 48.900 (.nil in the table). */
 ::method option unguarded
   use strict arg name = .nil, value = .nil
@@ -1192,7 +1200,8 @@ halted:
   if arg() == 0 then do
     closed = self~nOption("SO_TYPE", 0, 0)[1] \== "OK"
     all = .StringTable~new
-    do n over .Socket~allOptions
+    do n over .Socket~options~allIndexes
+      all[n] = .nil
       if n == "SO_ERROR" then iterate
       v = self~optionOfMine(n, .false, .nil)
       if v == .nil then do
@@ -1218,7 +1227,7 @@ halted:
   select case r[1]
     when "OK" then return r[2]
     when "UNKNOWN" then
-      raise syntax 88.900 array(who"~option: the option's name must be one of .Socket~allOptions; found" name)
+      raise syntax 88.900 array(who"~option: the option's name must be an index of .Socket~options; found" name)
     when "READONLY" then
       raise syntax 88.900 array(who"~option:" name "cannot be set")
     when "BOOLEAN" then
@@ -1261,6 +1270,15 @@ badValue:
   end
   if seconds == .nil then return 0
   return format(seconds * 1000, , 0) + 0
+
+-- SO_REUSEADDR, SO_REUSEPORT: read only, and in our terms, the same on
+-- every system: whether this socket shares its address (a ServerSocket's
+-- port can be taken again at once; a MulticastSocket shares its port), not
+-- which option of the system was used for that.
+::routine optionReuse
+  use arg who, name, set, shares
+  if set then raise syntax 88.900 array(who"~option:" name "cannot be set")
+  return shares
 
 -- SO_LINGER where there is no connection to close.
 ::routine optionNoLinger
@@ -1514,6 +1532,8 @@ halted:
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("ServerSocket", name, set, acceptTimeout, "acceptTimeout")
     when "SO_SNDTIMEO" then return optionMilliseconds("ServerSocket", name, set, .nil, "")
+    when "SO_REUSEADDR" then return optionReuse("ServerSocket", name, set, 1)
+    when "SO_REUSEPORT" then return optionReuse("ServerSocket", name, set, 0)
     when "SO_LINGER" then return optionNoLinger("ServerSocket", set)
     when "SO_RCVBUF" then if set then do
       self~receiveBufferSize = value
@@ -1810,6 +1830,7 @@ halted:
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("UDPSocket", name, set, receiveTimeout, "receiveTimeout")
     when "SO_SNDTIMEO" then return optionMilliseconds("UDPSocket", name, set, .nil, "")
+    when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse(self~optionWho, name, set, self~isA(.MulticastSocket) + 0)
     when "SO_LINGER" then return optionNoLinger("UDPSocket", set)
     when "SO_RCVBUF" then if set then do      -- a MulticastSocket's two sockets
       self~receiveBufferSize = value
