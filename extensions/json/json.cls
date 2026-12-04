@@ -229,9 +229,10 @@
 ::method jsonToXmlFile class
   use strict arg obj, path, schema = "xsd"
   xml = self~jsonToXml(obj, schema)
-  s = .stream~new(path)~~open("WRITE REPLACE")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file for writing:" path)
+  s = .stream~new(path)
+  res = s~open("WRITE REPLACE")
+  if res \== "READY:" then
+    raise syntax 98.920 array(path, res)
   s~charOut(xml)
   s~close
 
@@ -396,7 +397,7 @@
     when input~isA(.array) then
       t = input~makeString('L', "0A"x)
     otherwise
-      raise syntax 93.900 additional("parseXml: input must be a String or Array")
+      raise syntax 93.961 array("input")
   end
   xmlParser = .JsonXmlParser~new
   return xmlParser~parse(t)
@@ -409,9 +410,10 @@
  */
 ::method parseXmlFile
   use strict arg path
-  s = .stream~new(path)~~open("READ")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file:" path)
+  s = .stream~new(path)
+  res = s~open("READ")
+  if res \== "READY:" then
+    raise syntax 98.999 array(path, res)
   arr = s~arrayIn
   s~close
   return self~parseXml(arr)
@@ -713,7 +715,7 @@ return
     if crPos > 0, crPos < lineEnd then lineEnd = crPos
     contextLine = jsonString~substr(lineStart, lineEnd - lineStart)
 
-    raise syntax 93.900 additional(.JsonError~new(msg, lineNum, col, contextLine)~makeString)
+    raise syntax 88.941 array("JSON", msg "(line" lineNum", column" col")", lineNum, col, contextLine)
 
 /**
  * Validates a string against the JSON number grammar (RFC 8259):
@@ -844,7 +846,7 @@ return
   use strict arg schema = "xsd"
   schema = schema~lower
   if schema \== "xsd" & schema \== "dtd" then
-    raise syntax 93.900 additional("schema must be 'xsd' or 'dtd'")
+    raise syntax 88.916 array("schema", '"xsd" or "dtd"', schema)
 
 /** Emits the given ooRexx object tree as an XML string.
  *
@@ -1029,7 +1031,7 @@ return
   self~skipWS
   tag = self~readTag
   if tag["name"] \== "json" then
-    raise syntax 93.900 additional("Expected <json> root element, got <" || tag["name"] || ">")
+    raise syntax 88.941 array("XML", "Expected <json> root element, got <" || tag["name"] || ">")
   self~skipWS
   node = self~readNode
   self~skipWS
@@ -1051,7 +1053,7 @@ return
       /* Processing instruction — skip to ?> */
       ep = text~pos("?>", pos)
       if ep == 0 then
-        raise syntax 93.900 additional("Unterminated processing instruction")
+        raise syntax 88.941 array("XML", "Unterminated processing instruction")
       pos = ep + 2
     end
     else if nch == "!" then do
@@ -1059,14 +1061,14 @@ return
         /* Comment: skip to --> */
         ep = text~pos("-->", pos)
         if ep == 0 then
-          raise syntax 93.900 additional("Unterminated XML comment")
+          raise syntax 88.941 array("XML", "Unterminated XML comment")
         pos = ep + 3
       end
       else do
         /* DOCTYPE: skip to > */
         ep = text~pos(">", pos)
         if ep == 0 then
-          raise syntax 93.900 additional("Unterminated DOCTYPE declaration")
+          raise syntax 88.941 array("XML", "Unterminated DOCTYPE declaration")
         pos = ep + 1
       end
     end
@@ -1092,7 +1094,7 @@ return
 ::method readTag private
   expose text pos len
   if text[pos] \== "<" then
-    raise syntax 93.900 additional("Expected '<' at position" pos)
+    raise syntax 88.941 array("XML", "Expected '<' at position" pos)
   pos = pos + 1
   self~skipWS
   /* Read tag name */
@@ -1157,9 +1159,9 @@ return
   use strict arg expected
   self~skipWS
   if pos > len | text[pos] \== "<" then
-    raise syntax 93.900 additional("Expected </" || expected || ">")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">")
   if pos + 1 > len | text[pos + 1] \== "/" then
-    raise syntax 93.900 additional("Expected </" || expected || ">, got opening tag")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">, got opening tag")
   pos = pos + 2
   startName = pos
   do while pos <= len
@@ -1169,7 +1171,7 @@ return
   end
   tagName = text~substr(startName, pos - startName)
   if tagName \== expected then
-    raise syntax 93.900 additional("Expected </" || expected || ">, got </" || tagName || ">")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">, got </" || tagName || ">")
   do while pos <= len
     if text[pos] == ">" then do; pos = pos + 1; return; end
     pos = pos + 1
@@ -1193,7 +1195,7 @@ return
     when "boolean" then return self~readBoolean(tag)
     when "null"    then return .nil
     otherwise
-      raise syntax 93.900 additional("Unexpected element: <" || tag["name"] || ">")
+      raise syntax 88.941 array("XML", "Unexpected element: <" || tag["name"] || ">")
   end
 
 /** Reads an <object> element and its <entry> children.
@@ -1213,12 +1215,12 @@ return
     /* Expect <entry> */
     entryTag = self~readTag
     if entryTag["name"] \== "entry" then
-      raise syntax 93.900 additional("Expected <entry>, got <" || entryTag["name"] || ">")
+      raise syntax 88.941 array("XML", "Expected <entry>, got <" || entryTag["name"] || ">")
     /* <name> */
     self~skipWS
     nameTag = self~readTag
     if nameTag["name"] \== "n" then
-      raise syntax 93.900 additional("Expected <n>, got <" || nameTag["name"] || ">")
+      raise syntax 88.941 array("XML", "Expected <n>, got <" || nameTag["name"] || ">")
     /* Read text content of <name> */
     nameContent = self~readTextContent
     self~expectCloseTag("n")
@@ -1226,7 +1228,7 @@ return
     self~skipWS
     valTag = self~readTag
     if valTag["name"] \== "value" then
-      raise syntax 93.900 additional("Expected <value>")
+      raise syntax 88.941 array("XML", "Expected <value>")
     self~skipWS
     val = self~readNode
     self~skipWS
@@ -1256,7 +1258,7 @@ return
     /* Expect <item> */
     itemTag = self~readTag
     if itemTag["name"] \== "item" then
-      raise syntax 93.900 additional("Expected <item>, got <" || itemTag["name"] || ">")
+      raise syntax 88.941 array("XML", "Expected <item>, got <" || itemTag["name"] || ">")
     self~skipWS
     val = self~readNode
     self~skipWS

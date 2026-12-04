@@ -813,6 +813,9 @@
 #define Error_Invalid_argument_read_only_msg                         893
 #define Error_Invalid_argument_set_instead_msg                       894
 #define Error_Invalid_argument_use_instead_msg                       895
+#define Error_Invalid_argument_options_directive_msg                 896
+#define Error_Invalid_argument_must_not_contain_msg                  897
+#define Error_Invalid_argument_data_msg                              898
 
 
 #endif

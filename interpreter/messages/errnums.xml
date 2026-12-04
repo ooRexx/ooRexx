@@ -3261,6 +3261,24 @@ Say Enter A, B, or C
 <emphasis role="italic">item</emphasis> cannot be used with <emphasis role="italic">target</emphasis>; use <emphasis role="italic">alternative</emphasis>.</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>939</term>
+<listitem>
+<para>Argument <emphasis role="italic">argument</emphasis> must be an ::OPTIONS directive; found "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>940</term>
+<listitem>
+<para>Argument <emphasis role="italic">argument</emphasis> must not contain <emphasis role="italic">characters</emphasis>; found <emphasis role="italic">value</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>941</term>
+<listitem>
+<para>Invalid <emphasis role="italic">format</emphasis> data: <emphasis role="italic">description</emphasis>.</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR89">

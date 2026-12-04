@@ -495,7 +495,7 @@
 ::method parseArray
   use strict arg anArray
   if \anArray~isA(.array) then
-    raise syntax 93.900 additional("parseArray requires an Array argument")
+    raise syntax 88.914 array("anArray", "Array")
   return self~parseString(anArray)
 
 /*============================================================================*/
@@ -555,9 +555,10 @@
 ::method toYamlFile class
   use strict arg obj, path, indentSize = 2, anchorMap = .nil, mergeSourceMap = .nil, directivesMap = .nil
   arr = self~toYamlArray(obj, indentSize, anchorMap, mergeSourceMap, directivesMap)
-  s = .stream~new(path)~~open("WRITE REPLACE")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file for writing:" path)
+  s = .stream~new(path)
+  res = s~open("WRITE REPLACE")
+  if res \== "READY:" then
+    raise syntax 98.920 array(path, res)
   s~charOut(arr~makeString('L', "0A"x))
   s~close
 
@@ -590,9 +591,10 @@
 ::method toYamlFMFile class
   use strict arg obj, path, indentSize = 2, anchorMap = .nil, mergeSourceMap = .nil, directivesMap = .nil
   arr = self~toYamlArray(obj, indentSize, anchorMap, mergeSourceMap, directivesMap)
-  s = .stream~new(path)~~open("WRITE REPLACE")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file for writing:" path)
+  s = .stream~new(path)
+  res = s~open("WRITE REPLACE")
+  if res \== "READY:" then
+    raise syntax 98.920 array(path, res)
   mb = .mutableBuffer~new
   mb~append("---", "0A"x)
   mb~append(arr~makeString('L', "0A"x))
@@ -633,9 +635,10 @@
 ::method yamlToXmlFile class
   use strict arg obj, path, schema = "xsd", anchorMap = .nil, directivesMap = .nil, mergeSourceMap = .nil
   xml = self~yamlToXml(obj, schema, anchorMap, directivesMap, mergeSourceMap)
-  s = .stream~new(path)~~open("WRITE REPLACE")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file for writing:" path)
+  s = .stream~new(path)
+  res = s~open("WRITE REPLACE")
+  if res \== "READY:" then
+    raise syntax 98.920 array(path, res)
   s~charOut(xml)
   s~close
 
@@ -658,7 +661,7 @@
     when input~isA(.array) then
       t = input~makeString('L', "0A"x)
     otherwise
-      raise syntax 93.900 additional("parseXml: input must be a String or Array")
+      raise syntax 93.961 array("input")
   end
   xmlParser = .YamlXmlParser~new
   node = xmlParser~parse(t)
@@ -699,9 +702,10 @@
  */
 ::method parseXmlFile
   use strict arg path
-  s = .stream~new(path)~~open("READ")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file:" path)
+  s = .stream~new(path)
+  res = s~open("READ")
+  if res \== "READY:" then
+    raise syntax 98.999 array(path, res)
   arr = s~arrayIn
   s~close
   return self~parseXml(arr)
@@ -727,7 +731,7 @@
       lines = t~makeArray("0A"x)
     end
     otherwise
-      raise syntax 93.900 additional("Input must be a String or Array")
+      raise syntax 93.961 array("input")
   end
   pos            = 1
   curLine        = 0
@@ -743,9 +747,10 @@
  */
 ::method readFileLines
   use strict arg path
-  s = .stream~new(path)~~open("READ")
-  if s~state \== "READY" then
-    raise syntax 93.900 additional("Cannot open file:" path)
+  s = .stream~new(path)
+  res = s~open("READ")
+  if res \== "READY:" then
+    raise syntax 98.999 array(path, res)
   arr = s~arrayIn
   s~close
   return arr
@@ -767,7 +772,7 @@
       allLines = t~makeArray("0A"x)
     end
     otherwise
-      raise syntax 93.900 additional("Input must be a String or Array")
+      raise syntax 93.961 array("input")
   end
   if allLines~items = 0 then return .nil
   if allLines[1]~strip \== "---" then return .nil
@@ -3475,7 +3480,9 @@
     line = line + lineOffset    /* parseFrontMatter: lines of the document */
   end
   else line = 0
-  raise syntax 93.900 additional(.YamlError~new(msg, line, 0, ctx)~makeString)
+  description = msg
+  if line > 0 then description = msg "(line" line")"
+  raise syntax 88.941 array("YAML", description, line, 0, ctx)
 
 /*============================================================================*/
 /*  yaml.deepEqual                                                                 */
@@ -4314,7 +4321,7 @@
   use strict arg schema = "xsd", anchorMap = .nil, directivesMap = .nil, mergeSourceMap = .nil
   schema = schema~lower
   if schema \== "xsd" & schema \== "dtd" then
-    raise syntax 93.900 additional("schema must be 'xsd' or 'dtd'")
+    raise syntax 88.916 array("schema", '"xsd" or "dtd"', schema)
   if anchorMap == .nil then anchorMap = .identityTable~new
   if directivesMap == .nil then directivesMap = .identityTable~new
   if mergeSourceMap == .nil then mergeSourceMap = .identityTable~new
@@ -4608,12 +4615,12 @@
   self~skipWS
   tag = self~readTag
   if tag["name"] \== "yaml" then
-    raise syntax 93.900 additional("Expected <yaml> root element, got <" || tag["name"] || ">")
+    raise syntax 88.941 array("XML", "Expected <yaml> root element, got <" || tag["name"] || ">")
   /* Read <document> element */
   self~skipWS
   tag = self~readTag
   if tag["name"] \== "document" then
-    raise syntax 93.900 additional("Expected <document> element")
+    raise syntax 88.941 array("XML", "Expected <document> element")
   /* Collect directives from document attributes and child elements */
   directives = .nil
   docAttrs = tag["attrs"]
@@ -4714,7 +4721,7 @@
       /* Processing instruction — skip to ?> */
       ep = text~pos("?>", pos)
       if ep == 0 then
-        raise syntax 93.900 additional("Unterminated processing instruction")
+        raise syntax 88.941 array("XML", "Unterminated processing instruction")
       pos = ep + 2
     end
     else if nch == "!" then do
@@ -4722,14 +4729,14 @@
         /* Comment: skip to --> */
         ep = text~pos("-->", pos)
         if ep == 0 then
-          raise syntax 93.900 additional("Unterminated XML comment")
+          raise syntax 88.941 array("XML", "Unterminated XML comment")
         pos = ep + 3
       end
       else do
         /* DOCTYPE: skip to > */
         ep = text~pos(">", pos)
         if ep == 0 then
-          raise syntax 93.900 additional("Unterminated DOCTYPE declaration")
+          raise syntax 88.941 array("XML", "Unterminated DOCTYPE declaration")
         pos = ep + 1
       end
     end
@@ -4758,7 +4765,7 @@
   expose text pos len
   /* Reads <name attr="val" ...> or <name/>. Returns a Table. */
   if text[pos] \== "<" then
-    raise syntax 93.900 additional("Expected '<' at position" pos)
+    raise syntax 88.941 array("XML", "Expected '<' at position" pos)
   pos = pos + 1
   self~skipWS
   /* Read tag name */
@@ -4825,9 +4832,9 @@
   use strict arg expected
   self~skipWS
   if pos > len | text[pos] \== "<" then
-    raise syntax 93.900 additional("Expected </" || expected || ">")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">")
   if pos + 1 > len | text[pos + 1] \== "/" then
-    raise syntax 93.900 additional("Expected </" || expected || ">, got opening tag")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">, got opening tag")
   pos = pos + 2
   startName = pos
   do while pos <= len
@@ -4837,7 +4844,7 @@
   end
   tagName = text~substr(startName, pos - startName)
   if tagName \== expected then
-    raise syntax 93.900 additional("Expected </" || expected || ">, got </" || tagName || ">")
+    raise syntax 88.941 array("XML", "Expected </" || expected || ">, got </" || tagName || ">")
   do while pos <= len
     if text[pos] == ">" then do; pos = pos + 1; return; end
     pos = pos + 1
@@ -4883,13 +4890,13 @@
     when "alias"    then do
       anchorName = tag["attrs"]~at("anchor")
       if anchorName == .nil then
-        raise syntax 93.900 additional("alias element missing anchor attribute")
+        raise syntax 88.941 array("XML", "alias element missing anchor attribute")
       if \xmlAnchors~hasIndex(anchorName) then
-        raise syntax 93.900 additional("alias references unknown anchor:" anchorName)
+        raise syntax 88.941 array("XML", "alias references unknown anchor:" anchorName)
       return xmlAnchors[anchorName]
     end
     otherwise
-      raise syntax 93.900 additional("Unexpected element: <" || tag["name"] || ">")
+      raise syntax 88.941 array("XML", "Unexpected element: <" || tag["name"] || ">")
   end
 
 /** Reads a <mapping> element and its <entry> and <merge> children.
@@ -4938,12 +4945,12 @@
     /* Expect <entry> */
     entryTag = self~readTag
     if entryTag["name"] \== "entry" then
-      raise syntax 93.900 additional("Expected <entry> or <merge>, got <" || entryTag["name"] || ">")
+      raise syntax 88.941 array("XML", "Expected <entry> or <merge>, got <" || entryTag["name"] || ">")
     /* <key> */
     self~skipWS
     keyTag = self~readTag
     if keyTag["name"] \== "key" then
-      raise syntax 93.900 additional("Expected <key>")
+      raise syntax 88.941 array("XML", "Expected <key>")
     self~skipWS
     key = self~readNode
     self~skipWS
@@ -4952,7 +4959,7 @@
     self~skipWS
     valTag = self~readTag
     if valTag["name"] \== "value" then
-      raise syntax 93.900 additional("Expected <value>")
+      raise syntax 88.941 array("XML", "Expected <value>")
     self~skipWS
     val = self~readNode
     self~skipWS
@@ -4992,7 +4999,7 @@
     /* Expect <item> */
     itemTag = self~readTag
     if itemTag["name"] \== "item" then
-      raise syntax 93.900 additional("Expected <item>, got <" || itemTag["name"] || ">")
+      raise syntax 88.941 array("XML", "Expected <item>, got <" || itemTag["name"] || ">")
     self~skipWS
     val = self~readNode
     self~skipWS

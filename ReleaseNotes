@@ -130,6 +130,17 @@ To search for a single ticket number, in any of the trackers, enter
 ticket_num:Number in the search field of the tracker.  For instance, to
 search for ticket number 200, enter: ticket_num:200
 
+Changes in error numbers:
+-------------------------
+
+  Bug #2203: what ships with ooRexx no longer raises the user-defined
+  subcodes (nn.900); each error has a message of its own.  A program that
+  checks for one of those codes, or reads its text from ADDITIONAL, has to
+  change.  For instance, a JSON or YAML parse error (json.cls, yaml.cls)
+  was 93.900 and is now 88.941, "Invalid JSON data: ..." (or YAML), with
+  ADDITIONAL ("JSON" or "YAML", description, line, column, context line);
+  the column is 0 when it is not known.
+
 Changes in ooRexx 5.3.0 for Windows Only:
 -----------------------------------------
 

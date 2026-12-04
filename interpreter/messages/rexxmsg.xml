@@ -4579,6 +4579,33 @@ Say Enter A, B, or C
         <SymbolicName>Error_Invalid_argument_use_instead</SymbolicName>
         <Text><Sub position="1" name="item"/> cannot be used with <Sub position="2" name="target"/>; use <Sub position="3" name="alternative"/>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>939</Subcode>
+        <MessageNumber>896</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_options_directive</SymbolicName>
+        <Text>Argument <Sub position="1" name="argument"/> must be an ::OPTIONS directive; found <q><Sub position="2" name="value"/></q>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>940</Subcode>
+        <MessageNumber>897</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_must_not_contain</SymbolicName>
+        <Text>Argument <Sub position="1" name="argument"/> must not contain <Sub position="2" name="characters"/>; found <Sub position="3" name="value"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>941</Subcode>
+        <MessageNumber>898</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_data</SymbolicName>
+        <Text>Invalid <Sub position="1" name="format"/> data: <Sub position="2" name="description"/>.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

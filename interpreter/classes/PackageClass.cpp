@@ -2415,7 +2415,7 @@ RexxObject    *PackageClass::options(RexxString *optionName, RexxString *newValu
     length = strNewValue -> getLength();
     if (length<1)
     {
-        reportException(Error_Incorrect_method_user_defined,new_string("argument 2 must not be empty"));
+        reportException(Error_Invalid_argument_null, new_integer(2));
     }
 
     // check argument, set option, return previous value
@@ -2549,10 +2549,7 @@ RexxObject    *PackageClass::options(RexxString *optionName, RexxString *newValu
                 size_t currentDigits = packageSettings.getDigits();
                 if (newFuzz>=currentDigits)
                 {
-                    char info[512]="";
-                    snprintf(info, 512, "NUMERIC FUZZ value (\"%zd\") must be smaller than NUMERIC DIGITS (\"%zd\")",
-                            newFuzz, currentDigits);
-                    reportException((RexxErrorCodes)Rexx_Error_Invalid_whole_number_user_defined, new_string(info));
+                    reportException(Error_Expression_result_digits, currentDigits, newFuzz);
                 }
 
                 packageSettings.setFuzz(newFuzz);
@@ -2703,7 +2700,7 @@ RexxObject    *PackageClass::clzOptions(RexxString *optionName, RexxString *newV
     // setting an option to a new value
     if (strNewValue -> getLength() < 1)
     {
-        reportException(Error_Incorrect_method_user_defined,new_string("argument 2 must not be empty"));
+        reportException(Error_Invalid_argument_null, new_integer(2));
     }
 
     // check argument, set option, return previous value
@@ -2838,11 +2835,6 @@ PackageSetting PackageClass::setPackageSettings(RexxString *newValue, bool setOv
         reportException((RexxErrorCodes) Rexx_Error_Incorrect_method_null, 2);
     }
 
-    if (newValue == TheNilObject)
-    {
-        reportException(Error_Incorrect_method_user_defined, new_string("override package settings argument must not be \".nil\""));
-    }
-
         // check that we have a single directive in hand (no semi-colons, no cr-lf) to inhibit code injections
     const char *cData = newValue -> getStringData();
     size_t length = newValue-> getLength();
@@ -2862,8 +2854,7 @@ PackageSetting PackageClass::setPackageSettings(RexxString *newValue, bool setOv
             colonSeen = (*p == ':');
             if ( !colonSeen )   // error, cannot be a directive
             {
-                // reportException(...) 93.900
-                reportException(Error_Incorrect_method_user_defined, new_string("argument is not an ::OPTIONS directive"));
+                reportException(Error_Invalid_argument_options_directive, new_integer(2), newValue);
             }
             continue;
         }
@@ -2873,9 +2864,9 @@ PackageSetting PackageClass::setPackageSettings(RexxString *newValue, bool setOv
         {
         case ';':   snprintf(hint, 32, "\";\" (end of clause)");
                     break;
-        case '\r':  snprintf(hint, 32,"\"%02x\"x (CR)", *p);
+        case '\r':  snprintf(hint, 32, "CR");
                     break;
-        case '\n':  snprintf(hint, 32,"\"%02x\"x (LF)", *p);
+        case '\n':  snprintf(hint, 32, "LF");
                     break;
         default:
             break;
@@ -2883,13 +2874,7 @@ PackageSetting PackageClass::setPackageSettings(RexxString *newValue, bool setOv
 
         if (hint[0] != 0)    // illegal character found
         {
-            // add sizeof(hint) to silence this warning emitted by gcc 11.4.0 during debug build:
-            // warning: ‘%s’ directive output may be truncated writing up to 127 bytes into a region of size 70
-            // note: ‘snprintf’ output between 59 and 186 bytes into a destination of size 128
-            char info[128 + sizeof(hint)]="";
-            snprintf(info, sizeof(info), "argument must not contain a semi-colon, CR, or LF, found: %s", hint);
-            // reportError(...) 93.900
-            reportException(Error_Incorrect_method_user_defined, new_string(info));
+            reportException(Error_Invalid_argument_must_not_contain, new_integer(2), new_string("a semicolon, CR, or LF"), new_string(hint));
         }
     }
 
