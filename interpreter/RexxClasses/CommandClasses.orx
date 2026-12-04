@@ -78,11 +78,11 @@ end
   use strict arg name, handler
   name = name~request("String")
   if name == .nil | name == "" then
-    raise syntax 93.900 array("register: the environment name must be a non-empty string")
+    raise syntax 93.911 array(1)
   if handler == .nil then
-    raise syntax 93.900 array("register: the handler is .nil (to remove a handler, use .CommandHandler~deregister(name))")
+    raise syntax 93.903 array(2)
   if \handler~isA(.CommandHandler) then
-    raise syntax 93.900 array("register: the handler's class must inherit .CommandHandler")
+    raise syntax 93.948 array(2, "CommandHandler")
   return self~!register(name, handler)
 
 -- remove the handler in use for ADDRESS name, written in Rexx or native,
@@ -92,10 +92,10 @@ end
   use strict arg name
   name = name~request("String")
   if name == .nil | name == "" then
-    raise syntax 93.900 array("deregister: the environment name must be a non-empty string")
+    raise syntax 93.911 array(1)
   removed = self~!deregister(name)
   if removed == .nil then
-    raise syntax 93.900 array("deregister: there is no command environment named" name)
+    raise syntax 98.956 array(name)
   return removed
 
 -- the command environments known to this instance: name -> the object of
@@ -142,7 +142,7 @@ end
   expose cself input
   if input == .nil then do
     if \self~isRedirected("Input") then
-      raise syntax 98.900 array("the command was not given WITH INPUT; check isRedirected(""Input"") first")
+      raise syntax 98.955 array("INPUT", "Input")
     input = .CommandInput~new(cself)
   end
   return input
@@ -151,7 +151,7 @@ end
   expose cself output
   if output == .nil then do
     if \self~isRedirected("Output") then
-      raise syntax 98.900 array("the command was not given WITH OUTPUT; check isRedirected(""Output"") first")
+      raise syntax 98.955 array("OUTPUT", "Output")
     output = .CommandOutput~new(cself, "O")
   end
   return output
@@ -160,7 +160,7 @@ end
   expose cself error
   if error == .nil then do
     if \self~isRedirected("Error") then
-      raise syntax 98.900 array("the command was not given WITH ERROR; check isRedirected(""Error"") first")
+      raise syntax 98.955 array("ERROR", "Error")
     error = .CommandOutput~new(cself, "E")
   end
   return error
@@ -235,30 +235,32 @@ end
     first = name~left(1)
     if name~dataType("V") & first \== "." & \first~dataType("W") then return name
   end
-  raise syntax 93.900 array("not a Rexx variable name:" name)
+  raise syntax 93.985 array(arg(1))
 
 -- the condition the command raises when COMMAND returns; only one per
 -- command: a second call is an error
 ::method raise
   expose pending
   use strict arg condition, rc, description = .nil, additional = .nil
-  self~!check                          -- ended, or another thread: 98.900
+  self~!check                          -- ended, or another thread: 98.954
   if pending \== .nil then
-    raise syntax 93.900 array("raise: a condition was already raised for this command")
+    raise syntax 98.957
   condition = condition~request("String")
   if condition == .nil then
-    raise syntax 93.900 array("raise: the condition must be a string")
+    raise syntax 93.938 array(1)
   parse upper value condition~space with name rest
   if name == "SYNTAX" then do
     -- raise("SYNTAX", code [, additional]): the third argument is additional
-    if rest \== "" | arg(4, "E") then
-      raise syntax 93.900 array("raise: SYNTAX takes an error code and an optional array of substitutions")
+    if rest \== "" then
+      raise syntax 93.979 array(condition)
+    if arg(4, "E") then
+      raise syntax 93.902 array(3)
     additional = description
     if \rc~dataType("N") | rc~pos(".") == 0 then
-      raise syntax 93.900 array("raise: the SYNTAX error code must be major.minor, as 98.900; found" rc)
+      raise syntax 93.986 array(2, rc)
     parse var rc major "." minor
     if \major~dataType("W") | \minor~dataType("W") | major < 1 | major > 99 | minor < 1 | minor > 999 then
-      raise syntax 93.900 array("raise: the SYNTAX error code must be major.minor, as 98.900; found" rc)
+      raise syntax 93.986 array(2, rc)
     if additional == .nil then additional = .array~new
     else if \additional~isA(.Array) then additional = .array~of(additional)
     pending = .array~of("SYNTAX", major * 1000 + minor, .nil, additional)
@@ -266,11 +268,11 @@ end
   end
   if name == "USER" then do
     if rest == "" | rest~words > 1 then
-      raise syntax 93.900 array("raise: USER needs a condition name, as ""USER NAME""")
+      raise syntax 93.979 array(condition)
     name = name rest
   end
   else if rest \== "" | wordpos(name, "ERROR FAILURE HALT LOSTDIGITS NOMETHOD NOSTRING NOTREADY NOVALUE") == 0 then
-    raise syntax 93.900 array("raise: not a condition RAISE accepts:" condition)
+    raise syntax 93.979 array(condition)
   pending = .array~of(name, rc, description, additional)
   return rc
 

@@ -1790,7 +1790,7 @@ void Activity::apiThrow(const char *name, RexxObject *rc, RexxObject *descriptio
 {
     if (name == NULL)
     {
-        reportException(Error_Incorrect_method_throw_name, GlobalNames::NULLSTRING);
+        reportException(Error_Incorrect_method_condition_name, GlobalNames::NULLSTRING);
     }
     Protected<RexxString> condition = new_upper_string(name);
     // the names THROW accepts: one word, or USER and the user condition's name
@@ -1800,7 +1800,7 @@ void Activity::apiThrow(const char *name, RexxObject *rc, RexxObject *descriptio
     {
         if (words != 2)
         {
-            reportException(Error_Incorrect_method_throw_name, new_string(name));
+            reportException(Error_Incorrect_method_condition_name, new_string(name));
         }
         // "USER name", with one blank, as THROW USER name has it
         condition = first->concatWith(condition->word(IntegerTwo), ' ');
@@ -1812,7 +1812,7 @@ void Activity::apiThrow(const char *name, RexxObject *rc, RexxObject *descriptio
           first->strCompare(GlobalNames::NOSTRING) || first->strCompare(GlobalNames::NOTREADY) ||
           first->strCompare(GlobalNames::NOVALUE)))
     {
-        reportException(Error_Incorrect_method_throw_name, new_string(name));
+        reportException(Error_Incorrect_method_condition_name, new_string(name));
     }
     else
     {

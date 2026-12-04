@@ -5394,8 +5394,8 @@ Say Enter A, B, or C
         <MessageNumber>872</MessageNumber>
         <Component>Rexx</Component>
         <Severity>Warning</Severity>
-        <SymbolicName>Error_Incorrect_method_throw_name</SymbolicName>
-        <Text>Throw condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found <q><Sub position="1" name="name"/></q>.</Text>
+        <SymbolicName>Error_Incorrect_method_condition_name</SymbolicName>
+        <Text>Condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found <q><Sub position="1" name="name"/></q>.</Text>
       </SubMessage>
       <SubMessage>
         <Code>93</Code>
@@ -5441,6 +5441,24 @@ Say Enter A, B, or C
         <Severity>Warning</Severity>
         <SymbolicName>Error_Incorrect_method_raise_condition_syntax</SymbolicName>
         <Text>RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>985</Subcode>
+        <MessageNumber>882</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_variable_name</SymbolicName>
+        <Text>Incorrect variable name; found <q><Sub position="1" name="name"/></q>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>986</Subcode>
+        <MessageNumber>883</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_error_number</SymbolicName>
+        <Text>Method argument <Sub position="1" name="argument"/> must be an error number nn.nnn; found <q><Sub position="2" name="value"/></q>.</Text>
       </SubMessage>
     </Subcodes>
   </Message>
@@ -5879,6 +5897,42 @@ Say Enter A, B, or C
         <Severity>Warning</Severity>
         <SymbolicName>Error_Execution_finally_exit</SymbolicName>
         <Text><Sub position="1" name="instruction"/> must not leave the FINALLY clause on line <Sub position="2" name="line_number"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>954</Subcode>
+        <MessageNumber>878</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_command_context</SymbolicName>
+        <Text>CommandContext cannot be used <Sub position="1" name="reason"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>955</Subcode>
+        <MessageNumber>879</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_command_not_redirected</SymbolicName>
+        <Text>Command was not issued WITH <Sub position="1" name="keyword"/>; check isRedirected(<q><Sub position="2" name="argument"/></q>) first.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>956</Subcode>
+        <MessageNumber>880</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_no_command_environment</SymbolicName>
+        <Text>No command environment named <q><Sub position="1" name="name"/></q> is registered.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>957</Subcode>
+        <MessageNumber>881</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_command_condition_raised</SymbolicName>
+        <Text>A condition was already raised for this command.</Text>
       </SubMessage>
       <SubMessage>
         <Code>98</Code>

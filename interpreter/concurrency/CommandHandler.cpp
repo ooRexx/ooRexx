@@ -473,11 +473,11 @@ static CommandState *liveState(RexxMethodContext *context, void *self, Activity 
     CommandState *state = (CommandState *)self;
     if (state == NULL || state->magic != CommandStateMagic || !state->valid)
     {
-        reportException(Error_Execution_user_defined, "this CommandContext belongs to a command that has ended");
+        reportException(Error_Execution_command_context, "after its command has ended");
     }
     if (state->activity != activity)
     {
-        reportException(Error_Execution_user_defined, "this CommandContext can only be used on the thread of its command");
+        reportException(Error_Execution_command_context, "on a thread other than its command's");
     }
     return state;
 }
@@ -491,7 +491,7 @@ static RexxVariableBase *variableRetriever(const char *name)
     RexxVariableBase *retriever = VariableDictionary::getVariableRetriever(new_string(name));
     if (retriever == OREF_NULL || isString(retriever))
     {
-        reportException(Error_Incorrect_method_user_defined, new_string("not a Rexx variable name: ")->concatWithCstring(name));
+        reportException(Error_Incorrect_method_variable_name, new_string(name));
     }
     return retriever;
 }
@@ -644,7 +644,7 @@ RexxMethod2(logical_t, cmdcontext_isRedirected, CSTRING, which, CSELF, self)
             case 'E': case 'e': return io != OREF_NULL && io->isErrorRedirected();
             case 'S': case 's': return io != OREF_NULL && io->areOutputAndErrorSameTarget();
         }
-        reportException(Error_Incorrect_method_user_defined, "isRedirected: the argument must be Input, Output, Error or Same");
+        reportException(Error_Incorrect_method_list, IntegerOne, new_string("Input, Output, Error, or Same"), new_string(which));
     }
     catch (NativeActivation *)
     {
@@ -847,7 +847,7 @@ static CommandHandler *nativeHandlerOf(RexxObject *object)
     RexxInternalObject *handler = object->isInstanceOf(nativeClass) ? object->getObjectVariable(new_string("HANDLER"), nativeClass) : OREF_NULL;
     if (handler == OREF_NULL || !isOfClass(CommandHandler, handler))
     {
-        reportException(Error_Incorrect_method_user_defined, new_string("not a native command handler made by the interpreter"));
+        reportException(Error_Execution_wrongobject, "NativeCommandHandler");
     }
     return (CommandHandler *)handler;
 }

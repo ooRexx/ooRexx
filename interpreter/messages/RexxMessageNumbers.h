@@ -789,12 +789,18 @@
 #define Error_Conversion_throw_msg                                   869
 #define Error_Execution_error_condition_throw_msg                    870
 #define Error_System_service_locale_info_msg                         871
-#define Error_Incorrect_method_throw_name_msg                        872
+#define Error_Incorrect_method_condition_name_msg                    872
 #define Error_Incorrect_method_throw_rc_missing_msg                  873
 #define Error_Incorrect_method_throw_rc_extra_msg                    874
 #define Error_Incorrect_method_throw_description_msg                 875
 #define Error_Incorrect_method_condition_object_entry_msg            876
 #define Error_Incorrect_method_raise_condition_syntax_msg            877
+#define Error_Execution_command_context_msg                          878
+#define Error_Execution_command_not_redirected_msg                   879
+#define Error_Execution_no_command_environment_msg                   880
+#define Error_Execution_command_condition_raised_msg                 881
+#define Error_Incorrect_method_variable_name_msg                     882
+#define Error_Incorrect_method_error_number_msg                      883
 
 
 #endif

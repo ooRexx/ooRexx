@@ -615,12 +615,14 @@
 #define Rexx_Error_Incorrect_method_invhex_group                          93976
 #define Rexx_Error_Incorrect_method_invbin_group                          93977
 #define Rexx_Error_Incorrect_method_request_type                          93978
-#define Rexx_Error_Incorrect_method_throw_name                            93979
+#define Rexx_Error_Incorrect_method_condition_name                        93979
 #define Rexx_Error_Incorrect_method_throw_rc_missing                      93980
 #define Rexx_Error_Incorrect_method_throw_rc_extra                        93981
 #define Rexx_Error_Incorrect_method_throw_description                     93982
 #define Rexx_Error_Incorrect_method_condition_object_entry                93983
 #define Rexx_Error_Incorrect_method_raise_condition_syntax                93984
+#define Rexx_Error_Incorrect_method_variable_name                         93985
+#define Rexx_Error_Incorrect_method_error_number                          93986
 #define Rexx_Error_No_method                                              97000
 #define Rexx_Error_No_method_name                                         97001
 #define Rexx_Error_No_method_private                                      97002
@@ -669,6 +671,10 @@
 #define Rexx_Error_Execution_no_concurrency                               98951
 #define Rexx_Error_Execution_circular_requires                            98952
 #define Rexx_Error_Execution_finally_exit                                 98953
+#define Rexx_Error_Execution_command_context                              98954
+#define Rexx_Error_Execution_command_not_redirected                       98955
+#define Rexx_Error_Execution_no_command_environment                       98956
+#define Rexx_Error_Execution_command_condition_raised                     98957
 #define Rexx_Error_Execution_error_syntax                                 98970
 #define Rexx_Error_Execution_failure_syntax                               98971
 #define Rexx_Error_Execution_lostdigits_syntax                            98972

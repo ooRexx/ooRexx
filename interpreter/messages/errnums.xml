@@ -3807,7 +3807,7 @@ Say Enter A, B, or C
 <varlistentry>
 <term>979</term>
 <listitem>
-<para>Throw condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found "<emphasis role="italic">name</emphasis>".</para>
+<para>Condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found "<emphasis role="italic">name</emphasis>".</para>
 </listitem>
 </varlistentry>
 <varlistentry>
@@ -3838,6 +3838,18 @@ Say Enter A, B, or C
 <term>984</term>
 <listitem>
 <para>RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>985</term>
+<listitem>
+<para>Incorrect variable name; found "<emphasis role="italic">name</emphasis>".</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>986</term>
+<listitem>
+<para>Method argument <emphasis role="italic">argument</emphasis> must be an error number nn.nnn; found "<emphasis role="italic">value</emphasis>".</para>
 </listitem>
 </varlistentry>
 </variablelist>
@@ -4137,6 +4149,30 @@ Say Enter A, B, or C
 <listitem>
 <para>
 <emphasis role="italic">instruction</emphasis> must not leave the FINALLY clause on line <emphasis role="italic">line_number</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>954</term>
+<listitem>
+<para>CommandContext cannot be used <emphasis role="italic">reason</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>955</term>
+<listitem>
+<para>Command was not issued WITH <emphasis role="italic">keyword</emphasis>; check isRedirected("<emphasis role="italic">argument</emphasis>") first.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>956</term>
+<listitem>
+<para>No command environment named "<emphasis role="italic">name</emphasis>" is registered.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>957</term>
+<listitem>
+<para>A condition was already raised for this command.</para>
 </listitem>
 </varlistentry>
 <varlistentry>
