@@ -75,7 +75,7 @@
   use strict arg value
   value = value~request("string")
   if value == .nil | \datatype(value, "O") then
-    raise syntax 34.900 array ("Logical value must be 0 or 1; found" value)
+    raise syntax 34.901 array (arg(1))
   if value then return self~true
   return self~false
 
@@ -150,7 +150,7 @@
   use strict arg other
   otherValue = other~request("string")
   if otherValue == .nil then
-    raise syntax 88.900 array ("Argument ""other"" ["other"] has no STRING method")
+    raise syntax 88.909 array (1)
   if value < otherValue then return -1
   if value = otherValue then return  0
   return 1
