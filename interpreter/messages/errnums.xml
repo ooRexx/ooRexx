@@ -3828,6 +3828,18 @@ Say Enter A, B, or C
 <para>Throw description must be a string; found "<emphasis role="italic">value</emphasis>".</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>983</term>
+<listitem>
+<para>Condition object entry <emphasis role="italic">entry</emphasis> must be <emphasis role="italic">requirement</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>984</term>
+<listitem>
+<para>RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR97">

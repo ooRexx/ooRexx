@@ -619,6 +619,8 @@
 #define Rexx_Error_Incorrect_method_throw_rc_missing                      93980
 #define Rexx_Error_Incorrect_method_throw_rc_extra                        93981
 #define Rexx_Error_Incorrect_method_throw_description                     93982
+#define Rexx_Error_Incorrect_method_condition_object_entry                93983
+#define Rexx_Error_Incorrect_method_raise_condition_syntax                93984
 #define Rexx_Error_No_method                                              97000
 #define Rexx_Error_No_method_name                                         97001
 #define Rexx_Error_No_method_private                                      97002

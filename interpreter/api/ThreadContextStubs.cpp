@@ -1921,7 +1921,7 @@ void RexxEntry RaiseCondition(RexxThreadContext *c, CSTRING n, RexxStringObject 
         // RaiseConditionObject raise one
         if (name->strCompare(GlobalNames::SYNTAX))
         {
-            reportException(Error_Incorrect_method_user_defined, new_string("RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject"));
+            reportException(Error_Incorrect_method_raise_condition_syntax);
         }
         context.context->enableConditionTrap();
         context.activity->raiseCondition(name, OREF_NULL, (RexxString *)desc, (RexxObject *)add, (RexxObject *)result);

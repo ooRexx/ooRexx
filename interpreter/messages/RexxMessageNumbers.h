@@ -793,6 +793,8 @@
 #define Error_Incorrect_method_throw_rc_missing_msg                  873
 #define Error_Incorrect_method_throw_rc_extra_msg                    874
 #define Error_Incorrect_method_throw_description_msg                 875
+#define Error_Incorrect_method_condition_object_entry_msg            876
+#define Error_Incorrect_method_raise_condition_syntax_msg            877
 
 
 #endif

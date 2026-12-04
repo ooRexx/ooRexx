@@ -5424,6 +5424,24 @@ Say Enter A, B, or C
         <SymbolicName>Error_Incorrect_method_throw_description</SymbolicName>
         <Text>Throw description must be a string; found <q><Sub position="1" name="value"/></q>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>983</Subcode>
+        <MessageNumber>876</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_condition_object_entry</SymbolicName>
+        <Text>Condition object entry <Sub position="1" name="entry"/> must be <Sub position="2" name="requirement"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>984</Subcode>
+        <MessageNumber>877</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_raise_condition_syntax</SymbolicName>
+        <Text>RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

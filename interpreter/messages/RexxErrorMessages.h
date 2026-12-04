@@ -623,6 +623,8 @@ ERROR_MESSAGE Message_table[] = {      /* table of major and minor errors   */
     MESSAGE(Error_Incorrect_method_throw_rc_missing, "Throw requires an RC for the &1 condition.")
     MESSAGE(Error_Incorrect_method_throw_rc_extra, "Throw does not accept an RC for the &1 condition.")
     MESSAGE(Error_Incorrect_method_throw_description, "Throw description must be a string; found \"&1\".")
+    MESSAGE(Error_Incorrect_method_condition_object_entry, "Condition object entry &1 must be &2.")
+    MESSAGE(Error_Incorrect_method_raise_condition_syntax, "RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.")
     MESSAGE(Error_No_method, "Object method not found.")
     MESSAGE(Error_No_method_name, "Object \"&1\" does not understand message \"&2\".")
     MESSAGE(Error_No_method_private, "Object \"&1\" cannot accept private message \"&2\" from this context.")
