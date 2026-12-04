@@ -615,6 +615,10 @@
 #define Rexx_Error_Incorrect_method_invhex_group                          93976
 #define Rexx_Error_Incorrect_method_invbin_group                          93977
 #define Rexx_Error_Incorrect_method_request_type                          93978
+#define Rexx_Error_Incorrect_method_throw_name                            93979
+#define Rexx_Error_Incorrect_method_throw_rc_missing                      93980
+#define Rexx_Error_Incorrect_method_throw_rc_extra                        93981
+#define Rexx_Error_Incorrect_method_throw_description                     93982
 #define Rexx_Error_No_method                                              97000
 #define Rexx_Error_No_method_name                                         97001
 #define Rexx_Error_No_method_private                                      97002

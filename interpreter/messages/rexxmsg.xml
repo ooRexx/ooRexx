@@ -5388,6 +5388,42 @@ Say Enter A, B, or C
         <SymbolicName>Error_Incorrect_method_request_type</SymbolicName>
         <Text>Method argument <Sub position="1" name="argument"/> could not be converted to type <Sub position="2" name="type"/>; found <q><Sub position="3" name="value"/></q>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>979</Subcode>
+        <MessageNumber>872</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_throw_name</SymbolicName>
+        <Text>Throw condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found <q><Sub position="1" name="name"/></q>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>980</Subcode>
+        <MessageNumber>873</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_throw_rc_missing</SymbolicName>
+        <Text>Throw requires an RC for the <Sub position="1" name="condition"/> condition.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>981</Subcode>
+        <MessageNumber>874</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_throw_rc_extra</SymbolicName>
+        <Text>Throw does not accept an RC for the <Sub position="1" name="condition"/> condition.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>982</Subcode>
+        <MessageNumber>875</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_throw_description</SymbolicName>
+        <Text>Throw description must be a string; found <q><Sub position="1" name="value"/></q>.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

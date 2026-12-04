@@ -3804,6 +3804,30 @@ Say Enter A, B, or C
 <para>Method argument <emphasis role="italic">argument</emphasis> could not be converted to type <emphasis role="italic">type</emphasis>; found "<emphasis role="italic">value</emphasis>".</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>979</term>
+<listitem>
+<para>Throw condition name must be one of ERROR, FAILURE, HALT, LOSTDIGITS, NOMETHOD, NOSTRING, NOTREADY, NOVALUE, SYNTAX, or USER followed by a condition name; found "<emphasis role="italic">name</emphasis>".</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>980</term>
+<listitem>
+<para>Throw requires an RC for the <emphasis role="italic">condition</emphasis> condition.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>981</term>
+<listitem>
+<para>Throw does not accept an RC for the <emphasis role="italic">condition</emphasis> condition.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>982</term>
+<listitem>
+<para>Throw description must be a string; found "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR97">

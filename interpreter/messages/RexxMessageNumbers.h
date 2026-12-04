@@ -789,6 +789,10 @@
 #define Error_Conversion_throw_msg                                   869
 #define Error_Execution_error_condition_throw_msg                    870
 #define Error_System_service_locale_info_msg                         871
+#define Error_Incorrect_method_throw_name_msg                        872
+#define Error_Incorrect_method_throw_rc_missing_msg                  873
+#define Error_Incorrect_method_throw_rc_extra_msg                    874
+#define Error_Incorrect_method_throw_description_msg                 875
 
 
 #endif
