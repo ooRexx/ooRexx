@@ -517,6 +517,8 @@
 #define Rexx_Error_Invalid_argument_no_reference                          88931
 #define Rexx_Error_Invalid_argument_date_template                         88932
 #define Rexx_Error_Invalid_argument_bad_date                              88933
+#define Rexx_Error_Invalid_argument_invalid_item                          88934
+#define Rexx_Error_Invalid_argument_item_range                            88935
 #define Rexx_Error_Variable_expected                                      89000
 #define Rexx_Error_Variable_expected_USE                                  89001
 #define Rexx_Error_Variable_expected_PARSE                                89002
@@ -675,6 +677,8 @@
 #define Rexx_Error_Execution_command_not_redirected                       98955
 #define Rexx_Error_Execution_no_command_environment                       98956
 #define Rexx_Error_Execution_command_condition_raised                     98957
+#define Rexx_Error_Execution_not_found_looked_for                         98958
+#define Rexx_Error_Execution_component_not_installed                      98959
 #define Rexx_Error_Execution_error_syntax                                 98970
 #define Rexx_Error_Execution_failure_syntax                               98971
 #define Rexx_Error_Execution_lostdigits_syntax                            98972

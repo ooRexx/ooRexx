@@ -801,6 +801,10 @@
 #define Error_Execution_command_condition_raised_msg                 881
 #define Error_Incorrect_method_variable_name_msg                     882
 #define Error_Incorrect_method_error_number_msg                      883
+#define Error_Invalid_argument_invalid_item_msg                      884
+#define Error_Invalid_argument_item_range_msg                        885
+#define Error_Execution_not_found_looked_for_msg                     886
+#define Error_Execution_component_not_installed_msg                  887
 
 
 #endif

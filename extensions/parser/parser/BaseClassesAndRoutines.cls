@@ -122,21 +122,23 @@
 /*                  (set... methods)                                          */
 /* 20261128         A build that does not know its revision (r0, bug #2194)   */
 /*                  is accepted if it has the uncaught THROW (4.901)          */
+/* 20261204         The prolog asks the interpreter whether it knows the      */
+/*                  messages that the parser raises (88.934, 88.935, 98.958   */
+/*                  and 98.959, bug #2203), instead of its revision, and an   */
+/*                  older one is SYNTAX 98.982: the .900 subcodes are for     */
+/*                  users' programs, not for what ships with ooRexx           */
 /*                                                                            */
 /******************************************************************************/
 
-  -- The parser throws its errors (THROW, RFE #31), and so needs an ooRexx
-  -- that has it: in an older one, a THROW would be a command. Since r13550,
-  -- a THROW that nobody catches is error 4.901, which shows its DESCRIPTION.
-  -- The minimum is r13562, the SourceForge build that follows it.
-  -- A build that does not know its revision says r0 (sources that are not
-  -- an SVN working copy, built without -DORX_BLD_LVL: bug #2194); then the
-  -- interpreter is asked instead whether it has the uncaught THROW
-  revision = .RexxInfo~revision
-  If revision == 0, KnowsUncaughtThrow() Then Nop
-  Else If \DataType( revision, "W" ) | revision < 13562 Then
-    Raise Syntax 98.900 Array( "The Rexx Parser needs ooRexx 5.3.0 r13562" -
-      "or later (THROW); this is r"revision )
+  -- The parser throws its errors (THROW, RFE #31), and raises messages of
+  -- its own (88.934, 88.935, 98.958 and 98.959, bug #2203), and so needs an
+  -- ooRexx that knows them, which also has THROW (in an older one, a THROW
+  -- would be a command). The interpreter is asked, not its revision: a build
+  -- that does not know its revision says r0 (sources that are not an SVN
+  -- working copy, built without -DORX_BLD_LVL: bug #2194).
+  -- Library "&1" is not compatible with current interpreter version.
+  If \KnowsParserMessages() Then
+    Raise Syntax 98.982 Array( "parser.cls" )
 
  .environment~Directive.Clause = .Directive.Clause
  .environment~Rexx.Clause      = .Rexx.Clause
@@ -299,16 +301,17 @@
   Return TreeChildren( self, directive, directive~clauseChildAttributes )
 
 /******************************************************************************/
-/* KnowsUncaughtThrow                                                         */
+/* KnowsParserMessages                                                        */
 /******************************************************************************/
 
--- Whether this ooRexx has error 4.901, the THROW that nobody catches
--- (r13550): ERRORTEXT gives its text. An older one gives "" for it, and one
--- older than r13437 does not take a code with a subcode (error 40)
+-- Whether this ooRexx has the messages that the parser raises (bug #2203):
+-- ERRORTEXT gives the text of the last of them, 98.959. An older one gives
+-- "" for it, and one older than r13437 does not take a code with a subcode
+-- (error 40)
 
-::Routine KnowsUncaughtThrow
+::Routine KnowsParserMessages
   Signal On Syntax
-  Return ErrorText( 4.901 ) \== ""
+  Return ErrorText( 98.959 ) \== ""
 Syntax: Return 0
 
 /******************************************************************************/

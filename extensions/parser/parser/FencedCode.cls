@@ -132,6 +132,12 @@
 /* 20261126         A style= that names no style is a mistake in the          */
 /*                  document (StyleFile): the block had no colours, and       */
 /*                  nothing said why                                          */
+/* 20261204         The mistakes in the options are SYNTAX 88.934 ("Invalid   */
+/*                  &1 "&2"") and 88.935 (a number out of range), a style     */
+/*                  not found is 98.958, and STATICSPOTS without Spots.cls is */
+/*                  98.959: the .900 subcodes are for users' programs, not    */
+/*                  for what ships with ooRexx (bug #2203). What a            */
+/*                  DocumentError says is the message of the condition        */
 /*                                                                            */
 /******************************************************************************/
 
@@ -363,8 +369,8 @@ End
     proseAttributes = "{"defaultOptions.default"}"
   Do
     proseOptions. = ParseOptions( filename, proseAttributes, defaultStyle )
-  Catch co = Syntax 88.900
-    DocumentError( co~additional~lastItem "in the default options", "", -
+  Catch co = Syntax 88.934, Syntax 88.935, Syntax 98.958
+    DocumentError( OptionsMessage(co) "in the default options", "", -
       filename )
   End
   proseHTMLClass = HTMLClasses( proseOptions. )
@@ -664,8 +670,8 @@ MissingEndMarker:
   Use Strict Arg filename, line, lineNo, HTMLClass, style, options.
   Do
     Return ScanProseMentions( line, HTMLClass, style, options. )
-  Catch co = Syntax 88.900
-    DocumentError( co~additional~lastItem "in a mention", lineNo, filename, -
+  Catch co = Syntax 88.934, Syntax 88.935, Syntax 98.958
+    DocumentError( OptionsMessage(co) "in a mention", lineNo, filename, -
       line )
   End
 
@@ -2169,21 +2175,36 @@ MissingEndMarker:
 Integer: Procedure Expose lOption
   Use Arg value, min, max
   If DataType(value,"I"), value >= min, value <= max Then Return value
-  Raise Syntax 88.900 Additional("Invalid value '"value"' for '"lOption"'. Expecting an integer between" min "and" max)
+  -- &1 must be a whole number in the range &2 to &3; found "&4".
+  Raise Syntax 88.935 Array(lOption, min, max, value)
 
+-- Invalid &1 "&2".
 BadOption:
-  Raise Syntax 88.900 Additional("Invalid option '"option"'")
+  Raise Syntax 88.934 Array("option", option)
 BadValue:
-  Raise Syntax 88.900 Additional("Invalid value '"value"'")
+  Raise Syntax 88.934 Array("value", value)
 BadOptions:
-  Raise Syntax 88.900 Additional("Invalid options '"options"'")
+  Raise Syntax 88.934 Array("options", options)
+
+--------------------------------------------------------------------------------
+-- OptionsMessage - what a DocumentError says of a mistake in the options     --
+-- (SYNTAX 88.934, 88.935, or 98.958 for a style= that names no style): the   --
+-- message of the condition, without its final period, since the callers     --
+-- add where it was ("in a mention", "in patch=")                             --
+--------------------------------------------------------------------------------
+
+::Routine OptionsMessage Private
+  Use Strict Arg co
+  message = co~message
+  If message~endsWith(".") Then message = Left(message, Length(message) - 1)
+  Return message
 
 --------------------------------------------------------------------------------
 -- StyleIsKnown - a style= that names no style is a mistake in the document:  --
--- a SYNTAX 88.900, that ParseOptions' callers make a DocumentError, with     --
--- the line. A style is looked for as StyleFile looks for it: the parser's    --
--- styles, REXX_PARSER_STYLE_PATH (RexxPub adds its css/ there) and the       --
--- styles of the author's own (LocalStyle). The page linked                   --
+-- StyleFile's SYNTAX 98.958, that ParseOptions' callers make a               --
+-- DocumentError, with the line. A style is looked for as StyleFile looks for --
+-- it: the parser's styles, REXX_PARSER_STYLE_PATH (RexxPub adds its css/     --
+-- there) and the styles of the author's own (LocalStyle). The page linked   --
 -- rexx-NAME.css, which did not exist, and the block had no colours.          --
 -- A file name (a "/", or ".css") is left as it was: it is not checked.       --
 --------------------------------------------------------------------------------
@@ -2192,11 +2213,7 @@ BadOptions:
   Use Strict Arg style
   If Pos("/", style) + Pos("\", style) > 0 | style~caselessEndsWith(".css") Then
     Return
-  Do
-    Call StyleFile style
-  Catch co = Syntax 98.900
-    Raise Syntax 88.900 Additional( co~additional[1] )
-  End
+  Call StyleFile style
 
 --------------------------------------------------------------------------------
 -- FenceOptions - ParseOptions for the fence at line `lineNo` of `filename`:  --
@@ -2208,8 +2225,8 @@ BadOptions:
   Use Strict Arg filename, attributes, defaultStyle, lineNo, fence
   Do
     Return ParseOptions( filename, attributes, defaultStyle )
-  Catch co = Syntax 88.900
-    DocumentError( co~additional~lastItem, lineNo, filename, fence )
+  Catch co = Syntax 88.934, Syntax 88.935, Syntax 98.958
+    DocumentError( OptionsMessage(co), lineNo, filename, fence )
   End
 
 --------------------------------------------------------------------------------
@@ -2320,8 +2337,8 @@ BadOptions:
         patches = File2Array(fn)
         patches = .StylePatch~of( patches )
       End
-    Catch co = Syntax 88.900
-      what = co~additional~lastItem
+    Catch co = Syntax 88.934
+      what = OptionsMessage(co)
       If options.patch \== "" Then what = what "in patch="
       Else what = what "in patchfile="options.patchfile
       DocumentError( what, start + accum, filename, source[start] )
@@ -2699,8 +2716,9 @@ BadOptions:
 -- of RexxPub, and may not be installed
 --------------------------------------------------------------------------------
 ::Routine NoSpots
-  Raise Syntax 98.900 Array( "STATICSPOTS needs rexxpub/Spots.cls, which" -
-    "is part of RexxPub, and is not installed" )
+  -- &1 needs &2, which is not installed.
+  Raise Syntax 98.959 Array( "STATICSPOTS", -
+    "rexxpub/Spots.cls (part of RexxPub)" )
 
 --------------------------------------------------------------------------------
 -- PageBeatPens - the pens of the beats of a page (Spots.cls, PagePens): the

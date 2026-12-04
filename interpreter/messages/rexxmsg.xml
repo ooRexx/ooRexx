@@ -4489,6 +4489,24 @@ Say Enter A, B, or C
           <SymbolicName>Error_Invalid_argument_bad_date</SymbolicName>
           <Text>Unable to parse date <q><Sub position="1" name="date"/></q> with template <q><Sub position="2" name="template"/></q>.</Text>
         </SubMessage>
+        <SubMessage>
+          <Code>88</Code>
+          <Subcode>934</Subcode>
+          <MessageNumber>884</MessageNumber>
+          <Component>Rexx</Component>
+          <Severity>Warning</Severity>
+          <SymbolicName>Error_Invalid_argument_invalid_item</SymbolicName>
+          <Text>Invalid <Sub position="1" name="item"/> <q><Sub position="2" name="value"/></q>.</Text>
+        </SubMessage>
+        <SubMessage>
+          <Code>88</Code>
+          <Subcode>935</Subcode>
+          <MessageNumber>885</MessageNumber>
+          <Component>Rexx</Component>
+          <Severity>Warning</Severity>
+          <SymbolicName>Error_Invalid_argument_item_range</SymbolicName>
+          <Text><Sub position="1" name="item"/> must be a whole number in the range <Sub position="2" name="min"/> to <Sub position="3" name="max"/>; found <q><Sub position="4" name="value"/></q>.</Text>
+        </SubMessage>
     </Subcodes>
   </Message>
   <Message>
@@ -5933,6 +5951,24 @@ Say Enter A, B, or C
         <Severity>Warning</Severity>
         <SymbolicName>Error_Execution_command_condition_raised</SymbolicName>
         <Text>A condition was already raised for this command.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>958</Subcode>
+        <MessageNumber>886</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_not_found_looked_for</SymbolicName>
+        <Text><Sub position="1" name="item"/> <q><Sub position="2" name="name"/></q> not found; looked for <Sub position="3" name="places"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>98</Code>
+        <Subcode>959</Subcode>
+        <MessageNumber>887</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Execution_component_not_installed</SymbolicName>
+        <Text><Sub position="1" name="feature"/> needs <Sub position="2" name="component"/>, which is not installed.</Text>
       </SubMessage>
       <SubMessage>
         <Code>98</Code>

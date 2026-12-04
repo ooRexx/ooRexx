@@ -163,6 +163,9 @@
 /*                  style that is not found is SYNTAX 98.900, which says      */
 /*                  where it was looked for, not a HALT. StyleFile: the file  */
 /*                  of a style (highlight --css puts it in the page)          */
+/* 20261204         A style that is not found is SYNTAX 98.958, "&1 "&2" not  */
+/*                  found; looked for &3": the .900 subcodes are for users'   */
+/*                  programs, not for what ships with ooRexx (bug #2203)      */
 /*                                                                            */
 /******************************************************************************/
 
@@ -185,7 +188,7 @@
 ---
 --- @param style  A style name, like "dark", or the name of a file.
 --- @return       The full name of the file. A style that is not found is
----               SYNTAX 98.900, which says where it was looked for.
+---               SYNTAX 98.958, which says where it was looked for.
 ---
 
 ::Routine StyleFile Public
@@ -195,16 +198,17 @@
   If Pos("/", style) + Pos("\", style) > 0 | -
     style~caselessEndsWith(".css") Then Do
     exists = Stream( style, "C", "Q Exists" )
-    If exists == "" Then Raise Syntax 98.900 -
-      Array( "The style file '"style"' does not exist" )
+    -- &1 "&2" not found; looked for &3.
+    If exists == "" Then Raise Syntax 98.958 -
+      Array( "Style file", style, Qualify(style) )
     Return exists
   End
 
   file = .context~package~local["CSS.FILE."style]
   If file \== .Nil Then Do
     exists = Stream( file, "C", "Q Exists" )
-    If exists == "" Then Raise Syntax 98.900 -
-      Array( "Style '"style"' not found (looked for" file")" )
+    If exists == "" Then Raise Syntax 98.958 -
+      Array( "Style", style, file )
     Return exists
   End
 
@@ -215,8 +219,8 @@
     If exists \== "" Then Return exists
     where ||= ", "dir
   End
-  Raise Syntax 98.900 Array( "Style '"style"' not found (looked for" -
-    "rexx-"style".css in" SubStr(where, 3)")" )
+  Raise Syntax 98.958 Array( "Style", style, -
+    "rexx-"style".css in" SubStr(where, 3) )
 
 --- Gets the highlighting associated to a style and a set of classes.
 ---

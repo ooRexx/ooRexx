@@ -59,6 +59,9 @@
 /*                  rrggbb, and a named colour rrggbbaa)                      */
 /* 20261126    1.0  Every mistake in a patch is a SYNTAX 88.900 (a bad        */
 /*                  colour, alpha or "no" was 93.900)                         */
+/* 20261204         Every mistake in a patch is SYNTAX 88.934, "Invalid &1    */
+/*                  "&2"": the .900 subcodes are for users' programs, not for */
+/*                  what ships with ooRexx (bug #2203)                        */
 /*                                                                            */
 /******************************************************************************/
 
@@ -140,17 +143,18 @@ ParseName:
   patch~addName(classes, highlight)
 Return
 
+-- Invalid &1 "&2".
 BadName:
-  Raise Syntax 88.900 Additional("Invalid name '"name"'")
+  Raise Syntax 88.934 Array("name", name)
 
 BadClass:
-  Raise Syntax 88.900 Additional("Invalid element category '"category"'")
+  Raise Syntax 88.934 Array("element category", category)
 
 BadClassSet:
-  Raise Syntax 88.900 Additional("Invalid element category set '"category"'")
+  Raise Syntax 88.934 Array("element category set", category)
 
 BadMode:
-  Raise Syntax 88.900 Additional("Invalid option '"line"'")
+  Raise Syntax 88.934 Array("option", line)
 
 --------------------------------------------------------------------------------
 
@@ -278,20 +282,21 @@ NormalizeAlpha:
   alpha = Format(alpha*255,,0)~d2x(2)
   Return
 
+-- Invalid &1 "&2".
 BadAlpha:
-  Raise Syntax 88.900 Additional("Bad alpha '"alpha"'")
+  Raise Syntax 88.934 Array("alpha", alpha)
 
 BadNo:
-  Raise Syntax 88.900 Additional("Invalid option 'no "option"'")
+  Raise Syntax 88.934 Array("option", "no" option)
 
 BadFinalNo:
-  Raise Syntax 88.900 Additional("Invalid option 'no'")
+  Raise Syntax 88.934 Array("option", "no")
 
 BadOption:
-  Raise Syntax 88.900 Additional("Invalid option '"option"'")
+  Raise Syntax 88.934 Array("option", option)
 
 BadColor:
-  Raise Syntax 88.900 Additional("Invalid color '"color"'")
+  Raise Syntax 88.934 Array("color", color)
 
 BadBackground:
-  Raise Syntax 88.900 Additional("Invalid background color '"background"'")
+  Raise Syntax 88.934 Array("background color", background)

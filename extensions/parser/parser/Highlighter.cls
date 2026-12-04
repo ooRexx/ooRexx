@@ -104,6 +104,10 @@
 /*                  decided in the review of the Element and Tree APIs; the   */
 /*                  attributes that only the parser writes are read-only      */
 /*                  (set... methods)                                          */
+/* 20261204         LaTeX without the LaTeX driver is SYNTAX 98.959, "&1      */
+/*                  needs &2, which is not installed": the .900 subcodes are  */
+/*                  for users' programs, not for what ships with ooRexx (bug  */
+/*                  #2203)                                                    */
 /*                                                                            */
 /******************************************************************************/
 
@@ -219,8 +223,8 @@ Return
     When "LATEX" Then Do
       -- The LaTeX driver is RexxPub's, and may not be installed
       If \.environment~hasIndex("LATEX.HIGHLIGHTER") Then
-        Raise Syntax 98.900 Array( "LaTeX highlighting needs the LaTeX" -
-          "driver (rexxpub/Latex.Driver.cls), which is part of RexxPub" )
+        Raise Syntax 98.959 Array( "LaTeX highlighting", -
+          "rexxpub/Latex.Driver.cls (part of RexxPub)" )
       Options.!Driver = .LaTeX.Highlighter~new( Options., output )
     End
     When "DOCBOOK" Then

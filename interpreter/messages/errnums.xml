@@ -3194,6 +3194,19 @@ Say Enter A, B, or C
 <para>Unable to parse date "<emphasis role="italic">date</emphasis>" with template "<emphasis role="italic">template</emphasis>".</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>934</term>
+<listitem>
+<para>Invalid <emphasis role="italic">item</emphasis> "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>935</term>
+<listitem>
+<para>
+<emphasis role="italic">item</emphasis> must be a whole number in the range <emphasis role="italic">min</emphasis> to <emphasis role="italic">max</emphasis>; found "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR89">
@@ -4173,6 +4186,20 @@ Say Enter A, B, or C
 <term>957</term>
 <listitem>
 <para>A condition was already raised for this command.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>958</term>
+<listitem>
+<para>
+<emphasis role="italic">item</emphasis> "<emphasis role="italic">name</emphasis>" not found; looked for <emphasis role="italic">places</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>959</term>
+<listitem>
+<para>
+<emphasis role="italic">feature</emphasis> needs <emphasis role="italic">component</emphasis>, which is not installed.</para>
 </listitem>
 </varlistentry>
 <varlistentry>

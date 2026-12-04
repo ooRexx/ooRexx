@@ -97,6 +97,8 @@
 /*                  traceback                                                 */
 /* 20261126    1.0  A bad --patch or --patchfile is said in one line, without */
 /*                  a traceback                                               */
+/* 20261204         A bad patch is SYNTAX 88.934, and the line says its       */
+/*                  message (bug #2203)                                       */
 /*                                                                            */
 /******************************************************************************/
 
@@ -296,8 +298,8 @@ Error:
 Patch:
   Do
     Return .StylePatch~of( Arg(1) )
-  Catch co = Syntax 88.900
-    Call Error "Error in" Arg(2)":" co~additional~lastItem
+  Catch co = Syntax 88.934
+    Call Error "Error in" Arg(2)":" co~message
   End
 
 --------------------------------------------------------------------------------
