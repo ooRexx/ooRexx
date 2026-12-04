@@ -3123,9 +3123,8 @@ Use arg StartofWeek = 1, scope = 'Instance'
   then do
   -- Windows locale first day of week is stored (0 indexed) in registry
   -- at HKEY_CURRENT_USER\Control Panel\International\iFirstDayOfWeek
-     if   \.WindowsRegistry~isA(.Class)
-     then call 'winsystm.cls'
---.context~package~loadPackage('winsystm.cls')
+
+     if   \.WindowsRegistry~isA(.Class) then call 'winsystm.cls'
 
      reg = .WindowsRegistry~new
      key = reg~open(reg~current_user, 'Control Panel\International', 'READ')
@@ -3139,7 +3138,7 @@ Use arg StartofWeek = 1, scope = 'Instance'
         then RETURN win_day + 1        -- Windows 0 indexes this    -->|
      end
 
-     RAISE syntax 93.900 array ('Unable to determine first day of week from Windows registry')
+     RAISE syntax 44.002 -- array ('Unable to determine first day of week from Windows registry')
   end
   else do
      out = .array~new
@@ -3160,7 +3159,7 @@ Use arg StartofWeek = 1, scope = 'Instance'
         end
      end
 
-     RAISE syntax 93.900 array ('Unable to determine first day of week from' os 'locale')
+     RAISE syntax 44.002 -- array ('Unable to determine first day of week from' os 'locale')
 
   end
 

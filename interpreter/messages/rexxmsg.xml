@@ -4113,6 +4113,15 @@ Say Enter A, B, or C
       </SubMessage>
       <SubMessage>
         <Code>48</Code>
+        <Subcode>002</Subcode>
+        <MessageNumber>871</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_System_service_locale_info</SymbolicName>
+        <Text>Failure in system service: Could not fetch locale information from operating system.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>48</Code>
         <Subcode>900</Subcode>
         <MessageNumber>640</MessageNumber>
         <Component>Rexx</Component>
