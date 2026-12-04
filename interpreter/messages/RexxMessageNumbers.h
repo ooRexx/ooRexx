@@ -808,6 +808,11 @@
 #define Error_Incorrect_call_combination_msg                         888
 #define Error_Incorrect_call_mask_msg                                889
 #define Error_Incorrect_call_drive_msg                               890
+#define Error_System_service_socket_msg                              891
+#define Error_System_service_tls_msg                                 892
+#define Error_Invalid_argument_read_only_msg                         893
+#define Error_Invalid_argument_set_instead_msg                       894
+#define Error_Invalid_argument_use_instead_msg                       895
 
 
 #endif

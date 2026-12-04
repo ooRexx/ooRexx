@@ -41,7 +41,7 @@
  * Deliberately small. It opens, connects, listens, accepts, sends and
  * receives bytes (and UDP datagrams), with optional timeouts, on IPv4 and IPv6, on Linux,
  * macOS and Windows. Everything a Rexx programmer sees (streams, lines,
- * NOTREADY, SYNTAX 48.900 and its message) is done in oosockets.cls.
+ * NOTREADY, SYNTAX 48.3 or 48.4 and its message) is done in oosockets.cls.
  *
  * Results that can fail come back as an array whose first item is a
  * status word:

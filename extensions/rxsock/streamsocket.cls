@@ -254,7 +254,7 @@ else do
    if s~errno <> "0" then do
       state = 'ERROR'
       description = s~errno
-      raise syntax 5.900 array("System resources exhausted: Socket" description) return
+      raise syntax 48.001 array("socket ("description")") return
       end
    end
 rcvbuf = .mutablebuffer~new(, bufsize)

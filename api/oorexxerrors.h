@@ -480,6 +480,8 @@
 #define Rexx_Error_System_service                                         48000
 #define Rexx_Error_System_service_service                                 48001
 #define Rexx_Error_System_service_locale_info                             48002
+#define Rexx_Error_System_service_socket                                  48003
+#define Rexx_Error_System_service_tls                                     48004
 #define Rexx_Error_System_service_user_defined                            48900
 #define Rexx_Error_Interpretation                                         49000
 #define Rexx_Error_Interpretation_initialization                          49001
@@ -522,6 +524,9 @@
 #define Rexx_Error_Invalid_argument_bad_date                              88933
 #define Rexx_Error_Invalid_argument_invalid_item                          88934
 #define Rexx_Error_Invalid_argument_item_range                            88935
+#define Rexx_Error_Invalid_argument_read_only                             88936
+#define Rexx_Error_Invalid_argument_set_instead                           88937
+#define Rexx_Error_Invalid_argument_use_instead                           88938
 #define Rexx_Error_Variable_expected                                      89000
 #define Rexx_Error_Variable_expected_USE                                  89001
 #define Rexx_Error_Variable_expected_PARSE                                89002

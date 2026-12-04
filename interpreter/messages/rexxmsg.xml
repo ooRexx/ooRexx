@@ -4149,6 +4149,24 @@ Say Enter A, B, or C
       </SubMessage>
       <SubMessage>
         <Code>48</Code>
+        <Subcode>003</Subcode>
+        <MessageNumber>891</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_System_service_socket</SymbolicName>
+        <Text>Socket error: <Sub position="1" name="description"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>48</Code>
+        <Subcode>004</Subcode>
+        <MessageNumber>892</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_System_service_tls</SymbolicName>
+        <Text>TLS error: <Sub position="1" name="description"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>48</Code>
         <Subcode>900</Subcode>
         <MessageNumber>640</MessageNumber>
         <Component>Rexx</Component>
@@ -4534,6 +4552,33 @@ Say Enter A, B, or C
           <SymbolicName>Error_Invalid_argument_item_range</SymbolicName>
           <Text><Sub position="1" name="item"/> must be a whole number in the range <Sub position="2" name="min"/> to <Sub position="3" name="max"/>; found <q><Sub position="4" name="value"/></q>.</Text>
         </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>936</Subcode>
+        <MessageNumber>893</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_read_only</SymbolicName>
+        <Text><Sub position="1" name="item"/> cannot be set.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>937</Subcode>
+        <MessageNumber>894</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_set_instead</SymbolicName>
+        <Text><Sub position="1" name="item"/> cannot be set; use <Sub position="2" name="alternative"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>938</Subcode>
+        <MessageNumber>895</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_use_instead</SymbolicName>
+        <Text><Sub position="1" name="item"/> cannot be used with <Sub position="2" name="target"/>; use <Sub position="3" name="alternative"/>.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

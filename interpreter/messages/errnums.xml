@@ -2963,6 +2963,18 @@ Say Enter A, B, or C
 </listitem>
 </varlistentry>
 <varlistentry>
+<term>003</term>
+<listitem>
+<para>Socket error: <emphasis role="italic">description</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>004</term>
+<listitem>
+<para>TLS error: <emphasis role="italic">description</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
 <term>900</term>
 <listitem>
 <para>
@@ -3226,6 +3238,27 @@ Say Enter A, B, or C
 <listitem>
 <para>
 <emphasis role="italic">item</emphasis> must be a whole number in the range <emphasis role="italic">min</emphasis> to <emphasis role="italic">max</emphasis>; found "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>936</term>
+<listitem>
+<para>
+<emphasis role="italic">item</emphasis> cannot be set.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>937</term>
+<listitem>
+<para>
+<emphasis role="italic">item</emphasis> cannot be set; use <emphasis role="italic">alternative</emphasis>.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>938</term>
+<listitem>
+<para>
+<emphasis role="italic">item</emphasis> cannot be used with <emphasis role="italic">target</emphasis>; use <emphasis role="italic">alternative</emphasis>.</para>
 </listitem>
 </varlistentry>
 </variablelist>

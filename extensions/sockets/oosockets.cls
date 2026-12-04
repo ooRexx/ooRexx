@@ -45,7 +45,7 @@
    srv = .ServerSocket~new(8888)           -- every address, IPv6 and IPv4
    client = srv~accept                     -- waits; returns a .Socket
 
-   Failing to connect (or to listen) is a SYNTAX condition, 48.900:
+   Failing to connect (or to listen) is a SYNTAX condition, 48.3:
      "Socket error: connection refused (localhost, port 8888)".
    Once connected, the end of the connection, a timeout or an error is
    NOTREADY, as for any stream.
@@ -107,14 +107,15 @@
 /* ---- class methods ------------------------------------------------------ */
 
 /** The addresses of a host, as strings, IPv6 and IPv4. A name that does
-    not resolve is a SYNTAX condition, 48.900. */
+    not resolve is a SYNTAX condition, 48.3
+    (48.4 for a TLSSocket). */
 ::method resolve class
   use strict arg host
   r = self~nResolve(host~string)
   if r[1] == "OK" then return r[2]
-  prefix = "Socket error:"
-  if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then prefix = "TLS error:"
-  raise syntax 48.900 array(prefix r[2] "("host")", r[3], r[4], r[5], r[6])
+  if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then
+    raise syntax 48.4 array(r[2] "("host")", r[3], r[4], r[5], r[6])
+  raise syntax 48.3 array(r[2] "("host")", r[3], r[4], r[5], r[6])
 
 /** A StringTable of every name option knows, the same on every system
     (see OptionsByName, below), with the value the option of a new Socket
@@ -162,12 +163,12 @@ halted:
   signal on halt name halted
   use arg sockets, timeout, mode, who
   if \sockets~isA(.Collection) then
-    raise syntax 88.900 array(who": the sockets must be in an array or another collection; found" sockets)
+    raise syntax 88.917 array("sockets", "must be an array or another collection; found" sockets)
   list = sockets~makeArray
   timeout = checkTimeout(timeout, who, "timeout")
   mode = mode~string~upper
   if \.array~of("R", "L", "W")~hasItem(mode) then
-    raise syntax 88.900 array(who': the mode must be "R", "L" or "W"; found' mode)
+    raise syntax 88.916 array("mode", '"R", "L", "W"', mode)
   kinds = ""
   do i = 1 to list~items
     o = list[i]
@@ -175,7 +176,7 @@ halted:
       when o~isA(.Socket) | o~isA(.ServerSocket) | o~isA(.UDPSocket) then kinds ||= "S"
       when o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then kinds ||= "D"
       otherwise
-        raise syntax 88.900 array(who": item" i "is not a socket; found" o)
+        raise syntax 88.917 array("sockets", "item" i "must be a socket; found" o)
     end
   end
   reading = mode \== "W"
@@ -233,7 +234,7 @@ halted:
         end
       end
       otherwise
-        raise syntax 48.900 array("Socket error:" r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
+        raise syntax 48.3 array(r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
     end
     ready = .array~new
     do i = 1 to list~items
@@ -278,23 +279,23 @@ halted:
   addresses = .nil
   if host~isA(.Collection) then do
     addresses = host~makeArray
-    if addresses~items == 0 then raise syntax 88.900 array("Socket~new: the collection of addresses must not be empty")
+    if addresses~items == 0 then raise syntax 88.917 array("host", "must not be an empty collection")
     do i = 1 to addresses~items
       a = addresses[i]
       if a~isA(.String) then
         if a \== "", a~verify(" " || "09"x, "M") == 0 then iterate
-      raise syntax 88.900 array("Socket~new: address" i "must be an address or a name; found" a)
+      raise syntax 88.917 array("host", "item" i "must be an address or a name; found" a)
     end
     host = addresses~makeString("L", ", ")
   end
   host = host~string; port = port~string
-  if host == "" then raise syntax 88.900 array("Socket~new: the host must not be empty")
+  if host == "" then raise syntax 88.908 array("host")
   if port~dataType("W") then do
     if port < 0 | port > 65535 then
-      raise syntax 88.900 array("Socket~new: the port must be between 0 and 65535; found" port)
+      raise syntax 88.907 array("port", 0, 65535, port)
     port = port + 0
   end
-  else if port == "" then raise syntax 88.900 array("Socket~new: the port must not be empty")
+  else if port == "" then raise syntax 88.908 array("port")
   timeout = checkTimeout(connectTimeout, "Socket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
 
@@ -312,9 +313,9 @@ halted:
         name = hostAndPort(peerHost, port)
       end
     when r[1] == "TIMEOUT" then
-      raise syntax 48.900 array(errorPrefix(self) "timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET")
+      raise syntax (errorCode(self)) array("timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET")
     otherwise
-      raise syntax 48.900 array(errorPrefix(self) r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) array(r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6])
   end
   return
 halted:
@@ -333,10 +334,10 @@ halted:
   signal on halt name halted
   use strict arg line = .nil, count = 1
   if line \== .nil then
-    raise syntax 93.900 array("Socket~lineIn: a socket has no line positions")
+    raise syntax 93.958
   if count \== 1 then do
     if count == 0 then return ""
-    raise syntax 93.900 array("Socket~lineIn: count must be 0 or 1; found" count)
+    raise syntax 93.914 array("count", "0, 1", count)
   end
   self~enterRead                             -- see ReadGate
   do
@@ -376,9 +377,9 @@ halted:
   signal on halt name halted
   use strict arg start = .nil, length = 1
   if start \== .nil then
-    raise syntax 93.900 array("Socket~charIn: a socket has no character positions")
+    raise syntax 93.958
   if \length~dataType("W") | length < 0 then
-    raise syntax 93.900 array("Socket~charIn: length must be a non-negative whole number; found" length)
+    raise syntax 93.906 array("length", length)
   if length == 0 then return ""
   self~enterRead                             -- see ReadGate
   do
@@ -409,7 +410,7 @@ halted:
   signal on halt name halted
   use strict arg max = 65536
   if \max~dataType("W") | max < 1 then
-    raise syntax 93.900 array("Socket~read: max must be a positive whole number; found" max)
+    raise syntax 93.907 array("max", max)
   self~enterRead                             -- see ReadGate
   do
     if buffer == "", \(atEnd | closed) then do
@@ -507,7 +508,7 @@ halted:
   signal on halt name halted
   use strict arg text = .nil, start = .nil
   if start \== .nil then
-    raise syntax 93.900 array("Socket~charOut: a socket has no character positions")
+    raise syntax 93.958
   if text == .nil then return 0
   text = text~string
   if self~put(text) then return 0
@@ -676,7 +677,7 @@ halted:
     when value == .false then size = 0
     when value~dataType("W"), value > 0 then size = value + 0
     otherwise
-      raise syntax 88.900 array("Socket~bufferOutput=: the value must be .true, .false or a positive whole number of bytes; found" value)
+      raise syntax 88.917 array("bufferOutput", "must be .true, .false or a positive whole number of bytes; found" value)
   end
   self~enterWrite                            -- see SocketOutput
   do
@@ -702,7 +703,7 @@ halted:
   expose name
   use strict arg value
   if value \== .true & value \== .false then
-    raise syntax 88.900 array("Socket~noDelay=: the value must be .true or .false; found" value)
+    raise syntax 88.927 array("noDelay", value)
   r = self~nNoDelay(value)
   if r[1] \== "OK" then do
     self~failed(r)
@@ -725,7 +726,7 @@ halted:
     when value == .true then r = self~nKeepAlive(1)
     when value == .false then r = self~nKeepAlive(0)
     otherwise
-      raise syntax 88.900 array("Socket~keepAlive=: the value must be .true or .false; found" value)
+      raise syntax 88.927 array("keepAlive", value)
   end
   if r[1] \== "OK" then self~optionFailed(r)
 
@@ -733,7 +734,7 @@ halted:
     number, 1 or more. Reads back what was set, or .nil while it is the
     system's own (often two hours). It counts once keepAlive is .true, and
     does not turn the probes on itself. Where the system cannot set it for
-    one socket (OpenBSD), SYNTAX 48.900 (ENOPROTOOPT). */
+    one socket (OpenBSD), SYNTAX 48.3 (ENOPROTOOPT). */
 ::attribute keepAliveIdle get unguarded
   expose keepIdle
   return keepIdle
@@ -748,12 +749,12 @@ halted:
   keepIdle = value + 0
   return
 bad:
-  raise syntax 88.900 array("Socket~keepAliveIdle=: the value must be a whole number of seconds, 1 or more; found" value)
+  raise syntax 88.905 array("keepAliveIdle", value)
 
 /** The seconds between two keep-alive probes that get no answer
     (TCP_KEEPINTVL): a whole number, 1 or more. Reads back what was set, or
     .nil while it is the system's own (often 75 seconds). Where the system
-    cannot set it for one socket, SYNTAX 48.900 (ENOPROTOOPT). See
+    cannot set it for one socket, SYNTAX 48.3 (ENOPROTOOPT). See
     keepAlive, which turns the probes on. */
 ::attribute keepAliveInterval get unguarded
   expose keepInterval
@@ -769,7 +770,7 @@ bad:
   keepInterval = value + 0
   return
 bad:
-  raise syntax 88.900 array("Socket~keepAliveInterval=: the value must be a whole number of seconds, 1 or more; found" value)
+  raise syntax 88.905 array("keepAliveInterval", value)
 
 /** How many keep-alive probes without an answer end the connection
     (TCP_KEEPCNT): a whole number, 1 or more. Reads back what was set, or
@@ -788,7 +789,7 @@ bad:
   keepCount = value + 0
   return
 bad:
-  raise syntax 88.900 array("Socket~keepAliveCount=: the value must be a whole number of probes, 1 or more; found" value)
+  raise syntax 88.905 array("keepAliveCount", value)
 
 /** .nil (the default): close returns at once, and the system goes on
     sending what was written; the program does not learn whether it
@@ -809,7 +810,7 @@ bad:
   linger = value
   return
 bad:
-  raise syntax 88.900 array("Socket~linger=: the value must be .nil or a number of seconds greater than 0; found" value)
+  raise syntax 88.917 array("linger", "must be .nil or a number of seconds greater than 0; found" value)
 
 /** The size in bytes of the system's buffer for what arrives (SO_RCVBUF).
     Reading it gives what the system says, which is not always what was
@@ -841,7 +842,7 @@ bad:
     SMTP, IMAP or FTP do after STARTTLS). host is the name the server's
     certificate must have; without it, the host this socket was made with.
     options: a TLSOptions. The handshake waits at most readTimeout. Not
-    making it is a SYNTAX condition, 48.900, and the socket is closed. */
+    making it is a SYNTAX condition, 48.4, and the socket is closed. */
 ::method startTLS unguarded
   expose peerHost readTimeout
   signal on halt name halted
@@ -878,7 +879,7 @@ halted:
 /** startTLSServer(options): the server's side of TLS on this connection,
     from now on (an SMTP server after STARTTLS). options: a TLSOptions with
     the server's certificate. The handshake is made now, waiting at most
-    readTimeout; not making it is a SYNTAX condition, 48.900, and the
+    readTimeout; not making it is a SYNTAX condition, 48.4, and the
     socket is closed. */
 ::method startTLSServer unguarded
   expose tls closed st desc peerHost peerPort readTimeout
@@ -909,8 +910,8 @@ halted:
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
-    raise syntax 48.900 array("TLS error: timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.900 array("TLS error:" r[2] where, r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
+  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
 halted:
   raise propagate
 
@@ -976,7 +977,7 @@ halted:
   signal on halt name halted
   use arg host, options, timeout, who
   if options \== .nil, \options~isA(.TLSOptions) then
-    raise syntax 88.900 array(who": options must be a TLSOptions; found" options)
+    raise syntax 88.914 array("options", "TLSOptions")
   where = "(" || host || ", port" peerPort")"
   self~beforeHandshake(where)
   trusted = .array~new; minVersion = "1.2"
@@ -995,8 +996,8 @@ halted:
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
-    raise syntax 48.900 array("TLS error: timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.900 array("TLS error:" r[2] where, r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
+  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
 halted:
   raise propagate
 
@@ -1006,16 +1007,16 @@ halted:
   signal on halt name halted
   use arg where
   if tls then
-    raise syntax 48.900 array("TLS error: TLS has already started on this connection" where, "", 0, "", "TLS")
+    raise syntax 48.4 array("TLS has already started on this connection" where, "", 0, "", "TLS")
   if closed then
-    raise syntax 48.900 array("TLS error: the socket is closed" where, "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 array("the socket is closed" where, "EBADF", 0, "", "SOCKET")
   if \self~sendKept("HELD") then
-    raise syntax 48.900 array("TLS error: what was kept to send could not be sent" where, "", 0, "", "SOCKET")
+    raise syntax 48.4 array("what was kept to send could not be sent" where, "", 0, "", "SOCKET")
   if buffer \== "" then do
     -- Bytes that came before the handshake, in clear, would be taken as
     -- if they had come over TLS (the STARTTLS injection attacks).
     self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
-    raise syntax 48.900 array("TLS error: data arrived before the TLS handshake" where, "", 0, "", "TLS")
+    raise syntax 48.4 array("data arrived before the TLS handshake" where, "", 0, "", "TLS")
   end
   return
 halted:
@@ -1186,7 +1187,7 @@ halted:
         select
           when onOff = 0 then self~linger = .nil
           when seconds = 0 then
-            raise syntax 88.900 array("Socket~option: SO_LINGER with 0 seconds would drop the connection at close; that is the abort method")
+            raise syntax 88.937 array("SO_LINGER with 0 seconds", "the abort method")
           otherwise self~linger = seconds
         end
       end
@@ -1209,7 +1210,7 @@ halted:
   end
   return .nil
 badLinger:
-  raise syntax 88.900 array("Socket~option: the value of SO_LINGER must be two whole numbers, on or off (1 or 0) and the seconds; found" value)
+  raise syntax 88.917 array("value", "of SO_LINGER must be two whole numbers, on or off (1 or 0) and the seconds; found" value)
 
 -- The attribute an option's name is (read on a closed socket, the name
 -- answers as the attribute); "" for the others.
@@ -1230,12 +1231,13 @@ badLinger:
   expose peerHost peerPort
   return "(" || peerHost || ", port" peerPort")"
 
--- An option could not be set: SYNTAX 48.900 (the stream's state is not
+-- An option could not be set: SYNTAX 48.3, 48.4 for a TLS
+-- class (the stream's state is not
 -- touched: the connection is as good as it was).
 ::method optionFailed private unguarded
   expose peerHost peerPort
   use arg r
-  raise syntax 48.900 array(errorPrefix(self) r[2] "(" || peerHost || ", port" peerPort")", r[3], r[4], r[5], r[6])
+  raise syntax (errorCode(self)) array(r[2] "(" || peerHost || ", port" peerPort")", r[3], r[4], r[5], r[6])
 
 
 /*============================================================================*/
@@ -1442,9 +1444,9 @@ halted:
    "1 5" or "0 0", and is the linger attribute; SO_RCVTIMEO and SO_SNDTIMEO
    are the timeout attributes in milliseconds (0: none), and cannot be set
    here. A name that is not in the list, a value of the wrong kind, and
-   setting what can only be read are SYNTAX 88.900; what the system
-   refuses, and a closed socket, SYNTAX 48.900 with the system's name for
-   the error (ENOPROTOOPT, EINVAL, EACCES...).
+   setting what can only be read are SYNTAX 88.9xx; what the system
+   refuses, and a closed socket, SYNTAX 48.3 (48.4 for a TLS class)
+   with the system's name for the error (ENOPROTOOPT, EINVAL, EACCES...).
 
    A class that inherits this has the methods nOption (the native one:
    it needs the class's own socket), optionOfMine(name, set, value), which
@@ -1480,14 +1482,15 @@ halted:
 
 /** option(name [, value]): the value of an option of the system's; with a
     value, sets it first. Read on a closed socket, a name that is an
-    attribute is what the attribute is then; the others, 48.900. */
+    attribute is what the attribute is then; the others, 48.3 (48.4
+    for a TLS class). */
 ::method option unguarded
   use strict arg name, value = .nil
   self~optionsHere("option")
   set = arg(2, "E")
   who = self~optionWho
   if \name~isA(.String) then
-    raise syntax 88.900 array(who"~option: the option's name must be a string; found" name)
+    raise syntax 88.909 array("name")
   name = name~upper
   mine = self~optionOfMine(name, set, value)
   if mine \== .nil then return mine
@@ -1500,11 +1503,11 @@ halted:
   select case r[1]
     when "OK" then return r[2]
     when "UNKNOWN" then
-      raise syntax 88.900 array(who"~option: the option's name must be an index of .Socket~options; found" name)
+      raise syntax 88.917 array("name", "must be an index of .Socket~options; found" name)
     when "READONLY" then
-      raise syntax 88.900 array(who"~option:" name "cannot be set")
+      raise syntax 88.936 array(name)
     when "BOOLEAN" then
-      raise syntax 88.900 array(who"~option: the value of" name "must be 1 or 0; found" value)
+      raise syntax 88.927 array("value", value)
     otherwise
       -- a closed socket: a name that is an attribute reads as the attribute does
       if \set, r[1] \== "MISSING", self~optionAttribute(name) \== "" then
@@ -1512,20 +1515,20 @@ halted:
       self~optionRefused(name, r)
   end
 badValue:
-  raise syntax 88.900 array(who"~option: the value of" name "must be a whole number; found" value)
+  raise syntax 88.903 array("value", value)
 
 -- Whether this object has options of its own: an accepted DTLSSocket has
 -- not (it overrides this). how is "option" or "options".
 ::method optionsHere private unguarded
   return
 
--- 48.900: the system refuses the option, or has none of that name
+-- 48.3 (48.4 for a TLS class): the system refuses the option, or has none of that name
 -- ("MISSING": the same condition, so that a program has one to catch).
 ::method optionRefused private unguarded
   use arg name, r
   if r[1] == "MISSING" then
-    raise syntax 48.900 array(errorPrefix(self) name || ": not supported on this system" self~optionWhere, "ENOPROTOOPT", r[2], "", "SOCKET")
-  raise syntax 48.900 array(errorPrefix(self) name || ":" r[2] self~optionWhere, r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) array(name || ": not supported on this system" self~optionWhere, "ENOPROTOOPT", r[2], "", "SOCKET")
+  raise syntax (errorCode(self)) array(name || ":" r[2] self~optionWhere, r[3], r[4], r[5], r[6])
 
 -- A closed socket's option whose name is an attribute (optionAttribute):
 -- what the attribute answers then, .true and .false as 1 and 0; .nil for
@@ -1543,8 +1546,8 @@ badValue:
 ::routine optionMilliseconds
   use arg who, name, set, seconds, attribute
   if set then do
-    if attribute == "" then raise syntax 88.900 array(who"~option:" name "cannot be set")
-    raise syntax 88.900 array(who"~option:" name "cannot be set; the" attribute "attribute is the way")
+    if attribute == "" then raise syntax 88.936 array(name)
+    raise syntax 88.937 array(name, "the" attribute "attribute")
   end
   if seconds == .nil then return 0
   return format(seconds * 1000, , 0) + 0
@@ -1555,13 +1558,13 @@ badValue:
 -- which option of the system was used for that.
 ::routine optionReuse
   use arg who, name, set, shares
-  if set then raise syntax 88.900 array(who"~option:" name "cannot be set")
+  if set then raise syntax 88.936 array(name)
   return shares
 
 -- SO_LINGER where there is no connection to close.
 ::routine optionNoLinger
   use arg who, set
-  if set then raise syntax 88.900 array(who"~option: SO_LINGER cannot be set; it is an option of a Socket")
+  if set then raise syntax 88.938 array("SO_LINGER", "a" who, "a Socket")
   return "0 0"
 
 
@@ -1574,7 +1577,7 @@ badValue:
    system decides (its trusted roots, its rules), unless options trust
    certificates explicitly; then only those count. There is no way to turn
    verification off. Not making the connection is a SYNTAX condition,
-   48.900: "TLS error: certificate has expired (expired.badssl.com, port
+   48.4: "TLS error: certificate has expired (expired.badssl.com, port
    443)". connectTimeout, in seconds, covers the connection and the
    handshake together.
 
@@ -1592,9 +1595,9 @@ badValue:
   end
   use strict arg host, port, options = .nil, connectTimeout = .nil
   if options \== .nil, \options~isA(.TLSOptions) then
-    raise syntax 88.900 array("TLSSocket~new: options must be a TLSOptions; found" options)
+    raise syntax 88.914 array("options", "TLSOptions")
   if host~isA(.Collection) then
-    raise syntax 88.900 array("TLSSocket~new: the host must be the name the server's certificate has; for a collection of addresses, Socket~new and then startTLS with that name")
+    raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "Socket~new, then startTLS with the name the server's certificate has")
   timeout = checkTimeout(connectTimeout, "TLSSocket~new", "connectTimeout")
   started = .DateTime~new
   self~init:super(host, port, timeout)
@@ -1629,13 +1632,13 @@ halted:
     a PKCS#12 keystore with its password, as Java's keytool makes them),
     and from then on only the certificates trusted so: the system's roots
     no longer count. May be called more than once. Returns the TLSOptions.
-    A file that cannot be used is a SYNTAX condition, 48.900. */
+    A file that cannot be used is a SYNTAX condition, 48.4. */
 ::method trust
   expose trusted
   use strict arg file, password = ""
   r = self~nLoad(file~string, password~string)
   if r[1] \== "OK" then
-    raise syntax 48.900 array("TLS error: cannot use" file~string":" r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array("cannot use" file~string":" r[2], r[3], r[4], r[5], r[6])
   trusted~appendAll(r[2])
   return self
 
@@ -1643,14 +1646,14 @@ halted:
     key, in file: a PKCS#12 keystore with its password (as keytool makes
     them), or PEM with both. What a TLSServerSocket presents to its
     clients. Returns the TLSOptions. A file that cannot be used is a
-    SYNTAX condition, 48.900. */
+    SYNTAX condition, 48.4. */
 ::method certificate
   expose identity
   use strict arg file, password = ""
   file = file~string; password = password~string
   r = self~nCheckIdentity(file, password)
   if r[1] \== "OK" then
-    raise syntax 48.900 array("TLS error: cannot use" file":" r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array("cannot use" file":" r[2], r[3], r[4], r[5], r[6])
   identity = .array~of(file, password)
   return self
 
@@ -1673,7 +1676,7 @@ halted:
   use strict arg value
   value = value~string
   if value \== "1.2", value \== "1.3" then
-    raise syntax 88.900 array("TLSOptions~minVersion=: the value must be ""1.2"" or ""1.3""; found" value)
+    raise syntax 88.916 array("minVersion", '"1.2", "1.3"', value)
   minVersion = value
 
 
@@ -1701,18 +1704,18 @@ halted:
   use strict arg port, address = "", backlog = 0
   port = port~string; address = address~string
   if \port~dataType("W") then
-    raise syntax 88.900 array("ServerSocket~new: the port must be a whole number; found" port)
+    raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
-    raise syntax 88.900 array("ServerSocket~new: the port must be between 0 and 65535; found" port)
+    raise syntax 88.907 array("port", 0, 65535, port)
   if \backlog~dataType("W") | backlog < 0 then
-    raise syntax 88.900 array("ServerSocket~new: the backlog must be a non-negative whole number; found" backlog)
+    raise syntax 88.904 array("backlog", backlog)
   port = port + 0
   closed = .false; acceptTimeout = .nil
   r = self~nListen(port, address, backlog)
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
-    raise syntax 48.900 array(errorPrefix(self) r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
 
@@ -1725,7 +1728,7 @@ halted:
   expose port closed acceptTimeout
   signal on halt name halted
   if closed then
-    raise syntax 48.900 array(errorPrefix(self) "the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) array("the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
   timeout = acceptTimeout
   if timeout == .nil then timeout = -1
   self~enterRead                             -- one accept at a time: see ReadGate
@@ -1741,7 +1744,7 @@ halted:
     when r[1] == "OK" then return self~accepted(r[2])
     when r[1] == "TIMEOUT" then return .nil
     otherwise
-      raise syntax 48.900 array(errorPrefix(self) r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) array(r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
   end
   return
 halted:
@@ -1846,10 +1849,10 @@ halted:
   expose port closed
   use arg which, bytes
   if closed then
-    raise syntax 48.900 array(errorPrefix(self) "the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) array("the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
-    raise syntax 48.900 array(errorPrefix(self) r[2] "(port" port")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) array(r[2] "(port" port")", r[3], r[4], r[5], r[6])
 
 ::method string unguarded
   expose port
@@ -1881,7 +1884,7 @@ halted:
   r = self~nTLS(identity[1], identity[2], options~minVersion)
   if r[1] \== "OK" then do
     self~close
-    raise syntax 48.900 array("TLS error:" r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
   end
 
 ::method accepted private
@@ -1903,7 +1906,7 @@ halted:
    d = s~receive                            -- waits; a .Datagram
    s~send(d~data~upper, d~address, d~port)  -- an answer to its sender
 
-   Every error is a SYNTAX condition, 48.900:
+   Every error is a SYNTAX condition, 48.3:
      "Socket error: message too long (localhost, port 5000)".          */
 
 ::class UDPSocket public inherit OptionsByName ReadGate
@@ -1930,16 +1933,16 @@ halted:
   use strict arg port = 0, address = ""
   port = port~string; address = address~string
   if \port~dataType("W") then
-    raise syntax 88.900 array("UDPSocket~new: the port must be a whole number; found" port)
+    raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
-    raise syntax 88.900 array("UDPSocket~new: the port must be between 0 and 65535; found" port)
+    raise syntax 88.907 array("port", 0, 65535, port)
   port = port + 0
   closed = .false; peer = .nil; receiveTimeout = .nil
   r = self~nOpen(port, address, self~sharesPort)
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
-    raise syntax 48.900 array("Socket error:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
 
@@ -1954,12 +1957,12 @@ halted:
     use strict arg data, host, port
     host = host~string
     if host == "" then
-      raise syntax 88.900 array("UDPSocket~send: the host must not be empty")
+      raise syntax 88.908 array("host")
     port = checkPort(port, "UDPSocket~send")
   end
   else do
     if arg() > 1 then
-      raise syntax 88.900 array("UDPSocket~send: the socket is connected to" hostAndPort(peer[1], peer[2]) || "; send takes only the data")
+      raise syntax 88.938 array("A host and port", "a UDPSocket connected to" hostAndPort(peer[1], peer[2]), "send(data)")
     use strict arg data
     host = ""; port = ""
   end
@@ -2002,7 +2005,7 @@ halted:
   use strict arg host, port
   host = host~string
   if host == "" then
-    raise syntax 88.900 array("UDPSocket~connect: the host must not be empty")
+    raise syntax 88.908 array("host")
   port = checkPort(port, "UDPSocket~connect")
   self~checkOpen
   r = self~nConnect(host, port)
@@ -2043,7 +2046,7 @@ halted:
 ::attribute broadcast set unguarded
   use strict arg value
   if value \== .true & value \== .false then
-    raise syntax 88.900 array("UDPSocket~broadcast=: the value must be .true or .false; found" value)
+    raise syntax 88.927 array("broadcast", value)
   self~checkOpen
   r = self~nBroadcast(value)
   if r[1] \== "OK" then self~raiseError(r, "", "")
@@ -2119,7 +2122,7 @@ halted:
 ::method checkOpen private unguarded
   expose closed port
   if closed then
-    raise syntax 48.900 array("Socket error: the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.3 array("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
@@ -2158,19 +2161,19 @@ halted:
 ::method sharesPort private unguarded
   return .false
 
--- 48.900 for a failure; where is host and port, the connected peer's, or
+-- 48.3 for a failure; where is host and port, the connected peer's, or
 -- this socket's own port.
 ::method raiseError private unguarded
   expose closed port peer
   use arg r, host, port2
   if closed then
-    raise syntax 48.900 array("Socket error: the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.3 array("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
   select
     when host \== "" then where = host || ", port" port2
     when peer \== .nil then where = peer[1] || ", port" peer[2]
     otherwise where = "port" port
   end
-  raise syntax 48.900 array("Socket error:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+  raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
 
 
 /*============================================================================*/
@@ -2187,7 +2190,7 @@ halted:
    d = m~receive                            -- what anyone sends to the group
    m~send("hello", "239.1.2.3", 5000)       -- to every member
 
-   Every error is a SYNTAX condition, 48.900, as for UDPSocket:
+   Every error is a SYNTAX condition, 48.3, as for UDPSocket:
      "Socket error: not a multicast address (10.0.0.1, port 5000)".   */
 
 ::class MulticastSocket public subclass UDPSocket
@@ -2221,9 +2224,9 @@ halted:
   expose timeToLive
   use strict arg value
   if \value~dataType("W") then
-    raise syntax 88.900 array("MulticastSocket~timeToLive=: the value must be a whole number; found" value)
+    raise syntax 88.903 array("timeToLive", value)
   if value < 0 | value > 255 then
-    raise syntax 88.900 array("MulticastSocket~timeToLive=: the value must be between 0 and 255; found" value)
+    raise syntax 88.907 array("timeToLive", 0, 255, value)
   self~groupOption("TTL", value + 0)
   timeToLive = value + 0
 
@@ -2236,7 +2239,7 @@ halted:
   expose loopback
   use strict arg value
   if value \== .true & value \== .false then
-    raise syntax 88.900 array("MulticastSocket~loopback=: the value must be .true or .false; found" value)
+    raise syntax 88.927 array("loopback", value)
   self~groupOption("LOOP", value + 0)            -- 1 or 0
   loopback = value
 
@@ -2260,7 +2263,7 @@ halted:
   use arg group, interface, join, who
   group = group~string; interface = interface~string
   if group == "" then
-    raise syntax 88.900 array(who": the group must not be empty")
+    raise syntax 88.908 array("group")
   self~checkOpen
   r = self~nGroup(group, interface, join)
   if r[1] \== "OK" then self~raiseError(r, group, self~localPort)
@@ -2291,7 +2294,7 @@ halted:
 
    Like a UDPSocket, not a stream: each send is one datagram (up to 16,384
    bytes), which arrives whole or not at all, and in any order. Every error
-   is a SYNTAX condition, 48.900: "TLS error: certificate has expired
+   is a SYNTAX condition, 48.4: "TLS error: certificate has expired
    (localhost, port 4433)", "TLS error: the peer closed the connection
    (localhost, port 4433)" once the server has closed it.          */
 
@@ -2324,10 +2327,10 @@ halted:
   use strict arg host, port, options = .nil, connectTimeout = .nil
   host = host~string
   if host == "" then
-    raise syntax 88.900 array("DTLSSocket~new: the host must not be empty")
+    raise syntax 88.908 array("host")
   port = checkPort(port, "DTLSSocket~new")
   if options \== .nil, \options~isA(.TLSOptions) then
-    raise syntax 88.900 array("DTLSSocket~new: options must be a TLSOptions; found" options)
+    raise syntax 88.914 array("options", "TLSOptions")
   timeout = checkTimeout(connectTimeout, "DTLSSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
   trusted = .array~new; minVersion = "1.2"
@@ -2343,8 +2346,8 @@ halted:
   if r[1] == "OK" then return
   self~nClose; closed = .true
   if r[1] == "TIMEOUT" then
-    raise syntax 48.900 array("TLS error: timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.900 array("TLS error:" r[2] where, r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
+  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
 halted:
   raise propagate
 
@@ -2354,7 +2357,7 @@ halted:
 /** send(data): data as one datagram, encrypted, to the peer. On a client
     a DTLSServerSocket accepted, the first send (or receive) waits for its
     handshake to end, at most receiveTimeout; a failed handshake is a
-    SYNTAX condition, 48.900, there. */
+    SYNTAX condition, 48.4, there. */
 ::method send unguarded
   expose receiveTimeout
   signal on halt name halted
@@ -2419,7 +2422,7 @@ halted:
     and are not received yet (SO_RCVBUF), and for what is sent (SO_SNDBUF):
     as UDPSocket's. Only on a DTLSSocket made with new: an accepted one
     shares its DTLSServerSocket's socket, and its sizes are set there (a
-    SYNTAX condition, 88.900, says so). 0 on a closed DTLSSocket. */
+    SYNTAX condition, 88.938, says so). 0 on a closed DTLSSocket. */
 ::attribute receiveBufferSize get unguarded
   self~optionsHere("receiveBufferSize")
   r = self~nBufferSize("R", -1)
@@ -2502,23 +2505,23 @@ halted:
 ::method checkOpen private unguarded
   expose closed host port
   if closed then
-    raise syntax 48.900 array("TLS error: the DTLS socket is closed (" || host || ", port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 array("the DTLS socket is closed (" || host || ", port" port")", "EBADF", 0, "", "SOCKET")
 
--- 48.900 for a failure: "TLS error:", also when the socket failed (Rony,
+-- 48.4 for a failure: "TLS error:", also when the socket failed (Rony,
 -- 29/10/2026); additional[5] says which, "SOCKET" or "TLS".
 ::method raiseError private unguarded
   expose host port
   use arg r
   self~checkOpen
   where = "(" || host || ", port" port")"
-  raise syntax 48.900 array("TLS error:" r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
 
 -- An accepted DTLSSocket has no options of its own (Rony's R10).
 ::method optionsHere private unguarded
   expose accepted
   use arg how
   if accepted then
-    raise syntax 88.900 array("DTLSSocket~"how": an accepted DTLSSocket shares the socket of its DTLSServerSocket; set the options there")
+    raise syntax 88.938 array(how~strip("T", "="), "an accepted DTLSSocket", "its DTLSServerSocket, whose socket it shares")
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
@@ -2565,7 +2568,7 @@ halted:
    and its handshake ends on its first receive or send, in the activity
    that serves it, as TLSServerSocket's (Rony, 29/10/2026). A client that
    fails the handshake (or never finishes it) makes that receive or send
-   raise a SYNTAX condition, 48.900 ("TLS error: handshake failed: ...");
+   raise a SYNTAX condition, 48.4 ("TLS error: handshake failed: ...");
    the server goes on.
 
    srv = .DTLSServerSocket~new(4433, .TLSOptions~new~certificate("server.p12", "secret"))
@@ -2590,9 +2593,9 @@ halted:
   use strict arg port, options, address = ""
   port = port~string; address = address~string
   if \port~dataType("W") then
-    raise syntax 88.900 array("DTLSServerSocket~new: the port must be a whole number; found" port)
+    raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
-    raise syntax 88.900 array("DTLSServerSocket~new: the port must be between 0 and 65535; found" port)
+    raise syntax 88.907 array("port", 0, 65535, port)
   identity = serverIdentity(options, "DTLSServerSocket~new")
   port = port + 0
   closed = .false; acceptTimeout = .nil
@@ -2600,7 +2603,7 @@ halted:
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
-    raise syntax 48.900 array("TLS error:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
 
@@ -2614,7 +2617,7 @@ halted:
   expose port closed acceptTimeout
   signal on halt name halted
   if closed then
-    raise syntax 48.900 array("TLS error: the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
   timeout = acceptTimeout
   if timeout == .nil then timeout = -1
   self~enterRead                             -- one accept at a time: see ReadGate
@@ -2630,9 +2633,9 @@ halted:
     when r[1] == "OK" then return .DTLSSocket~new(r[2])
     when r[1] == "TIMEOUT" then return .nil
     when closed then
-      raise syntax 48.900 array("TLS error: the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+      raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
     otherwise
-      raise syntax 48.900 array("TLS error:" r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
+      raise syntax 48.4 array(r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
   end
   return
 halted:
@@ -2702,10 +2705,10 @@ halted:
   expose port closed
   use arg which, bytes
   if closed then
-    raise syntax 48.900 array("TLS error: the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
-    raise syntax 48.900 array("TLS error:" r[2] "(port" port")", r[3], r[4], r[5], r[6])
+    raise syntax 48.4 array(r[2] "(port" port")", r[3], r[4], r[5], r[6])
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
@@ -2779,20 +2782,20 @@ halted:
 ::routine serverIdentity
   use arg options, who
   if \options~isA(.TLSOptions) then
-    raise syntax 88.900 array(who": options must be a TLSOptions; found" options)
+    raise syntax 88.914 array("options", "TLSOptions")
   identity = options~identity
   if identity == .nil then
-    raise syntax 88.900 array(who": options must have the server's certificate (TLSOptions~certificate)")
+    raise syntax 88.917 array("options", "must have the server's certificate (TLSOptions~certificate)")
   return identity
 
 -- A port: a whole number 0..65535, or a service name ("domain").
 ::routine checkPort
   use arg port, who
   port = port~string
-  if port == "" then raise syntax 88.900 array(who": the port must not be empty")
+  if port == "" then raise syntax 88.908 array("port")
   if \port~dataType("W") then return port
   if port < 0 | port > 65535 then
-    raise syntax 88.900 array(who": the port must be between 0 and 65535; found" port)
+    raise syntax 88.907 array("port", 0, 65535, port)
   return port + 0
 
 -- .nil, or a non-negative number of seconds.
@@ -2800,16 +2803,24 @@ halted:
   use arg value, who, what
   if value == .nil then return .nil
   if \value~dataType("N") then
-    raise syntax 88.900 array(who": the" what "must be .nil or a number of seconds; found" value)
+    raise syntax 88.917 array(argumentName(who, what), "must be .nil or a number of seconds; found" value)
   if value < 0 then
-    raise syntax 88.900 array(who": the" what "must not be negative; found" value)
+    raise syntax 88.925 array(argumentName(who, what), value)
   return value
+
+-- The name of the argument a check is about, for 88.9xx: what, or, when
+-- what is "value", the attribute who sets ("Socket~readTimeout=":
+-- readTimeout).
+::routine argumentName
+  use arg who, what
+  if what \== "value" then return what
+  return who~substr(who~pos("~") + 1)~strip("T", "=")
 
 -- A buffer size: a positive whole number of bytes.
 ::routine checkBufferSize
   use arg value, who
   if value~isA(.String), value~dataType("W"), value > 0, value <= 2147483647 then return value + 0
-  raise syntax 88.900 array(who": the value must be a positive whole number of bytes; found" value)
+  raise syntax 88.905 array(argumentName(who, "value"), value)
 
 -- "host:port", "[::1]:port" for IPv6.
 ::routine hostAndPort
@@ -2817,12 +2828,13 @@ halted:
   if host~pos(":") > 0 then return "[" || host || "]:" || port
   return host":"port
 
--- How a SYNTAX 48.900 of this object begins: every error a TLS class
--- raises says "TLS error:", also when the socket underneath failed; the
--- plain classes "Socket error:" (Rony, 29/10/2026). additional[5] says
--- where it failed, "SOCKET" or "TLS".
-::routine errorPrefix
+-- The SYNTAX condition of a failure of this object: every error a TLS
+-- class raises is 48.4, "TLS error: ...", also when the socket underneath
+-- failed; the plain classes 48.3, "Socket error: ..." (Rony, 29/10/2026;
+-- ooRexx's own messages, not 48.900: bug #2203). additional[5] says where
+-- it failed, "SOCKET" or "TLS".
+::routine errorCode
   use arg o
-  if o~isA(.TLSSocket) | o~isA(.TLSServerSocket) then return "TLS error:"
-  if o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then return "TLS error:"
-  return "Socket error:"
+  if o~isA(.TLSSocket) | o~isA(.TLSServerSocket) then return 48.4
+  if o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then return 48.4
+  return 48.3
