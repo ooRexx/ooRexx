@@ -425,12 +425,7 @@ void TreeFinder::parseMask(const char *mask, AttributeMask &flags, size_t argPos
  */
 void TreeFinder::badSFTOptsException(const char *actual)
 {
-    char buf[256] = { 0 };
-    snprintf(buf, sizeof(buf),
-             "SysFileTree options argument must be a combination of F, D, B, S, T, L, I, O, or H; found \"%s\"",
-             actual);
-
-    context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String(buf));
+    invalidCombinationException(context, "SysFileTree", "options", "F, D, B, S, T, L, I, O, or H", actual);
 }
 
 /**
@@ -441,12 +436,14 @@ void TreeFinder::badSFTOptsException(const char *actual)
  */
 void TreeFinder::badMaskException(size_t pos, const char *actual)
 {
-    char buf[256] = { 0 };
-    snprintf(buf, sizeof(buf),
-             "SysFileTree argument %zd must be 5 characters or less in length containing only '+', '-', or '*'; found \"%s\"",
-             pos, actual);
+    RexxArrayObject subs = context->NewArray(5);
+    context->ArrayAppendString(subs, "SysFileTree", strlen("SysFileTree"));
+    context->ArrayAppend(subs, context->StringSizeToObject(pos));
+    context->ArrayAppendString(subs, "5", 1);
+    context->ArrayAppendString(subs, "'+', '-', or '*'", strlen("'+', '-', or '*'"));
+    context->ArrayAppendString(subs, actual, strlen(actual));
 
-    context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String(buf));
+    context->ThrowException(Rexx_Error_Incorrect_call_mask, subs);
 }
 
 
@@ -1773,12 +1770,7 @@ RexxRoutine4(CSTRING, SysFileSearch, RexxStringObject, needle, CSTRING, file, Re
 
                 default:
                 {
-                    char buf[256] = { 0 };
-                    snprintf(buf, sizeof(buf),
-                             "SysFileSearch options argument must be a combination of C, I, or N; found \"%s\"",
-                             opts);
-
-                    context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String(buf));
+                    invalidCombinationException(context, "SysFileSearch", "options", "C, I, or N", opts);
                 }
             }
         }

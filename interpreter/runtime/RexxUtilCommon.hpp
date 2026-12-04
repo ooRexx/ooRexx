@@ -72,7 +72,7 @@ inline const char* mystrstr(const char *haystack, const char *needle, bool sensi
 
 void inline outOfMemoryException(RexxCallContext *c)
 {
-    c->ThrowException1(Rexx_Error_System_service_user_defined, c->String("failed to allocate memory"));
+    c->ThrowException0(Rexx_Error_System_resources);
 }
 
 RexxStringObject formatMessage(RexxCallContext *context, const char *message, RexxArrayObject args, size_t firstSubstitution);
@@ -110,6 +110,27 @@ void inline invalidOptionException(RexxCallContext *c, const char *fName, const 
     c->ArrayAppendString(subs, actual, strlen(actual));
 
     c->ThrowException(Rexx_Error_Incorrect_call_bad_option, subs);
+}
+
+
+/**
+ * Raise an error for an invalid combination of options.
+ *
+ * @param c       The call context
+ * @param fName   The function name
+ * @param aName   The argument name
+ * @param options The allowed options
+ * @param actual  The actual invalid value.
+ */
+void inline invalidCombinationException(RexxCallContext *c, const char *fName, const char *aName, const char *options, const char *actual)
+{
+    RexxArrayObject subs = c->NewArray(4);
+    c->ArrayAppendString(subs, fName, strlen(fName));
+    c->ArrayAppendString(subs, aName, strlen(aName));
+    c->ArrayAppendString(subs, options, strlen(options));
+    c->ArrayAppendString(subs, actual, strlen(actual));
+
+    c->ThrowException(Rexx_Error_Incorrect_call_combination, subs);
 }
 
 

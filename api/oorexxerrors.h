@@ -435,6 +435,9 @@
 #define Rexx_Error_Incorrect_call_noarray_nostem                          40925
 #define Rexx_Error_Incorrect_call_error_code                              40926
 #define Rexx_Error_Incorrect_call_range_limits                            40927
+#define Rexx_Error_Incorrect_call_combination                             40928
+#define Rexx_Error_Incorrect_call_mask                                    40929
+#define Rexx_Error_Incorrect_call_drive                                   40930
 #define Rexx_Error_Conversion                                             41000
 #define Rexx_Error_Conversion_operator                                    41001
 #define Rexx_Error_Conversion_prefix                                      41003

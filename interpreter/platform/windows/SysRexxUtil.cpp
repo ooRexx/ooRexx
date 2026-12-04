@@ -361,14 +361,14 @@ RexxRoutine2(RexxStringObject, SysDriveMap, OPTIONAL_CSTRING, drive, OPTIONAL_CS
 
         if (driveLength == 0 || driveLength > 2 || (driveLength == 2 && drive[1] != ':'))
         {
-            context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String("Invalid drive specification"));
+            context->ThrowException(Rexx_Error_Incorrect_call_drive, context->ArrayOfThree(context->String("SysDriveMap"), context->String("1"), context->String(drive)));
         }
 
         // make sure this is in range
         start = Utilities::toUpper(drive[0]) - 'A' + 1;
         if (start < 1 || start > 26)
         {
-            context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String("Invalid drive specification"));
+            context->ThrowException(Rexx_Error_Incorrect_call_drive, context->ArrayOfThree(context->String("SysDriveMap"), context->String("1"), context->String(drive)));
         }
     }
     /* check the mode             */
@@ -410,7 +410,7 @@ RexxRoutine2(RexxStringObject, SysDriveMap, OPTIONAL_CSTRING, drive, OPTIONAL_CS
         }
         else
         {
-            context->ThrowException1(Rexx_Error_Incorrect_call_user_defined, context->String("Invalid drive type"));
+            invalidOptionException(context, "SysDriveMap", "mode", "'FREE', 'USED', 'RAMDISK', 'REMOTE', 'LOCAL', 'REMOVABLE', or 'CDROM'", mode);
         }
     }
 

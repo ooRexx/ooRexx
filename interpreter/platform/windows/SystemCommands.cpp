@@ -819,8 +819,7 @@ RexxObjectPtr RexxEntry systemCommandHandler(RexxExitContext *context,
         cmdstring_ptr = (char *)LocalAlloc(LPTR, maxBufferSize);
         if ( cmdstring_ptr == NULL )
         {
-            context->RaiseException1(Rexx_Error_System_resources_user_defined,
-                                     context->String("Failed to allocate memory"));
+            context->RaiseException0(Rexx_Error_System_resources);
             return NULLOBJECT;
         }
     }

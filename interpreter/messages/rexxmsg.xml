@@ -3707,6 +3707,33 @@ Say Enter A, B, or C
         <SymbolicName>Error_Incorrect_call_range_limits</SymbolicName>
         <Text><Sub position="1" name="function_name"/> argument <Sub position="2" name="argument_number"/> must be in the range <Sub position="3" name="minimum"/> to <Sub position="4" name="maximum"/>; found <q><Sub position="5" name="value"/></q>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>40</Code>
+        <Subcode>928</Subcode>
+        <MessageNumber>888</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_call_combination</SymbolicName>
+        <Text><Sub position="1" name="function_name"/> argument <Sub position="2" name="argument_number"/> must be a combination of <Sub position="3" name="options"/>; found <q><Sub position="4" name="value"/></q>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>40</Code>
+        <Subcode>929</Subcode>
+        <MessageNumber>889</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_call_mask</SymbolicName>
+        <Text><Sub position="1" name="function_name"/> argument <Sub position="2" name="argument_number"/> must be at most <Sub position="3" name="length"/> characters long, each one of <Sub position="4" name="characters"/>; found <q><Sub position="5" name="value"/></q>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>40</Code>
+        <Subcode>930</Subcode>
+        <MessageNumber>890</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_call_drive</SymbolicName>
+        <Text><Sub position="1" name="function_name"/> argument <Sub position="2" name="argument_number"/> must be a drive specification (a letter, optionally followed by a colon); found <q><Sub position="3" name="value"/></q>.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

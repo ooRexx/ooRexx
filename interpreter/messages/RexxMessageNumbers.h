@@ -805,6 +805,9 @@
 #define Error_Invalid_argument_item_range_msg                        885
 #define Error_Execution_not_found_looked_for_msg                     886
 #define Error_Execution_component_not_installed_msg                  887
+#define Error_Incorrect_call_combination_msg                         888
+#define Error_Incorrect_call_mask_msg                                889
+#define Error_Incorrect_call_drive_msg                               890
 
 
 #endif
