@@ -4357,9 +4357,13 @@ RexxMethod4(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
     int rc = 0;
     if (list)
     {
+        // A list of servers to fall back on (Rony, 4/12/2026, R13): an
+        // entry that cannot be looked up is skipped. Its error counts only
+        // when no entry has an address: it comes after every connection
+        // error (connectRank), and of the lookups the first entry's.
         std::string all = host;
         size_t at = 0;
-        while (rc == 0 && at < all.size())
+        while (at < all.size())
         {
             size_t end = all.find(' ', at);
             if (end == std::string::npos)
@@ -4368,9 +4372,17 @@ RexxMethod4(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
             }
             if (end > at)
             {
-                rc = addAddresses(s, all.substr(at, end - at).c_str(), port);
+                int e = addAddresses(s, all.substr(at, end - at).c_str(), port);
+                if (rc == 0)
+                {
+                    rc = e;
+                }
             }
             at = end + 1;
+        }
+        if (!s->addrs.empty())
+        {
+            rc = 0;
         }
     }
     else
@@ -5180,12 +5192,13 @@ RexxMethod0(RexxObjectPtr, socket_options)
 }
 
 // nOption(name, set, value): one option of the table, of the socket of a
-// Socket, a ServerSocket or a UDPSocket. set 1: value is set first. Returns
+// Socket, a ServerSocket or a UDPSocket (sock_option), of a DTLSSocket or a
+// DTLSServerSocket (dtls_option). set 1: value is set first. Returns
 // "OK" and the value the system says the option has now; "UNKNOWN" (no such
 // name), "REXX" (oosockets.cls answers it), "READONLY" (it cannot be set),
 // "BOOLEAN" (it takes 1 or 0 only), "MISSING" and ENOPROTOOPT's number (a
 // name of the table this system has no option for), or the system's error.
-RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set, int, value)
+static RexxArrayObject optionOf(RexxMethodContext *context, sock_t fd, CSTRING name, int set, int value)
 {
     const OptInfo *o = findOption(name);
     if (o == nullptr)
@@ -5212,8 +5225,7 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
         return statusResult(context, "MISSING", context->WholeNumber(ENOPROTOOPT));
 #endif
     }
-    Sock *s = (Sock *)cself;
-    if (s == nullptr || s->fd == BAD_SOCKET)
+    if (fd == BAD_SOCKET)
     {
         return closedResult(context);
     }
@@ -5224,11 +5236,11 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
             // Windows' older way of setting it turns keep-alive on: as it was
             int flag = 0;
             socklen_type flagLen = sizeof(flag);
-            bool known = getsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&flag, &flagLen) == 0;
-            int err = setKeepIdle(s->fd, value);
+            bool known = getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&flag, &flagLen) == 0;
+            int err = setKeepIdle(fd, value);
             if (known)
             {
-                setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, sizeof(flag));
+                setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, sizeof(flag));
             }
             if (err != 0)
             {
@@ -5236,7 +5248,7 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
             }
         }
         int seconds = 0;
-        int err = getKeepIdle(s->fd, &seconds);
+        int err = getKeepIdle(fd, &seconds);
         if (err != 0)
         {
             if (set)
@@ -5250,18 +5262,18 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
     if (o->kind == OPT_TOS || o->kind == OPT_HOPS)
     {
         OptPair first, second;
-        optionPairs(o->kind, s->fd, strncmp(o->name, "IPV6_", 5) == 0, first, second);
+        optionPairs(o->kind, fd, strncmp(o->name, "IPV6_", 5) == 0, first, second);
         if (set)
         {
-            int err = setPair(s->fd, first, value);
-            if (setPair(s->fd, second, value) != 0 && err != 0)
+            int err = setPair(fd, first, value);
+            if (setPair(fd, second, value) != 0 && err != 0)
             {
                 return errorResult(context, err);        // neither: the error of the socket's own
             }
         }
         int now = 0;
-        int err = getPair(s->fd, first, &now);
-        if (err != 0 && getPair(s->fd, second, &now) != 0)
+        int err = getPair(fd, first, &now);
+        if (err != 0 && getPair(fd, second, &now) != 0)
         {
             return errorResult(context, err);
         }
@@ -5270,14 +5282,14 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
     if (set)
     {
         int v = value;
-        if (setsockopt(s->fd, o->level, o->option, (const char *)&v, sizeof(v)) != 0)
+        if (setsockopt(fd, o->level, o->option, (const char *)&v, sizeof(v)) != 0)
         {
             return errorResult(context, lastError());
         }
     }
     int now = 0;
     socklen_type len = sizeof(now);
-    if (getsockopt(s->fd, o->level, o->option, (char *)&now, &len) != 0)
+    if (getsockopt(fd, o->level, o->option, (char *)&now, &len) != 0)
     {
         return errorResult(context, lastError());
     }
@@ -5304,6 +5316,12 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
         now = now ? 1 : 0;
     }
     return statusResult(context, "OK", context->WholeNumber(now));
+}
+
+RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set, int, value)
+{
+    Sock *s = (Sock *)cself;
+    return optionOf(context, s == nullptr ? BAD_SOCKET : s->fd, name, set, value);
 }
 
 // nShutdown: no more output (the peer reads end of stream).
@@ -8795,6 +8813,75 @@ RexxMethod2(RexxArrayObject, dtls_address, CSELF, cself, CSTRING, which)
     return r;
 }
 
+// A DTLSSocket or a DTLSServerSocket's own socket, for option and the
+// buffer sizes: BAD_SOCKET once closed. An accepted DTLSSocket has none of
+// its own: it shares its DTLSServerSocket's (Rony's R10, 3/12/2026).
+static bool dtlsAccepted(DtlsHandle *h)
+{
+    return h != nullptr && h->conn != nullptr && h->ep->server;
+}
+
+static sock_t dtlsFd(DtlsHandle *h)
+{
+    if (h == nullptr || h->ep->closing)
+    {
+        return BAD_SOCKET;
+    }
+    return h->ep->fd;
+}
+
+// nOption(name, set, value) of a DTLSSocket made with new or of a
+// DTLSServerSocket, as sock_option; "ACCEPTED" for an accepted DTLSSocket.
+// Under the endpoint's lock, so that close cannot close the socket under
+// it (setting and reading an option never waits).
+RexxMethod4(RexxArrayObject, dtls_option, CSELF, cself, CSTRING, name, int, set, int, value)
+{
+    DtlsHandle *h = handleOf(cself);
+    if (dtlsAccepted(h))
+    {
+        return statusResult(context, "ACCEPTED");
+    }
+    if (h == nullptr)
+    {
+        return optionOf(context, BAD_SOCKET, name, set, value);
+    }
+    std::lock_guard<std::mutex> guard(h->ep->mu);
+    return optionOf(context, dtlsFd(h), name, set, value);
+}
+
+// nBufferSize(which, bytes) of a DTLSSocket made with new or of a
+// DTLSServerSocket, as sock_buffer_size; "ACCEPTED" for an accepted one.
+RexxMethod3(RexxArrayObject, dtls_buffer_size, CSELF, cself, CSTRING, which, int, bytes)
+{
+    DtlsHandle *h = handleOf(cself);
+    if (dtlsAccepted(h))
+    {
+        return statusResult(context, "ACCEPTED");
+    }
+    if (h == nullptr)
+    {
+        return closedResult(context);
+    }
+    std::lock_guard<std::mutex> guard(h->ep->mu);
+    sock_t fd = dtlsFd(h);
+    if (fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    int option = (which[0] == 'S' || which[0] == 's') ? SO_SNDBUF : SO_RCVBUF;
+    if (bytes > 0 && setsockopt(fd, SOL_SOCKET, option, (const char *)&bytes, sizeof(bytes)) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    int size = 0;
+    socklen_type len = sizeof(size);
+    if (getsockopt(fd, SOL_SOCKET, option, (char *)&size, &len) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    return statusResult(context, "OK", context->WholeNumber(size));
+}
+
 static void closeHandle(DtlsHandle *h)
 {
     DtlsEndpoint *ep = h->ep.get();
@@ -9224,6 +9311,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(dtls_receive,    dtls_receive),
     REXX_METHOD(dtls_info,       dtls_info),
     REXX_METHOD(dtls_address,    dtls_address),
+    REXX_METHOD(dtls_option,     dtls_option),
+    REXX_METHOD(dtls_buffer_size, dtls_buffer_size),
     REXX_METHOD(dtls_close,      dtls_close),
     REXX_METHOD(dtls_free,       dtls_free),
     REXX_LAST_METHOD()
