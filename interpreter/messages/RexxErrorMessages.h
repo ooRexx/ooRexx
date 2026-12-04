@@ -480,6 +480,7 @@ ERROR_MESSAGE Message_table[] = {      /* table of major and minor errors   */
     MESSAGE(Error_Unexpected_label_select, "Labels are not allowed within a SELECT block; found \"&1\".")
     MESSAGE(Error_System_service, "Failure in system service.")
     MESSAGE(Error_System_service_service, "Failure in system service: &1.")
+    MESSAGE(Error_System_service_locale_info, "Failure in system service: Could not fetch locale information from operating system.")
     MESSAGE(Error_System_service_user_defined, "&1.")
     MESSAGE(Error_Interpretation, "Interpretation error.")
     MESSAGE(Error_Interpretation_initialization, "Interpretation error: unexpected failure initializing the interpreter.")

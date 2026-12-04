@@ -479,6 +479,7 @@ ERROR_MAP Message_map_table[] = {     /* table of major and minor errors   */
       MINOR(Error_Unexpected_label_select)
   MAJOR(Error_System_service)
       MINOR(Error_System_service_service)
+      MINOR(Error_System_service_locale_info)
       MINOR(Error_System_service_user_defined)
   MAJOR(Error_Interpretation)
       MINOR(Error_Interpretation_initialization)

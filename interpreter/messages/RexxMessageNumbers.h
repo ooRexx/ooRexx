@@ -788,6 +788,7 @@
 #define Error_Expression_result_throw_msg                            868
 #define Error_Conversion_throw_msg                                   869
 #define Error_Execution_error_condition_throw_msg                    870
+#define Error_System_service_locale_info_msg                         871
 
 
 #endif

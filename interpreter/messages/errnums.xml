@@ -2936,6 +2936,12 @@ Say Enter A, B, or C
 </listitem>
 </varlistentry>
 <varlistentry>
+<term>002</term>
+<listitem>
+<para>Failure in system service: Could not fetch locale information from operating system.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
 <term>900</term>
 <listitem>
 <para>

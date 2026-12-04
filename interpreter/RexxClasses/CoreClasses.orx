@@ -3138,7 +3138,7 @@ Use arg StartofWeek = 1, scope = 'Instance'
         then RETURN win_day + 1        -- Windows 0 indexes this    -->|
      end
 
-     RAISE syntax 44.002 -- array ('Unable to determine first day of week from Windows registry')
+     RAISE syntax 48.002 -- array ('Unable to determine first day of week from Windows registry')
   end
   else do
      out = .array~new
@@ -3159,7 +3159,7 @@ Use arg StartofWeek = 1, scope = 'Instance'
         end
      end
 
-     RAISE syntax 44.002 -- array ('Unable to determine first day of week from' os 'locale')
+     RAISE syntax 48.002 -- array ('Unable to determine first day of week from' os 'locale')
 
   end
 

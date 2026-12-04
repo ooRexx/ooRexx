@@ -476,6 +476,7 @@
 #define Rexx_Error_Unexpected_label_select                                47004
 #define Rexx_Error_System_service                                         48000
 #define Rexx_Error_System_service_service                                 48001
+#define Rexx_Error_System_service_locale_info                             48002
 #define Rexx_Error_System_service_user_defined                            48900
 #define Rexx_Error_Interpretation                                         49000
 #define Rexx_Error_Interpretation_initialization                          49001
