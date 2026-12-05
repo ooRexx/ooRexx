@@ -85,6 +85,20 @@ set (CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/bin)
 set (CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set (CMAKE_PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/bin)
 set (CMAKE_SAMPLES_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/samples)
+# Multi-configuration generators (Visual Studio, Xcode, Ninja Multi-Config)
+# append the configuration to these directories (bin/Debug, lib/Release...)
+# unless a per-configuration directory is set. The rest of the build expects
+# bin and lib: rexx.img and the .cls files go to bin, and the mt.exe steps
+# that add the manifests name bin\rexx.exe and the like. Keep every
+# configuration there. Single-configuration generators (Ninja, NMake, make)
+# leave CMAKE_CONFIGURATION_TYPES empty, so this does nothing for them.
+foreach (config_type ${CMAKE_CONFIGURATION_TYPES})
+   string(TOUPPER ${config_type} config_type)
+   set (CMAKE_LIBRARY_OUTPUT_DIRECTORY_${config_type} ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+   set (CMAKE_RUNTIME_OUTPUT_DIRECTORY_${config_type} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+   set (CMAKE_ARCHIVE_OUTPUT_DIRECTORY_${config_type} ${CMAKE_ARCHIVE_OUTPUT_DIRECTORY})
+   set (CMAKE_PDB_OUTPUT_DIRECTORY_${config_type} ${CMAKE_PDB_OUTPUT_DIRECTORY})
+endforeach ()
 #/*----------------------------------------------------------------------------*/
 #/* Project settings                                                           */
 #/*----------------------------------------------------------------------------*/
