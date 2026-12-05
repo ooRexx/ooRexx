@@ -1817,7 +1817,7 @@ void Activity::apiThrow(const char *name, RexxObject *rc, RexxObject *descriptio
     else
     {
         // the name without the blanks around it, as THROW has it
-        condition = first;
+        condition = (RexxString *)first;
     }
 
     // an RC with ERROR, FAILURE and SYNTAX, and with nothing else

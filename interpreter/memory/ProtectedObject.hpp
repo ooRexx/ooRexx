@@ -53,6 +53,10 @@ public:
     ProtectedBase(Activity *a);
     ~ProtectedBase();
 
+    // assigning one protector to another would copy its place in the
+    // activity's list too and corrupt it: assign the object, not the protector
+    ProtectedBase &operator=(const ProtectedBase &) = delete;
+
     virtual void mark(size_t liveMark) = 0;
     virtual void markGeneral(int reason) = 0;
 
