@@ -656,19 +656,27 @@ uint32_t mergeAttrs(TreeFinder::AttributeMask &mask, uint32_t attr)
 
 
 /**
- * Set the file attributes using the new mask and then return the
- * new current attribute set for the file.
+ * Set the file attributes using the new mask, and update the
+ * attributes the found file line is formatted from: SysFileTree
+ * returns the attributes after the new mask has been applied.
  *
- * @param fileName The target file name
- *
- * @return A new attribute mask for the file.
+ * @param fileName   The target file name
+ * @param newAttributes
+ *                   The new attribute mask.
+ * @param fileAttributes
+ *                   The file's attributes from the search; on return, the
+ *                   attributes the file has now.
  */
-void setFileAttributes(const char *fileName, TreeFinder::AttributeMask &newAttributes)
+void setFileAttributes(const char *fileName, TreeFinder::AttributeMask &newAttributes, DWORD &fileAttributes)
 {
     // The file attributes need to be changed before we format the found file
     // line.
 
     uint32_t oldAttrs = GetFileAttributes(fileName);
+    if (oldAttrs == INVALID_FILE_ATTRIBUTES)
+    {
+        return;
+    }
 
     // create a merged set of attributes
     uint32_t changedAttrs = mergeAttrs(newAttributes, oldAttrs);
@@ -676,9 +684,17 @@ void setFileAttributes(const char *fileName, TreeFinder::AttributeMask &newAttri
     // if they are not the same, then we need to try to set them
     if (changedAttrs != oldAttrs)
     {
-        // try to set the attributes, but if it fails, just use the exsiting.
+        // try to set the attributes, but if it fails, just use the existing.
         // the directory flag is not settable, so make sure this flag is off
-        SetFileAttributes(fileName, changedAttrs & ~FILE_ATTRIBUTE_DIRECTORY);
+        if (SetFileAttributes(fileName, changedAttrs & ~FILE_ATTRIBUTE_DIRECTORY))
+        {
+            // report what the file has now
+            uint32_t newAttrs = GetFileAttributes(fileName);
+            if (newAttrs != INVALID_FILE_ATTRIBUTES)
+            {
+                fileAttributes = newAttrs;
+            }
+        }
     }
 }
 
@@ -834,7 +850,7 @@ void TreeFinder::checkFile(SysFileIterator::FileAttributes &attributes)
     }
 
     // handle setting of the new file attributes, if supported
-    setFileAttributes(foundFile, newAttributes);
+    setFileAttributes(foundFile, newAttributes, attributes.findFileData.dwFileAttributes);
 
     // if only the name is requested, create a string object and set the
     // stem varaiable
