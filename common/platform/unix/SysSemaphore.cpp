@@ -247,7 +247,7 @@ void SysSemaphore::wait()
     int rc;
 
     rc = pthread_mutex_lock(&semMutex);       // lock access to semaphore
-    if (this->postedCount == 0)               // has it been posted?
+    while (this->postedCount == 0)            // has it been posted? (guard against spurious wakeups)
     {
         rc = pthread_cond_wait(&semCond, &semMutex); // nope, then wait on it
     }
@@ -327,6 +327,7 @@ void SysSemaphore::reset()
  */
 SysMutex::SysMutex(bool createSem, bool critical)
 {
+    created = false;
     if (createSem)
     {
         create();
