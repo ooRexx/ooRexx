@@ -1,5 +1,5 @@
                     Instructions For Using CMake To Build ooRexx
-                                  November 13, 2026
+                                  December 5, 2026
 
 The ooRexx project uses CMake to build ooRexx.
 There are a number of advantages to using CMake which include support for
@@ -29,7 +29,12 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    distribution's repository.
    For macOS you can also install CMake using homebrew or MacPorts.
    Do note that for macOS the minimally required cmake version is 3.12.
-   For all other platforms the minimally required cmake version is 2.8.12 
+   For all other platforms the minimally required cmake version is 2.8.12.
+   On Windows, CMake must also know your Visual Studio: Visual Studio 2026
+   needs CMake 4.2 or later, 2022 needs 3.21, 2019 needs 3.14 and 2017 needs
+   3.7.1. The CMake that comes with Visual Studio (the "C++ CMake tools for
+   Windows" component of the "Desktop development with C++" workload) is
+   recent enough for it.
 
 2. Check out the ooRexx source from the SourceForge SVN repository:
 
@@ -42,21 +47,41 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    or the build files will be created in whatever directory you are in.
 
 4. You are now ready to build ooRexx for your platform.
-   On Windows run the following commands:
+   On Windows, run the commands from a Visual Studio "Native Tools Command
+   Prompt" (x64 or x86): a plain command prompt does not have the compiler in
+   its environment. Give the source location as an absolute path with its
+   drive letter (C:\...).
+
+   Ninja compiles on all cores, so it is the fastest; it comes with the "C++
+   CMake tools for Windows" component:
+
+     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release C:\ooRexx\source location
+     ninja
+
+   NMake works the same way, but compiles one file at a time:
 
      cmake -G "NMake Makefiles" C:\ooRexx\source location
      nmake
 
    Note that after you have used the cmake command to configure a build
-   directory, it is only necessary to issue the nmake command from the root of
-   the build directory to perform the build.  You should not need to issue the
-   cmake command again.
+   directory, it is only necessary to issue the ninja (or nmake) command from
+   the root of the build directory to perform the build.  You should not need
+   to issue the cmake command again. A build directory belongs to the generator
+   and the Visual Studio it was configured with: to change either, use a new,
+   empty build directory.
+
+   The Visual Studio generators work too. They build every configuration into
+   the same bin and lib directories; choose the configuration when you build
+   (the default is Debug):
+
+     cmake -A x64 C:\ooRexx\source location
+     cmake --build . --config Release
 
    The version above does not build an installer.  If you wish to also build the
    installer, you need to configure your build by specifying the location of the
    built document files:
 
-     cmake -G "NMake Makefiles" -DDOC_SOURCE_DIR=C:\doc location C:\source location
+     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOC_SOURCE_DIR=C:\doc location C:\source location
 
    The DOC_SOURCE_DIR directory must have the installed doc .pdf files in that
    location- A recent build version can be downloaded from here:
@@ -67,10 +92,14 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    dummy .pdf files in the source directory for the installer compiler to pick
    up.
 
-   To build the interpreter, you still use the nmake command.  Once you have
-   built, you can create the installer by issuing
+   (or -G "NMake Makefiles" instead of -G Ninja). To build the interpreter,
+   you still use the ninja (or nmake) command.  Once you have built, you can
+   create the installer by issuing, in the same build directory,
 
-     nmake nsis_template_installer
+     ninja nsis_template_installer
+
+   or nmake nsis_template_installer if you configured it for NMake. The tool
+   must be the one the build directory was configured for.
 
    We do not use the CPack command on Windows.
 
