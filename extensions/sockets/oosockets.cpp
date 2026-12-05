@@ -6915,7 +6915,33 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
         {
             return joined();
         }
-        return errorResult(context, lastError());
+        int e = lastError();
+#ifndef _WIN32
+        // Leaving without an interface: FreeBSD finds the interface of a
+        // group by the group's scope zone, which a link-local group (ff12::)
+        // joined on the system's choice has not, and answers EADDRNOTAVAIL
+        // (in6p_leave_group; seen in ooRexx's Jenkins, FreeBSD 14.3). So
+        // each interface is tried; leaving where the socket is no member
+        // changes nothing.
+        if (!join && index == 0 && e == EADDRNOTAVAIL)
+        {
+            struct if_nameindex *all = if_nameindex();
+            for (struct if_nameindex *i = all; all != nullptr && i->if_index != 0; i++)
+            {
+                m.ipv6mr_interface = i->if_index;
+                if (setsockopt(s->fd, IPPROTO_IPV6, IPV6_LEAVE_GROUP, (const char *)&m, sizeof(m)) == 0)
+                {
+                    if_freenameindex(all);
+                    return joined();
+                }
+            }
+            if (all != nullptr)
+            {
+                if_freenameindex(all);
+            }
+        }
+#endif
+        return errorResult(context, e);
     }
     if (family == AF_INET6)
     {
