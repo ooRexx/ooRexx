@@ -223,6 +223,25 @@ struct Sock : PeerCheck
     std::vector<sock_t> trying;  // the attempts under way (see connectStep)
     std::chrono::steady_clock::time_point nextStart;  // when the next address may be tried
     int connectErr = 0;
+    // The client's local address and port (P7): localFamily 0 when no
+    // address was given (each attempt binds its own family's "any" address,
+    // and only if localPort is not 0).
+    struct sockaddr_storage local;
+    int localFamily = 0;
+    int localPort = 0;
+    // With a local port, one attempt at a time (see connectStep): the index
+    // of the address being tried, the addresses whose attempt was given up
+    // for the next one, and where in addrs the second round of those starts
+    // (0 until it has).
+    size_t tryingAddr = 0;
+    std::vector<size_t> givenUp;
+    size_t retryFrom = 0;
+    // UDP (P8): the socket's own end as bound, before connect chose a source
+    // address for it; disconnect binds it again where a system let it go.
+    struct sockaddr_storage bound;
+    socklen_type boundLen = 0;
+    struct sockaddr_storage helperBound;   // the same, of the helper (NetBSD)
+    socklen_type helperBoundLen = 0;
     Sock(sock_t f) : fd(f) { }
 };
 
@@ -4093,6 +4112,57 @@ static int refusedError()
 #endif
 }
 
+static int familyError()
+{
+#ifdef _WIN32
+    return WSAEAFNOSUPPORT;
+#else
+    return EAFNOSUPPORT;
+#endif
+}
+
+// P7: binds an attempt's socket to the client's local address and port, if
+// any was given. 0, or the system's error.
+static int bindLocal(Sock *s, sock_t fd, int family)
+{
+    if (s->localFamily == 0 && s->localPort == 0)
+    {
+        return 0;
+    }
+    struct sockaddr_storage ss;
+    socklen_type len;
+    if (s->localFamily != 0)
+    {
+        ss = s->local;
+    }
+    else
+    {
+        memset(&ss, 0, sizeof(ss));                    // "any" of the family
+        ss.ss_family = (unsigned short)family;
+    }
+    if (family == AF_INET)
+    {
+        ((struct sockaddr_in *)&ss)->sin_port = htons((unsigned short)s->localPort);
+        len = sizeof(struct sockaddr_in);
+    }
+    else
+    {
+        ((struct sockaddr_in6 *)&ss)->sin6_port = htons((unsigned short)s->localPort);
+        len = sizeof(struct sockaddr_in6);
+    }
+#ifndef _WIN32
+    // A port given: one still in TIME_WAIT from an earlier connection may be
+    // used again (Rony's P7). Not on Windows, where SO_REUSEADDR would let
+    // the socket take a port another socket is bound to.
+    if (s->localPort != 0)
+    {
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
+    }
+#endif
+    return bind(fd, (const struct sockaddr *)&ss, len) == 0 ? 0 : lastError();
+}
+
 // How far a failed attempt got: a host answered (3), no answer in time
 // (2), no way to the host or its network (1), the rest (0).
 static int connectRank(int e)
@@ -4158,8 +4228,25 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
         // last attempt has had its ATTEMPT_DELAY_MS.
         while (s->nextAddr < s->addrs.size() && (s->trying.empty() || Clock::now() >= s->nextStart))
         {
+            // With a local port given (P7), one attempt at a time, since two
+            // cannot both have the port: when its time is up, the attempt
+            // under way is given up for the next address (the last one has
+            // all the time left), and kept for a second round.
+            if (s->localPort != 0 && !s->trying.empty())
+            {
+                endAttempts(s);
+                if (s->retryFrom == 0)
+                {
+                    s->givenUp.push_back(s->tryingAddr);
+                }
+            }
             size_t i = s->nextAddr++;
             const struct sockaddr *sa = (const struct sockaddr *)&s->addrs[i];
+            if (s->localFamily != 0 && sa->sa_family != s->localFamily)
+            {
+                connectFailed(s, familyError());       // the local address cannot reach it
+                continue;
+            }
             sock_t fd = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
             if (fd == BAD_SOCKET)
             {
@@ -4167,6 +4254,13 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
                 continue;
             }
             prepareSocket(fd);
+            int be = bindLocal(s, fd, sa->sa_family);
+            if (be != 0)
+            {
+                connectFailed(s, be);
+                closesock(fd);
+                continue;
+            }
             setBlocking(fd, false);
             if (connect(fd, sa, s->addrLens[i]) == 0)
             {
@@ -4191,7 +4285,42 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
                 std::lock_guard<std::mutex> guard(s->mu);
                 s->trying.push_back(fd);
             }
+            s->tryingAddr = i;
             s->nextStart = Clock::now() + std::chrono::milliseconds(ATTEMPT_DELAY_MS);
+            if (s->retryFrom != 0)
+            {
+                // The second round: each address its share of the time
+                // left (the last one all of it); without a deadline, until
+                // it fails.
+                size_t left = s->addrs.size() - i;
+                if (hasDeadline)
+                {
+                    Clock::time_point now = Clock::now();
+                    s->nextStart = now + (deadline - now) / (long long)left;
+                }
+                else
+                {
+                    s->nextStart = Clock::time_point::max();
+                }
+            }
+        }
+        if (s->trying.empty() && !s->givenUp.empty() && (!hasDeadline || Clock::now() < deadline))
+        {
+            // With a local port, the last address has failed, and some were
+            // given up after their quarter of a second, perhaps only slow (a
+            // far server, a satellite or mobile link): they are tried again,
+            // one at a time, in the same order, with the time left (Rony,
+            // 6/12/2026, P7's point 3). Only once.
+            s->retryFrom = s->addrs.size();
+            for (size_t g : s->givenUp)
+            {
+                struct sockaddr_storage again = s->addrs[g];
+                socklen_type againLen = s->addrLens[g];
+                s->addrs.push_back(again);
+                s->addrLens.push_back(againLen);
+            }
+            s->givenUp.clear();
+            continue;
         }
         if (s->trying.empty())
         {
@@ -4347,13 +4476,43 @@ static int addAddresses(Sock *s, const char *host, const char *port)
     return 0;
 }
 
-// nConnect(host, port, timeout, list): timeout < 0 means none (the
-// system's). The Sock is made at once, without a socket; see connectStep.
-// list 1 (the tests only: oosockets.cls, Socket's init): host is several
-// hosts separated by blanks, whose addresses are tried in the order given.
-RexxMethod4(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout, int, list)
+// nConnect(host, port, timeout, list, localAddress, localPort): timeout < 0
+// means none (the system's). The Sock is made at once, without a socket;
+// see connectStep. list 1 (a collection given as the host: oosockets.cls,
+// Socket's init): host is several hosts separated by blanks, whose
+// addresses are tried in the order given. localAddress "" and localPort 0:
+// the system's choice (P7); a localAddress that is a name: its first
+// address, as a ServerSocket's.
+RexxMethod6(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout, int, list,
+            CSTRING, localAddress, int, localPort)
 {
     Sock *s = new Sock(BAD_SOCKET);
+    s->localPort = localPort;
+    if (*localAddress != '\0')
+    {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+        hints.ai_flags = AI_PASSIVE;
+        struct addrinfo *la = nullptr;
+        int lrc = getaddrinfo(localAddress, nullptr, &hints, &la);
+        if (lrc != 0)
+        {
+            // "local address <it>: unknown host", not the host's error
+            delete s;
+            RexxArrayObject r = gaiErrorResult(context, lrc);
+            std::string text = std::string("local address ") + localAddress + ": " +
+                context->ObjectToStringValue(context->ArrayAt(r, 2));
+            context->ArrayPut(r, context->String(text.c_str(), text.size()), 2);
+            return r;
+        }
+        memset(&s->local, 0, sizeof(s->local));
+        memcpy(&s->local, la->ai_addr, la->ai_addrlen);
+        s->localFamily = la->ai_family;
+        freeaddrinfo(la);
+    }
     int rc = 0;
     if (list)
     {
@@ -5469,6 +5628,85 @@ RexxMethod1(RexxArrayObject, socket_resolve, CSTRING, host)
 }
 
 
+// Socket~hostName(address) (P10): the name of an address, by a reverse
+// lookup (getnameinfo, NI_NAMEREQD). "OK" and the name; "OK" and the
+// address itself (as resolve writes it) when it has no name, as Java's
+// getCanonicalHostName; "BADADDRESS" when it is not an IP address; or the
+// lookup's error.
+RexxMethod1(RexxArrayObject, socket_hostname, CSTRING, address)
+{
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_flags = AI_NUMERICHOST;
+    struct addrinfo *list = nullptr;
+    if (*address == '\0' || getaddrinfo(address, nullptr, &hints, &list) != 0 || list == nullptr)
+    {
+        return statusResult(context, "BADADDRESS");
+    }
+    std::string text;
+    int port;
+    addressText(list->ai_addr, text, port);
+    char name[NI_MAXHOST];
+    int rc = getnameinfo(list->ai_addr, (socklen_type)list->ai_addrlen, name, sizeof(name), nullptr, 0, NI_NAMEREQD);
+    freeaddrinfo(list);
+    if (rc == EAI_NONAME
+#if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
+        || rc == EAI_NODATA
+#endif
+       )
+    {
+        return statusResult(context, "OK", context->String(text.c_str(), text.size()));
+    }
+    if (rc != 0)
+    {
+        return gaiErrorResult(context, rc);
+    }
+    return statusResult(context, "OK", context->String(name));
+}
+
+// Socket~canonicalName(host) (P10): the host's canonical name, as the
+// system's resolver gives it (getaddrinfo, AI_CANONNAME); the host itself
+// where the resolver gives none.
+RexxMethod1(RexxArrayObject, socket_canonname, CSTRING, host)
+{
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    // An address is its own canonical name, as resolve writes it (Solaris
+    // gave 127.0.0.1's as ::ffff:127.0.0.1: measured, platforms.yml).
+    hints.ai_flags = AI_NUMERICHOST;
+    struct addrinfo *list = nullptr;
+    if (getaddrinfo(host, nullptr, &hints, &list) == 0 && list != nullptr)
+    {
+        std::string text;
+        int port;
+        addressText(list->ai_addr, text, port);
+        freeaddrinfo(list);
+        if (!text.empty())
+        {
+            return statusResult(context, "OK", context->String(text.c_str(), text.size()));
+        }
+    }
+    list = nullptr;
+    hints.ai_flags = AI_CANONNAME;
+    int rc = getaddrinfo(host, nullptr, &hints, &list);
+    if (rc != 0)
+    {
+        return gaiErrorResult(context, rc);
+    }
+    std::string name = host;
+    if (list != nullptr && list->ai_canonname != nullptr && *list->ai_canonname != '\0')
+    {
+        name = list->ai_canonname;
+    }
+    freeaddrinfo(list);
+    return statusResult(context, "OK", context->String(name.c_str(), name.size()));
+}
+
+
 /*----------------------------------------------------------------------------*/
 /* ServerSocket                                                               */
 /*----------------------------------------------------------------------------*/
@@ -6174,6 +6412,8 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
 
 // nConnect(host, port): from now on, send goes there and only its
 // datagrams are received.
+static void noteBound(Sock *s, sock_t fd);
+
 RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, port)
 {
     Sock *s = (Sock *)cself;
@@ -6194,6 +6434,21 @@ RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         // The half the peer is on is connected and, from now on, the only
         // one read and sent on; an earlier connect of the other is undone.
         bool v4 = to.ss_family == AF_INET;
+        if (!s->connected || s->only != (v4 ? 4 : 6))
+        {
+            if (v4)
+            {
+                s->helperBoundLen = sizeof(s->helperBound);
+                if (getsockname(s->helper, (struct sockaddr *)&s->helperBound, &s->helperBoundLen) != 0)
+                {
+                    s->helperBoundLen = 0;
+                }
+            }
+            else
+            {
+                noteBound(s, s->fd);
+            }
+        }
         struct sockaddr none;
         memset(&none, 0, sizeof(none));
         none.sa_family = AF_UNSPEC;
@@ -6210,6 +6465,10 @@ RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         return statusResult(context, "OK");
     }
 #endif
+    if (!s->connected)
+    {
+        noteBound(s, s->fd);
+    }
     if (connect(s->fd, (struct sockaddr *)&to, toLen) != 0)
     {
         return errorResult(context, lastError());
@@ -6217,6 +6476,132 @@ RexxMethod3(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     s->connected = true;
     connReset(s->fd, true);
     return statusResult(context, "OK");
+}
+
+// Undoes a connect (P8): the socket of IPv6 or IPv4 is connected to
+// "nothing" (disconnectOnly). Linux also lets go of the port of a socket bound
+// to port 0 (measured: the next send took another), so it is bound again
+// to the same address and port, which a UDPSocket keeps, as Java's. macOS
+// keeps the port but puts a socket bound to one address on every address
+// again (XNU's udp_disconnect; measured): that cannot be undone without
+// making another socket, which would lose its options and groups.
+static int disconnectOnly(sock_t fd);
+static int disconnectSocket(sock_t fd, const struct sockaddr_storage &bound, socklen_type boundLen)
+{
+    int e = disconnectOnly(fd);
+    if (e != 0)
+    {
+        return e;
+    }
+    struct sockaddr_storage after;
+    socklen_type afterLen = sizeof(after);
+    if (boundLen > 0 && getsockname(fd, (struct sockaddr *)&after, &afterLen) == 0)
+    {
+        unsigned short now = after.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&after)->sin6_port
+                                                         : ((struct sockaddr_in *)&after)->sin_port;
+        if (now == 0 && bind(fd, (const struct sockaddr *)&bound, boundLen) != 0)
+        {
+            return lastError();
+        }
+    }
+    return 0;
+}
+
+// The end a UDP socket was bound to, before its first connect.
+static void noteBound(Sock *s, sock_t fd)
+{
+    s->boundLen = sizeof(s->bound);
+    if (getsockname(fd, (struct sockaddr *)&s->bound, &s->boundLen) != 0)
+    {
+        s->boundLen = 0;
+    }
+}
+
+static int disconnectOnly(sock_t fd)
+{
+    int rc;
+#if defined(_WIN32) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    // Windows, macOS and the BSDs: the family's address of zeros (as the
+    // JDK's disconnect0). macOS answers EADDRNOTAVAIL for a socket of IPv6
+    // and has disconnected it (measured, CI).
+    struct sockaddr_storage ss;
+    socklen_type len = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr *)&ss, &len) != 0)
+    {
+        return lastError();
+    }
+    int family = ss.ss_family;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_family = (unsigned short)family;
+    len = family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+  #ifndef _WIN32
+    ((struct sockaddr *)&ss)->sa_len = (unsigned char)len;
+  #endif
+    rc = connect(fd, (struct sockaddr *)&ss, len);
+#else
+    struct sockaddr none;
+    memset(&none, 0, sizeof(none));
+    none.sa_family = AF_UNSPEC;
+    rc = connect(fd, &none, sizeof(none));
+#endif
+    if (rc == 0)
+    {
+        return 0;
+    }
+    int e = lastError();
+    // Whatever the system answered, a socket with no peer any more is
+    // disconnected (macOS: EADDRNOTAVAIL; the BSDs: EAFNOSUPPORT).
+    struct sockaddr_storage peer;
+    socklen_type peerLen = sizeof(peer);
+    if (getpeername(fd, (struct sockaddr *)&peer, &peerLen) != 0)
+    {
+        return 0;
+    }
+    return e;
+}
+
+// nDisconnect: see disconnectSocket.
+RexxMethod1(RexxArrayObject, udp_disconnect, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+#ifdef __FreeBSD__
+    // FreeBSD 14 takes a disconnected UDP socket out of its lookup table
+    // and does not put it back: it sends, and receives nothing ever again,
+    // whichever way it is disconnected; nor can it be bound again, since it
+    // keeps its port (measured, platforms.yml, FreeBSD 14.3). The socket
+    // stays connected, and this system has no disconnect.
+    (void)disconnectSocket;
+    return errorArray(context, "disconnect is not supported on this system", "EOPNOTSUPP", EOPNOTSUPP,
+                      "", "SOCKET");
+#else
+#ifdef MCAST_SPLIT
+    if (s->split)
+    {
+        // Both halves read and sent on again (only one was connected).
+        int e = disconnectSocket(s->only == 4 ? s->helper : s->fd, s->only == 4 ? s->helperBound : s->bound,
+                                 s->only == 4 ? s->helperBoundLen : s->boundLen);
+        if (e != 0)
+        {
+            return errorResult(context, e);
+        }
+        s->only = 0;
+        s->connected = false;
+        return statusResult(context, "OK");
+    }
+#endif
+    int e = disconnectSocket(s->fd, s->bound, s->boundLen);
+    if (e != 0)
+    {
+        return errorResult(context, e);
+    }
+    s->connected = false;
+    connReset(s->fd, false);
+    return statusResult(context, "OK");
+#endif
 }
 
 // The most a datagram can carry to an address: 65,507 bytes over IPv4 (an
@@ -6610,14 +6995,10 @@ static bool interfaceIndex(const char *what, unsigned &index)
     }
     if (rc == NO_ERROR)
     {
-        std::wstring wide;
-        for (const char *p = what; *p; p++)
-        {
-            wide += (wchar_t)(unsigned char)*p;
-        }
+        std::wstring name = wide(what);              // UTF-8, as interfaces gives it
         for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)buf.data(); a != nullptr && index == 0; a = a->Next)
         {
-            if (!isAddr && a->FriendlyName != nullptr && _wcsicmp(a->FriendlyName, wide.c_str()) == 0)
+            if (!isAddr && a->FriendlyName != nullptr && _wcsicmp(a->FriendlyName, name.c_str()) == 0)
             {
                 index = a->IfIndex != 0 ? a->IfIndex : a->Ipv6IfIndex;
             }
@@ -6679,6 +7060,189 @@ static bool interfaceIPv4(unsigned index, struct in_addr &out)
     return found;
 }
 #endif
+
+/*----------------------------------------------------------------------------*/
+/* This machine (P11): its name, its interfaces and their addresses.          */
+/*----------------------------------------------------------------------------*/
+
+// One interface, as the system lists it.
+struct Iface
+{
+    std::string name;
+    unsigned index = 0;
+    bool up = false;
+    bool loopback = false;
+    bool multicast = false;
+    std::vector<std::string> addresses;
+};
+
+// The interfaces, in the system's order; false (and e the error) if they
+// cannot be listed.
+static bool listInterfaces(std::vector<Iface> &out, int &e)
+{
+#ifdef _WIN32
+    ULONG size = 16384;
+    std::vector<char> buf(size);
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+    if (rc == ERROR_BUFFER_OVERFLOW)
+    {
+        buf.resize(size);
+        rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+    }
+    if (rc != NO_ERROR)
+    {
+        e = (int)rc;
+        return false;
+    }
+    for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)buf.data(); a != nullptr; a = a->Next)
+    {
+        Iface i;
+        // The friendly name ("Ethernet"), which joinGroup and
+        // networkInterface take on Windows.
+        i.name = a->FriendlyName != nullptr ? narrow(a->FriendlyName) : std::string(a->AdapterName);
+        i.index = a->IfIndex != 0 ? a->IfIndex : a->Ipv6IfIndex;
+        i.up = a->OperStatus == IfOperStatusUp;
+        i.loopback = a->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+        i.multicast = (a->Flags & IP_ADAPTER_NO_MULTICAST) == 0;
+        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u != nullptr; u = u->Next)
+        {
+            std::string text;
+            int port;
+            addressText(u->Address.lpSockaddr, text, port);
+            if (!text.empty())
+            {
+                i.addresses.push_back(text);
+            }
+        }
+        out.push_back(i);
+    }
+    return true;
+#else
+    struct ifaddrs *ifs = nullptr;
+    if (getifaddrs(&ifs) != 0)
+    {
+        e = errno;
+        return false;
+    }
+    for (struct ifaddrs *a = ifs; a != nullptr; a = a->ifa_next)
+    {
+        if (a->ifa_name == nullptr)
+        {
+            continue;
+        }
+        Iface *i = nullptr;
+        for (auto &k : out)
+        {
+            if (k.name == a->ifa_name)
+            {
+                i = &k;
+            }
+        }
+        if (i == nullptr)
+        {
+            Iface n;
+            n.name = a->ifa_name;
+            n.index = if_nametoindex(a->ifa_name);
+            out.push_back(n);
+            i = &out.back();
+        }
+        i->up = i->up || (a->ifa_flags & IFF_UP) != 0;
+        i->loopback = i->loopback || (a->ifa_flags & IFF_LOOPBACK) != 0;
+        i->multicast = i->multicast || (a->ifa_flags & IFF_MULTICAST) != 0;
+        if (a->ifa_addr != nullptr && (a->ifa_addr->sa_family == AF_INET || a->ifa_addr->sa_family == AF_INET6))
+        {
+            std::string text;
+            int port;
+            addressText(a->ifa_addr, text, port);
+            if (!text.empty())
+            {
+                i->addresses.push_back(text);
+            }
+        }
+    }
+    freeifaddrs(ifs);
+    return true;
+#endif
+}
+
+static RexxArrayObject listError(RexxMethodContext *context, int e)
+{
+#ifdef _WIN32
+    return errorArray(context, "the network interfaces cannot be listed: " + systemText(e), "", e,
+                      systemText(e), "SOCKET");
+#else
+    return errorResult(context, e);
+#endif
+}
+
+// nInterfaces: "OK" and an array of interfaces, each an array: name,
+// index, up, loopback, multicast (1 or 0), and an array of its addresses.
+RexxMethod0(RexxArrayObject, socket_interfaces)
+{
+    std::vector<Iface> all;
+    int e = 0;
+    if (!listInterfaces(all, e))
+    {
+        return listError(context, e);
+    }
+    RexxArrayObject r = context->NewArray(all.size());
+    for (auto &i : all)
+    {
+        RexxArrayObject one = context->NewArray(6);
+        context->ArrayAppendString(one, i.name.c_str(), i.name.size());
+        context->ArrayAppend(one, context->UnsignedInt32ToObject(i.index));
+        context->ArrayAppend(one, context->Logical(i.up));
+        context->ArrayAppend(one, context->Logical(i.loopback));
+        context->ArrayAppend(one, context->Logical(i.multicast));
+        RexxArrayObject addrs = context->NewArray(i.addresses.size());
+        for (auto &a : i.addresses)
+        {
+            context->ArrayAppendString(addrs, a.c_str(), a.size());
+        }
+        context->ArrayAppend(one, addrs);
+        context->ArrayAppend(r, one);
+    }
+    return statusResult(context, "OK", r);
+}
+
+// nLocalAddresses: "OK" and the addresses of the interfaces that are up,
+// those of loopback interfaces last (P11).
+RexxMethod0(RexxArrayObject, socket_local_addresses)
+{
+    std::vector<Iface> all;
+    int e = 0;
+    if (!listInterfaces(all, e))
+    {
+        return listError(context, e);
+    }
+    RexxArrayObject r = context->NewArray(8);
+    for (int loop = 0; loop < 2; loop++)
+    {
+        for (auto &i : all)
+        {
+            if (i.up && i.loopback == (loop == 1))
+            {
+                for (auto &a : i.addresses)
+                {
+                    context->ArrayAppendString(r, a.c_str(), a.size());
+                }
+            }
+        }
+    }
+    return statusResult(context, "OK", r);
+}
+
+// nLocalHostName: "OK" and this machine's name (gethostname).
+RexxMethod0(RexxArrayObject, socket_local_host_name)
+{
+    char name[256] = "";
+    if (gethostname(name, sizeof(name) - 1) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    return statusResult(context, "OK", context->String(name));
+}
 
 // The IPv4 outgoing interface, by index (0: the system's choice).
 static int setIf4(sock_t fd, unsigned index)
@@ -9293,6 +9857,11 @@ static void RexxEntry oosocketsLoader(RexxThreadContext *)
 static RexxMethodEntry oosockets_methods[] =
 {
     REXX_METHOD(socket_connect,  socket_connect),
+    REXX_METHOD(socket_hostname, socket_hostname),
+    REXX_METHOD(socket_canonname, socket_canonname),
+    REXX_METHOD(socket_interfaces, socket_interfaces),
+    REXX_METHOD(socket_local_addresses, socket_local_addresses),
+    REXX_METHOD(socket_local_host_name, socket_local_host_name),
     REXX_METHOD(socket_connect_more, socket_connect_more),
     REXX_METHOD(socket_tls_more, socket_tls_more),
     REXX_METHOD(socket_adopt,    socket_adopt),
@@ -9322,6 +9891,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(tls_load_certificates, tls_load_certificates),
     REXX_METHOD(udp_open,        udp_open),
     REXX_METHOD(udp_connect,     udp_connect),
+    REXX_METHOD(udp_disconnect,     udp_disconnect),
     REXX_METHOD(udp_send,        udp_send),
     REXX_METHOD(udp_receive,     udp_receive),
     REXX_METHOD(udp_available,   udp_available),
