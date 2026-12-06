@@ -42,18 +42,24 @@
  * needs it loads libssl (dlopen, or LoadLibrary on Windows), and takes
  * every function it calls from it and from the libcrypto libssl itself
  * depends on, so that the two always belong together. Without OpenSSL 3
- * the library still loads and the plain sockets work. Where it comes from:
+ * or later the library still loads and the plain sockets work. Any
+ * OpenSSL from 3.0 on that has every function ooSockets calls is taken,
+ * and with several, the newest (Rony, 6/12/2026). Where it looks:
  *
  *   OOSOCKETS_OPENSSL set: libssl in that directory, and nowhere else
  *                          (Rony, 29/10/2026: an optional environment
  *                          variable, "to keep the flexibility")
- *   Linux:   libssl.so.3, as the system finds it
- *   macOS:   the OpenSSL 3 of Homebrew (Apple Silicon, Intel) or MacPorts
- *   Windows: libssl-3-x64.dll next to oosockets.dll (the release ships it
- *            there); never by its bare name (the current directory and
- *            the PATH would be searched: a planted DLL). Windows needs it
- *            only for DTLS and for OOSOCKETS_TLS=openssl: TLS is
- *            Schannel's (and the DTLS client too, without OpenSSL).
+ *   Linux and the BSDs: libssl.so.9 down to libssl.so.3, FreeBSD's
+ *            libssl.so.30, NetBSD's libssl.so.16 and .15, libssl.so, as
+ *            the system finds them
+ *   macOS:   Homebrew's openssl@9 down to openssl@3 and its openssl
+ *            (Apple Silicon, Intel), and MacPorts'
+ *   Windows: libssl-9-x64.dll down to libssl-3-x64.dll next to
+ *            oosockets.dll (the release ships OpenSSL 3.5 LTS there); never
+ *            by its bare name (the current directory and the PATH would be
+ *            searched: a planted DLL). Windows needs it only for DTLS and
+ *            for OOSOCKETS_TLS=openssl: TLS is Schannel's (and the DTLS
+ *            client too, without OpenSSL).
  *
  * Include it after ossl_decl.h (the declarations of OpenSSL's functions,
  * ours: no header of OpenSSL is needed to build): from here on, each name
@@ -81,7 +87,7 @@
     X(ERR_peek_last_error) X(ERR_reason_error_string) \
     X(EVP_PKEY_free) X(EVP_sha256) X(HMAC) \
     X(OPENSSL_sk_free) X(OPENSSL_sk_num) X(OPENSSL_sk_shift) X(OPENSSL_sk_value) \
-    X(OpenSSL_version_num) \
+    X(OpenSSL_version) X(OpenSSL_version_num) \
     X(PEM_read_bio_PrivateKey) X(PEM_read_bio_X509) X(PKCS12_free) X(PKCS12_parse) \
     X(RAND_bytes) \
     X(SSL_CIPHER_get_name) X(SSL_CTX_check_private_key) X(SSL_CTX_ctrl) \
@@ -117,9 +123,17 @@ static OsslTable ossl;
 #include <string>
 #include <vector>
 
+// The OpenSSLs looked for: every major version from OSSL_NEWEST down to
+// 3, newest first; any of them is taken if it is 3.0 or later and has
+// every function in OSSL_FUNCTIONS, and of those that are, the newest
+// (Rony, 6/12/2026: "as future-safe as possible": a later OpenSSL works
+// without a new ooSockets, as long as it keeps those functions).
+#define OSSL_NEWEST 9
+
 #ifdef _WIN32
 
-// OpenSSL 3's DLLs for this architecture (OpenSSL's own names).
+// OpenSSL's own names for its DLLs, by major version and architecture:
+// libssl-3-x64.dll, libssl-3.dll (32 bit), libssl-3-arm64.dll.
 #if defined(_M_ARM64) || defined(__aarch64__)
   #define OSSL_DLL_ARCH "-arm64"
 #elif defined(_WIN64)
@@ -127,15 +141,17 @@ static OsslTable ossl;
 #else
   #define OSSL_DLL_ARCH ""
 #endif
-static const char *const OSSL_SSL_DLL = "libssl-3" OSSL_DLL_ARCH ".dll";
-static const char *const OSSL_CRYPTO_DLL = "libcrypto-3" OSSL_DLL_ARCH ".dll";
+static std::string osslDll(const char *lib, int major)
+{
+    return std::string(lib) + "-" + std::to_string(major) + OSSL_DLL_ARCH ".dll";
+}
 
 typedef HMODULE OsslHandle;
 
-// libssl from a directory, with the libcrypto it needs looked for there
+// A DLL from a directory, with the libcrypto it needs looked for there
 // first. Only a directory: never the bare name, which Windows would look
 // for in the current directory and on the PATH too (a planted DLL).
-static OsslHandle osslOpen(const std::wstring &dir)
+static OsslHandle osslOpen(const std::wstring &dir, const std::string &name)
 {
     wchar_t full[MAX_PATH * 2];
     DWORD n = GetFullPathNameW(dir.c_str(), MAX_PATH * 2, full, nullptr);
@@ -148,9 +164,9 @@ static OsslHandle osslOpen(const std::wstring &dir)
     {
         path += L'\\';
     }
-    for (const char *c = OSSL_SSL_DLL; *c != '\0'; c++)
+    for (char c : name)
     {
-        path += (wchar_t)*c;
+        path += (wchar_t)c;
     }
     return LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 }
@@ -175,13 +191,13 @@ static std::wstring osslOwnDirectory()
     return slash == std::wstring::npos ? L"" : path.substr(0, slash);
 }
 
-// A function, from libssl or from the libcrypto it was loaded with.
-static void *osslSymbol(OsslHandle h, const char *name)
+// A function, from libssl or from the libcrypto of its major version.
+static void *osslSymbol(OsslHandle h, const char *name, int major)
 {
     void *f = (void *)GetProcAddress(h, name);
     if (f == nullptr)
     {
-        HMODULE crypto = GetModuleHandleA(OSSL_CRYPTO_DLL);
+        HMODULE crypto = GetModuleHandleA(osslDll("libcrypto", major).c_str());
         f = crypto != nullptr ? (void *)GetProcAddress(crypto, name) : nullptr;
     }
     return f;
@@ -205,7 +221,7 @@ static OsslHandle osslOpen(const std::string &path)
 
 // libssl's handle finds libcrypto's functions too: the libcrypto that this
 // libssl was built with.
-static void *osslSymbol(OsslHandle h, const char *name)
+static void *osslSymbol(OsslHandle h, const char *name, int)
 {
     return dlsym(h, name);
 }
@@ -216,6 +232,10 @@ static void osslClose(OsslHandle h)
 }
 
 #endif
+
+// The version string of the OpenSSL loaded ("OpenSSL 3.5.1 1 Jul 2025"),
+// set by osslLoad; empty while there is none.
+static std::string osslVersionText;
 
 // Loads OpenSSL once, the first time any thread asks; true if it is there.
 // Otherwise false, and why says what to do (the same text every time).
@@ -228,84 +248,162 @@ static bool osslLoad(std::string &why)
     {
         const char *env = getenv("OOSOCKETS_OPENSSL");
         bool own = env != nullptr && *env != '\0';
-#ifdef _WIN32
-        // Each place is a directory: OOSOCKETS_OPENSSL's, or oosockets.dll's.
-        std::vector<std::wstring> where;
-        std::wstring mine = osslOwnDirectory();
-        if (!mine.empty())
+        // Each candidate: where it is (a path, or a name the system looks
+        // for), and the major version its name says (Windows: which
+        // libcrypto goes with it).
+        struct Candidate
         {
-            where.push_back(mine);
-        }
-        reason = std::string("OpenSSL 3 not found; put ") + OSSL_SSL_DLL + " and " + OSSL_CRYPTO_DLL +
-                 " next to oosockets.dll";
+#ifdef _WIN32
+            std::wstring dir;
+            std::string name;
+#else
+            std::string path;
+#endif
+            int major;
+        };
+        std::vector<Candidate> candidates;
+#ifdef _WIN32
+        // In a directory: OOSOCKETS_OPENSSL's, or oosockets.dll's.
+        std::wstring dir = osslOwnDirectory();
+        reason = "OpenSSL 3 or later not found; put " + osslDll("libssl", 3) + " and " + osslDll("libcrypto", 3) +
+                 " (or those of a later OpenSSL) next to oosockets.dll";
         if (own)
         {
             const wchar_t *wenv = _wgetenv(L"OOSOCKETS_OPENSSL");
-            where = {wenv != nullptr ? wenv : L""};
-            reason = std::string("OpenSSL 3 not found in ") + env + " (OOSOCKETS_OPENSSL)";
+            dir = wenv != nullptr ? wenv : L"";
+            reason = std::string("OpenSSL 3 or later not found in ") + env + " (OOSOCKETS_OPENSSL)";
         }
-        auto place = [](const std::wstring &dir) { return dir; };
+        if (!dir.empty())
+        {
+            for (int major = OSSL_NEWEST; major >= 3; major--)
+            {
+                candidates.push_back({dir, osslDll("libssl", major), major});
+            }
+        }
 #else
+        std::vector<std::string> dirs;
+        std::vector<std::string> names;
+        for (int major = OSSL_NEWEST; major >= 3; major--)
+        {
 #ifdef __APPLE__
-        std::vector<std::string> names = {"libssl.3.dylib"};
-        std::vector<std::string> where = {
-            "/opt/homebrew/opt/openssl@3/lib",      // Homebrew, Apple Silicon
-            "/usr/local/opt/openssl@3/lib",         // Homebrew, Intel (and Rosetta)
-            "/opt/local/lib/openssl-3",             // MacPorts' openssl3
-            "/opt/local/libexec/openssl3/lib"};
-        reason = "OpenSSL 3 not found; install it with \"brew install openssl@3\""
-                 " or \"sudo port install openssl3\"";
+            names.push_back("libssl." + std::to_string(major) + ".dylib");
 #else
-        // OpenSSL 3 by the name each system gives its library: Linux,
-        // Solaris and illumos libssl.so.3; FreeBSD's own, libssl.so.30;
-        // NetBSD's, libssl.so.16 (11) and libssl.so.15 (10). Whatever a
-        // name finds must say it is OpenSSL 3, or the next one is tried.
-        std::vector<std::string> names = {"libssl.so.3", "libssl.so.30", "libssl.so.16", "libssl.so.15"};
-        std::vector<std::string> where = {""};     // where the system finds it
-        reason = "OpenSSL 3 not found; install it with the system's package manager";
+            names.push_back("libssl.so." + std::to_string(major));
+#endif
+        }
+#ifdef __APPLE__
+        // Homebrew's openssl@N (Apple Silicon, Intel) and its plain openssl
+        // (the newest); MacPorts' openssl, in its own directories too.
+        for (int major = OSSL_NEWEST; major >= 3; major--)
+        {
+            std::string n = std::to_string(major);
+            dirs.push_back("/opt/homebrew/opt/openssl@" + n + "/lib");
+            dirs.push_back("/usr/local/opt/openssl@" + n + "/lib");
+            dirs.push_back("/opt/local/lib/openssl-" + n);
+            dirs.push_back("/opt/local/libexec/openssl" + n + "/lib");
+        }
+        dirs.push_back("/opt/homebrew/opt/openssl/lib");
+        dirs.push_back("/usr/local/opt/openssl/lib");
+        dirs.push_back("/opt/local/lib");
+        reason = "OpenSSL 3 or later not found; install it with \"brew install openssl\""
+                 " or \"sudo port install openssl\"";
+#else
+        // Where the system finds it, by libssl.so.N, and by the names some
+        // systems give OpenSSL 3: FreeBSD's own, libssl.so.30; NetBSD's,
+        // libssl.so.16 (11) and libssl.so.15 (10); then plain libssl.so.
+        dirs.push_back("");
+        names.push_back("libssl.so.30");
+        names.push_back("libssl.so.16");
+        names.push_back("libssl.so.15");
+        names.push_back("libssl.so");
+        reason = "OpenSSL 3 or later not found; install it with the system's package manager";
 #endif
         if (own)
         {
-            where = {env};
-            reason = std::string("OpenSSL 3 not found in ") + env + " (OOSOCKETS_OPENSSL)";
-        }
-        auto place = [](const std::string &dir, const std::string &name) { return dir.empty() ? name : dir + "/" + name; };
+#ifdef __APPLE__
+            names.push_back("libssl.dylib");
 #endif
-        bool other = false;                         // an OpenSSL, but not a 3.x (or not a whole one)
-        for (const auto &dir : where)
+            dirs = {env};
+            reason = std::string("OpenSSL 3 or later not found in ") + env + " (OOSOCKETS_OPENSSL)";
+        }
+        for (const auto &d : dirs)
+        {
+            for (const auto &n : names)
+            {
+                candidates.push_back({d.empty() ? n : d + "/" + n, 0});
+            }
+        }
+#endif
+        // Every candidate that loads is asked; the newest that qualifies
+        // stays loaded for good, the others are closed again.
+        OsslHandle best = nullptr;
+        OsslTable bestTable;
+        unsigned long bestVersion = 0;
+        std::string rejected;                     // with OOSOCKETS_OPENSSL: why what was there was not taken
+        for (const auto &c : candidates)
         {
 #ifdef _WIN32
-            OsslHandle h = osslOpen(place(dir));
-            {
+            OsslHandle h = osslOpen(c.dir, c.name);
 #else
-            for (const auto &name : names)
-            {
-                OsslHandle h = osslOpen(place(dir, name));
+            OsslHandle h = osslOpen(c.path);
 #endif
-                if (h == nullptr)
-                {
-                    continue;
-                }
-                std::string missing;
+            if (h == nullptr)
+            {
+                continue;
+            }
+            OsslTable t;
+            std::string missing;
 #define OSSL_LOAD(f) \
-                ossl.f = (decltype(ossl.f))osslSymbol(h, #f); \
-                if (ossl.f == nullptr && missing.empty()) missing = #f;
-                OSSL_FUNCTIONS(OSSL_LOAD)
+            t.f = (decltype(t.f))osslSymbol(h, #f, c.major); \
+            if (t.f == nullptr && missing.empty()) missing = #f;
+            OSSL_FUNCTIONS(OSSL_LOAD)
 #undef OSSL_LOAD
-                unsigned long v = missing.empty() ? ossl.OpenSSL_version_num() : 0;
-                if (v >= 0x30000000UL && v < 0x40000000UL)
+            unsigned long v = 0;
+            if (t.OpenSSL_version_num != nullptr)
+            {
+                v = t.OpenSSL_version_num();
+            }
+            if (v >= 0x30000000UL && missing.empty() && v > bestVersion)
+            {
+                if (best != nullptr)
                 {
-                    loaded = true;                  // h stays open for good
-                    return;
+                    osslClose(best);
                 }
-                other = true;
-                ossl = OsslTable();
+                best = h;
+                bestTable = t;
+                bestVersion = v;
+                continue;
+            }
+            if (rejected.empty())
+            {
+                if (v != 0 && v < 0x30000000UL)
+                {
+                    char text[16];
+                    snprintf(text, sizeof(text), "%lu.%lu", v >> 28, (v >> 20) & 0xFF);
+                    rejected = std::string("OpenSSL ") + text + ", older than 3.0";
+                }
+                else if (!missing.empty())
+                {
+                    rejected = "an OpenSSL without " + missing;
+                }
+            }
+            if (h != best)
+            {
                 osslClose(h);
             }
         }
-        if (other && own)
+        if (best != nullptr)
         {
-            reason = std::string("the OpenSSL in ") + env + " (OOSOCKETS_OPENSSL) is not OpenSSL 3";
+            ossl = bestTable;                     // best stays open for good
+            const char *text = ossl.OpenSSL_version(OPENSSL_VERSION);
+            osslVersionText = text != nullptr ? text : "";
+            loaded = true;
+            return;
+        }
+        if (own && !rejected.empty())
+        {
+            reason = std::string("the OpenSSL in ") + env + " (OOSOCKETS_OPENSSL) is " + rejected +
+                     "; ooSockets needs OpenSSL 3 or later";
         }
     });
     if (!loaded)
@@ -351,6 +449,7 @@ static bool osslLoad(std::string &why)
 #define OPENSSL_sk_num (ossl.OPENSSL_sk_num)
 #define OPENSSL_sk_shift (ossl.OPENSSL_sk_shift)
 #define OPENSSL_sk_value (ossl.OPENSSL_sk_value)
+#define OpenSSL_version (ossl.OpenSSL_version)
 #define OpenSSL_version_num (ossl.OpenSSL_version_num)
 #define PEM_read_bio_PrivateKey (ossl.PEM_read_bio_PrivateKey)
 #define PEM_read_bio_X509 (ossl.PEM_read_bio_X509)

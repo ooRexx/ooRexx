@@ -117,6 +117,7 @@ void OPENSSL_sk_free(OPENSSL_STACK *);
 int OPENSSL_sk_num(const OPENSSL_STACK *);
 void *OPENSSL_sk_shift(OPENSSL_STACK *st);
 void *OPENSSL_sk_value(const OPENSSL_STACK *, int);
+const char *OpenSSL_version(int type);
 unsigned long OpenSSL_version_num(void);
 EVP_PKEY *PEM_read_bio_PrivateKey(BIO *out, EVP_PKEY **x, pem_password_cb *cb, void *u);
 X509 *PEM_read_bio_X509(BIO *out, X509 **x, pem_password_cb *cb, void *u);
@@ -210,6 +211,7 @@ int i2d_X509(const X509 *a, unsigned char **out);
 #define PKCS12_R_MAC_VERIFY_FAILURE                  113
 #define X509_R_KEY_VALUES_MISMATCH                   116
 
+#define OPENSSL_VERSION                              0
 #define SSL_ERROR_SSL                                1
 #define SSL_ERROR_WANT_READ                          2
 #define SSL_ERROR_WANT_WRITE                         3

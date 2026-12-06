@@ -961,7 +961,7 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
 
 // OpenSSL is loaded the first time it is needed (ossl.h): from
 // OOSOCKETS_OPENSSL's directory if it is set; else the system's (Linux), the
-// OpenSSL 3 of Homebrew or MacPorts (macOS; Rony, 29/10/2026: the package
+// OpenSSL of Homebrew or MacPorts (macOS; Rony, 29/10/2026: the package
 // manager keeps it current, ooSockets ships none), or the DLLs next to
 // oosockets.dll (Windows, where only DTLS and OOSOCKETS_TLS=openssl need
 // it). Without it the plain sockets work, and every way into OpenSSL's
@@ -970,6 +970,19 @@ static bool opensslHere()
 {
     std::string why;
     return osslLoad(why);
+}
+
+// .TLSOptions~openSSLVersion: the version string of the OpenSSL that
+// ooSockets has loaded, or loads now ("OpenSSL 3.5.1 1 Jul 2025"); .nil if
+// there is none (Rony, 6/12/2026: a program can see which one was taken).
+RexxMethod0(RexxObjectPtr, tls_openssl_version)
+{
+    std::string why;
+    if (!osslLoad(why))
+    {
+        return context->Nil();
+    }
+    return (RexxObjectPtr)context->String(osslVersionText.c_str());
 }
 
 // The error for a way into TLS when OpenSSL is not there.
@@ -9902,6 +9915,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(sock_buffer_size, sock_buffer_size),
     REXX_METHOD(sock_option,     sock_option),
     REXX_METHOD(socket_options,  socket_options),
+    REXX_METHOD(tls_openssl_version, tls_openssl_version),
     REXX_METHOD(socket_resolve,  socket_resolve),
     REXX_METHOD(sockets_poll,    sockets_poll),
     REXX_METHOD(sock_close,      sock_close),

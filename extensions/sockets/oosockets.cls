@@ -1521,6 +1521,16 @@ halted:
 ::class TLSOptions public
 
 ::method nLoad private external "LIBRARY oosockets tls_load_certificates"
+::method nOpenSSLVersion class private external "LIBRARY oosockets tls_openssl_version"
+
+/** openSSLVersion (class method): the version of the OpenSSL that
+    ooSockets uses ("OpenSSL 3.5.1 1 Jul 2025"), loading it if it has not
+    yet; .nil if there is none. Any OpenSSL from 3.0 on is taken, the
+    newest found (Rony, 6/12/2026). On Windows TLS is Schannel's whatever
+    this says, unless OOSOCKETS_TLS=openssl; OpenSSL is DTLS's. */
+::method openSSLVersion class
+  use strict arg
+  return self~nOpenSSLVersion
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 
 ::method init
