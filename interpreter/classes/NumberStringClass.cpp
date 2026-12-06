@@ -2056,7 +2056,7 @@ RexxString *NumberString::formatInternal(wholenumber_t integers, wholenumber_t d
                 // not enough space for this exponent value?  That is an error.
                 if (exponentSize > mathexp)
                 {
-                    reportException(Error_Incorrect_method_exponent_oversize, this, mathexp);
+                    reportException(Error_Incorrect_method_exponent_oversize, original, mathexp);
                 }
             }
         }
@@ -2189,7 +2189,7 @@ RexxString *NumberString::formatInternal(wholenumber_t integers, wholenumber_t d
                             // not enough space for this exponent value?  That is an error.
                             if (exponentSize > mathexp)
                             {
-                                reportException(Error_Incorrect_method_exponent_oversize, this, mathexp);
+                                reportException(Error_Incorrect_method_exponent_oversize, original, mathexp);
                             }
                         }
                     }
@@ -2297,7 +2297,7 @@ RexxString *NumberString::formatInternal(wholenumber_t integers, wholenumber_t d
         // not enough room for this number?  this is an error
         if (integers < neededIntegers)
         {
-            reportException(Error_Incorrect_method_before_oversize, this, reqIntegers);
+            reportException(Error_Incorrect_method_before_oversize, original, reqIntegers);
         }
         // calculate the leading spaces now
         leadingSpaces = integers - neededIntegers;
