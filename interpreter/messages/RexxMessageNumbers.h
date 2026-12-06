@@ -816,6 +816,7 @@
 #define Error_Invalid_argument_options_directive_msg                 896
 #define Error_Invalid_argument_must_not_contain_msg                  897
 #define Error_Invalid_argument_data_msg                              898
+#define Error_Invalid_argument_omitted_when_msg                      899
 
 
 #endif

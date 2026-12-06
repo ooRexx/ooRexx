@@ -533,6 +533,7 @@ ERROR_MAP Message_map_table[] = {     /* table of major and minor errors   */
       MINOR(Error_Invalid_argument_options_directive)
       MINOR(Error_Invalid_argument_must_not_contain)
       MINOR(Error_Invalid_argument_data)
+      MINOR(Error_Invalid_argument_omitted_when)
   MAJOR(Error_Variable_expected)
       MINOR(Error_Variable_expected_USE)
       MINOR(Error_Variable_expected_PARSE)

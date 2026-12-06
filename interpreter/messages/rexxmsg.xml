@@ -4606,6 +4606,15 @@ Say Enter A, B, or C
         <SymbolicName>Error_Invalid_argument_data</SymbolicName>
         <Text>Invalid <Sub position="1" name="format"/> data: <Sub position="2" name="description"/>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>88</Code>
+        <Subcode>942</Subcode>
+        <MessageNumber>899</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Invalid_argument_omitted_when</SymbolicName>
+        <Text>Argument <Sub position="1" name="argument"/> must be omitted when argument <Sub position="2" name="other"/> is <q><Sub position="3" name="value"/></q>.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

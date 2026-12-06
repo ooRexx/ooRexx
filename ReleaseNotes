@@ -144,4 +144,7 @@ Changes in error numbers:
 Changes in ooRexx 5.3.0 for Windows Only:
 -----------------------------------------
 
-  none
+  WindowsClipboard (winsystm.cls), bug #2203: COPY and PASTE with the
+  "UNICODE" code page and an argument that must be omitted raise 88.942
+  (was 88.900); an error of SysToUnicode or SysFromUnicode in COPY, PASTE
+  or LOCALE raises 48.1 (was 93.900), with the same text.

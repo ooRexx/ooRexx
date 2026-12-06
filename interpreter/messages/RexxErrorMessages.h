@@ -534,6 +534,7 @@ ERROR_MESSAGE Message_table[] = {      /* table of major and minor errors   */
     MESSAGE(Error_Invalid_argument_options_directive, "Argument &1 must be an ::OPTIONS directive; found \"&2\".")
     MESSAGE(Error_Invalid_argument_must_not_contain, "Argument &1 must not contain &2; found &3.")
     MESSAGE(Error_Invalid_argument_data, "Invalid &1 data: &2.")
+    MESSAGE(Error_Invalid_argument_omitted_when, "Argument &1 must be omitted when argument &2 is \"&3\".")
     MESSAGE(Error_Variable_expected, "Variable or message term expected.")
     MESSAGE(Error_Variable_expected_USE, "The USE instruction requires a comma-separated list of variables or assignment message terms.")
     MESSAGE(Error_Variable_expected_PARSE, "The PARSE instruction was expecting a variable or a message term.")

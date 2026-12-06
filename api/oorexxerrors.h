@@ -530,6 +530,7 @@
 #define Rexx_Error_Invalid_argument_options_directive                     88939
 #define Rexx_Error_Invalid_argument_must_not_contain                      88940
 #define Rexx_Error_Invalid_argument_data                                  88941
+#define Rexx_Error_Invalid_argument_omitted_when                          88942
 #define Rexx_Error_Variable_expected                                      89000
 #define Rexx_Error_Variable_expected_USE                                  89001
 #define Rexx_Error_Variable_expected_PARSE                                89002
