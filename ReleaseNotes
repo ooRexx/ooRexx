@@ -154,3 +154,7 @@ Changes in ooRexx 5.3.0 for Windows Only:
   the read buffer raises 48.1 (was 98.900); running out of memory raises
   5.0 (was 48.900); an EVENTS object variable that is not an Array raises
   93.987, new (was 98.900).
+
+  OLEObject (orexxole), bug #2203: an argument for a VT_BOOL parameter
+  that is not .true, .false, 0 or 1 raises 34.901, "Logical value must be
+  exactly "0" or "1"" (was 92.900).

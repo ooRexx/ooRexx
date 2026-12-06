@@ -1942,14 +1942,9 @@ bool rexx2vt_bool(RexxThreadContext *context, RexxObjectPtr RxObject, VARIANT *p
     return true;
 
 notTrueOrFalse:
-    char buf[128];
-    _snprintf(buf, sizeof(buf),
-              "Cannot convert REXX object \"%s\" to VT_BOOL: The REXX object is not .true or .false.",
-              context->ObjectToStringValue(RxObject));
-
     V_VT(pVariant) = VT_ERROR;
     V_ERROR(pVariant) = DISP_E_PARAMNOTFOUND;
-    context->RaiseException1(Rexx_Error_OLE_Error_user_defined, context->String(buf));
+    context->RaiseException1(Rexx_Error_Logical_value_method, RxObject);
 
     return false;
 }
