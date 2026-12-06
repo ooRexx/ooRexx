@@ -99,7 +99,7 @@
     X(SSL_ctrl) X(SSL_do_handshake) X(SSL_free) X(SSL_get0_param) \
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
-    X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_read_ex) \
+    X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_peek_ex) X(SSL_read_ex) \
     X(SSL_set1_host) X(SSL_set_accept_state) X(SSL_set_bio) \
     X(SSL_set_connect_state) X(SSL_set_ex_data) X(SSL_shutdown) X(SSL_write_ex) \
     X(TLS_client_method) X(TLS_server_method) \
@@ -484,6 +484,7 @@ static bool osslLoad(std::string &why)
 #define SSL_get_version (ossl.SSL_get_version)
 #define SSL_is_init_finished (ossl.SSL_is_init_finished)
 #define SSL_new (ossl.SSL_new)
+#define SSL_peek_ex (ossl.SSL_peek_ex)
 #define SSL_read_ex (ossl.SSL_read_ex)
 #define SSL_set1_host (ossl.SSL_set1_host)
 #define SSL_set_accept_state (ossl.SSL_set_accept_state)

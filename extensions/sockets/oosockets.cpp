@@ -204,6 +204,9 @@ struct Sock : PeerCheck
     // one (see "MulticastSocket"), and the options it is to send with.
     bool shared = false;
     sock_t helper = BAD_SOCKET;
+    // UDP: the last peek found its datagram on the helper, so the next
+    // receive looks there first and returns that datagram (P6)
+    bool peekedHelper = false;
     int mcTtl = 1;
     int mcLoop = 1;
     unsigned mcIf = 0;
@@ -2389,7 +2392,7 @@ static bool schHandshaken(Sock *s, Sch *c, SchOutcome &o, SchWant &want)
     return want == SCH_DONE && o.status == TLS_OK;
 }
 
-static SchWant schRecv(Sock *s, Sch *c, size_t max, std::string &got, SchOutcome &o)
+static SchWant schRecv(Sock *s, Sch *c, size_t max, std::string &got, SchOutcome &o, bool peek = false)
 {
     SchWant want = SCH_DONE;
     if (!schHandshaken(s, c, o, want))
@@ -2402,7 +2405,10 @@ static SchWant schRecv(Sock *s, Sch *c, size_t max, std::string &got, SchOutcome
         {
             size_t n = c->plain.size() < max ? c->plain.size() : max;
             got.assign(c->plain, 0, n);
-            c->plain.erase(0, n);
+            if (!peek)
+            {
+                c->plain.erase(0, n);          // a peek leaves it for the next read
+            }
             o.status = TLS_OK;
             return SCH_DONE;
         }
@@ -2691,13 +2697,13 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
     return schHandshakeStep(context, s, timeout);
 }
 
-static RexxArrayObject schRecvResult(RexxMethodContext *context, Sock *s, size_t max, double timeout)
+static RexxArrayObject schRecvResult(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
 {
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::string got;
     SchOutcome o = schRun(s, hasDeadline, deadline,
-                          [&](Sock *k, Sch *c, SchOutcome &oc) { return schRecv(k, c, max, got, oc); });
+                          [&](Sock *k, Sch *c, SchOutcome &oc) { return schRecv(k, c, max, got, oc, peek); });
     if (o.status == TLS_OK)
     {
         return statusResult(context, "OK", context->NewString(got.data(), got.size()));
@@ -3963,12 +3969,12 @@ RexxMethod1(RexxArrayObject, socket_tlsinfo, CSELF, cself)
 }
 
 
-static RexxArrayObject tlsRecv(RexxMethodContext *context, Sock *s, size_t max, double timeout)
+static RexxArrayObject tlsRecv(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
 {
 #ifdef _WIN32
     if (s->sch != nullptr)
     {
-        return schRecvResult(context, s, max, timeout);
+        return schRecvResult(context, s, max, timeout, peek);
     }
 #endif
     std::vector<char> buf(max);
@@ -3976,7 +3982,8 @@ static RexxArrayObject tlsRecv(RexxMethodContext *context, Sock *s, size_t max, 
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     TlsOutcome o = tlsRun(s, hasDeadline, deadline,
-                          [&](SSL *ssl) { return SSL_read_ex(ssl, buf.data(), max, &got); });
+                          [&](SSL *ssl) { return peek ? SSL_peek_ex(ssl, buf.data(), max, &got)
+                                                      : SSL_read_ex(ssl, buf.data(), max, &got); });
     if (o.status == TLS_OK)
     {
         return statusResult(context, "OK", context->NewString(buf.data(), got));
@@ -4591,10 +4598,11 @@ RexxMethod1(RexxObjectPtr, socket_adopt, POINTER, p)
 
 // nRecv(max, timeout): up to max bytes, waiting at most timeout seconds
 // (< 0: as long as it takes; 0: only what is already there); "AGAIN" and
-// the seconds left after SLICE_MS.
-RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, timeout)
+// the seconds left after SLICE_MS. nPeek(max, timeout): the same, but the
+// bytes stay where they are, for the next read (MSG_PEEK; over TLS,
+// SSL_peek_ex or Schannel's decrypted bytes): P6.
+static RexxArrayObject recvOrPeek(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
 {
-    Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
         return closedResult(context);
@@ -4605,7 +4613,7 @@ RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, tim
     }
     if (isTls(s))
     {
-        return tlsRecv(context, s, max, timeout);
+        return tlsRecv(context, s, max, timeout, peek);
     }
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
@@ -4617,7 +4625,7 @@ RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, tim
         {
             return closedResult(context);
         }
-        long n = (long)recv(fd, buf.data(), (int)max, 0);
+        long n = (long)recv(fd, buf.data(), (int)max, peek ? MSG_PEEK : 0);
         if (n > 0)
         {
             return statusResult(context, "OK", context->NewString(buf.data(), (size_t)n));
@@ -4650,6 +4658,16 @@ RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, tim
             return errorResult(context, err);
         }
     }
+}
+
+RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, timeout)
+{
+    return recvOrPeek(context, (Sock *)cself, max, timeout, false);
+}
+
+RexxMethod3(RexxArrayObject, socket_peek, CSELF, cself, size_t, max, double, timeout)
+{
+    return recvOrPeek(context, (Sock *)cself, max, timeout, true);
 }
 
 // nSend(data, timeout): all of data, or an error / timeout. The result
@@ -6748,26 +6766,34 @@ RexxMethod4(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
 
 // One datagram from fd, as recvfrom; dropped: see receiveFiltered.
 static long receiveOne(Sock *s, sock_t fd, std::vector<char> &buf, struct sockaddr_storage &from,
-                       socklen_type &fromLen, bool &dropped)
+                       socklen_type &fromLen, bool &dropped, int flags = 0)
 {
     dropped = false;
 #ifdef MCAST_FILTER
     if (s->filter)
     {
-        return receiveFiltered(s, fd, buf.data(), buf.size(), from, fromLen, dropped);
+        long n = receiveFiltered(s, fd, buf.data(), buf.size(), from, fromLen, dropped, flags);
+        if (n >= 0 && dropped && (flags & MSG_PEEK) != 0)
+        {
+            // not for this socket: a peek must not see it again, so it goes
+            struct sockaddr_storage other;
+            socklen_type otherLen = sizeof(other);
+            recvfrom(fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&other, &otherLen);
+        }
+        return n;
     }
 #else
     (void)s;
 #endif
-    return (long)recvfrom(fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from, &fromLen);
+    return (long)recvfrom(fd, buf.data(), (int)buf.size(), flags, (struct sockaddr *)&from, &fromLen);
 }
 
 // nReceive(timeout): "OK", data, address, port; or "TIMEOUT"; or "AGAIN"
 // and the seconds left; or an error.
-// timeout < 0: as long as it takes.
-RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
+// timeout < 0: as long as it takes. nPeek(timeout): the same, but the
+// datagram stays, and is what the next receive returns (P6).
+static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double timeout, bool peek)
 {
-    Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET || s->closing)
     {
         return closedResult(context);
@@ -6792,13 +6818,28 @@ RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
         socklen_type fromLen = sizeof(from);
         memset(&from, 0, sizeof(from));
         bool dropped = false;
-        long n = receiveOne(s, fd, buf, from, fromLen, dropped);
-        if (n < 0 && helper != BAD_SOCKET && wouldBlock(lastError()))
+        int flags = peek ? MSG_PEEK : 0;
+        // After a peek that found its datagram on the helper, the helper
+        // first: the datagram peeked is the one received.
+        sock_t first = fd, second = helper;
+        if (s->peekedHelper && helper != BAD_SOCKET)
+        {
+            first = helper;
+            second = fd;
+        }
+        long n = receiveOne(s, first, buf, from, fromLen, dropped, flags);
+        sock_t from_fd = first;
+        if (n < 0 && second != BAD_SOCKET && wouldBlock(lastError()))
         {
             // The helper (see "MulticastSocket"): what is sent to the
             // port over IPv4 may reach it rather than this socket.
             fromLen = sizeof(from);
-            n = receiveOne(s, helper, buf, from, fromLen, dropped);
+            n = receiveOne(s, second, buf, from, fromLen, dropped, flags);
+            from_fd = second;
+        }
+        if (n >= 0 && !dropped)
+        {
+            s->peekedHelper = peek && from_fd == helper && helper != BAD_SOCKET;
         }
         // close in another activity wakes the wait (Linux: as an empty
         // datagram); that is not something received.
@@ -6869,6 +6910,16 @@ RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
     }
 }
 
+RexxMethod2(RexxArrayObject, udp_receive, CSELF, cself, double, timeout)
+{
+    return udpReceive(context, (Sock *)cself, timeout, false);
+}
+
+RexxMethod2(RexxArrayObject, udp_peek, CSELF, cself, double, timeout)
+{
+    return udpReceive(context, (Sock *)cself, timeout, true);
+}
+
 // nAvailable: "OK" and the size of the next datagram, 0 if none waits (or
 // the socket is closed). Looked at, not taken: the system's own count
 // (FIONREAD) is of every datagram that waits on Windows, and has the
@@ -6888,6 +6939,10 @@ RexxMethod1(RexxArrayObject, udp_available, CSELF, cself)
         fds[1] = BAD_SOCKET;
     }
 #endif
+    if (s->peekedHelper && fds[1] != BAD_SOCKET)
+    {
+        std::swap(fds[0], fds[1]);           // as receive looks (P6)
+    }
     for (sock_t fd : fds)
     {
         if (fd == BAD_SOCKET)
@@ -9905,6 +9960,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_tls_more, socket_tls_more),
     REXX_METHOD(socket_adopt,    socket_adopt),
     REXX_METHOD(socket_recv,     socket_recv),
+    REXX_METHOD(socket_peek,     socket_peek),
     REXX_METHOD(socket_send,     socket_send),
     REXX_METHOD(socket_shutdown, socket_shutdown),
     REXX_METHOD(socket_nodelay,  socket_nodelay),
@@ -9934,6 +9990,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(udp_disconnect,     udp_disconnect),
     REXX_METHOD(udp_send,        udp_send),
     REXX_METHOD(udp_receive,     udp_receive),
+    REXX_METHOD(udp_peek,        udp_peek),
     REXX_METHOD(udp_available,   udp_available),
     REXX_METHOD(udp_broadcast,   udp_broadcast),
     REXX_METHOD(mcast_group,     mcast_group),

@@ -88,6 +88,7 @@
 ::method nTLSMore  private external "LIBRARY oosockets socket_tls_more"
 ::method nAdopt    private external "LIBRARY oosockets socket_adopt"
 ::method nRecv     private unguarded external "LIBRARY oosockets socket_recv"
+::method nPeek     private unguarded external "LIBRARY oosockets socket_peek"
 ::method nSend     private unguarded external "LIBRARY oosockets socket_send"
 ::method nShutdown private unguarded external "LIBRARY oosockets socket_shutdown"
 ::method nNoDelay  private unguarded external "LIBRARY oosockets socket_nodelay"
@@ -143,10 +144,10 @@
     family are tried; with a port, one address at a time (each
     has its quarter of a second, the last one the time left). */
 ::method init
-  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle keepInterval keepCount linger
+  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle keepInterval keepCount linger inputShut
   signal on halt name halted          -- to the caller: see "halted" below
   self~init:super
-  buffer = ""; atEnd = .false; closed = .false
+  buffer = ""; atEnd = .false; closed = .false; inputShut = .false
   keepIdle = .nil; keepInterval = .nil; keepCount = .nil; linger = .nil
   st = "READY"; desc = "READY:"
   lineEnd = "0d0a"x
@@ -330,13 +331,54 @@ halted:
 halted:
   raise propagate
 
+/** peek([max]): what read(max) would return, up to max bytes (default
+    65536), left where it is: the next read returns it again. Waits as
+    read does (readTimeout) when nothing has arrived; at the end of the
+    connection, NOTREADY and "", as read. Bytes that peek has seen and the
+    program has not read are not "data that arrived before the TLS
+    handshake": a server that serves TLS and plain text on one port can
+    look at the first byte (a TLS handshake begins with "16"x) and then
+    call startTLSServer. */
+::method peek unguarded
+  expose buffer atEnd closed name readTimeout
+  signal on halt name halted
+  use strict arg max = 65536
+  if \max~dataType("W") | max < 1 then
+    raise syntax 93.907 array("max", max)
+  self~enterRead                             -- see ReadGate
+  do
+    -- What is in the buffer, read would return first; else it is looked
+    -- at where it is (the system, or TLS), and not taken into the buffer.
+    if buffer == "", \(atEnd | closed) then do
+      r = self~peekWire(max, readTimeout)
+      if r[1] == "OK" then do
+        self~ready
+        return r[2]
+      end
+      if r[1] == "TIMEOUT" | r[1] == "ERROR" then
+        raise notready description(name) additional(self) return ""
+    end
+    if buffer == "" then do
+      self~endOfStream
+      raise notready description(name) additional(self) return ""
+    end
+    data = buffer~left(min(max, buffer~length))
+    self~ready
+  finally
+    self~leaveRead
+  end
+  return data
+halted:
+  raise propagate
+
 /** chars: the bytes that have arrived; 1 if none have yet but the
     connection is open (more may come); 0 at its end. Never waits: not
     for a read that waits in another activity either (what arrives then
     is that read's, and the answer is 1; 0 once the socket is closed, as
     select then says it is ready: Rony, 4/12/2026). */
 ::method chars unguarded
-  expose buffer atEnd closed st
+  expose buffer atEnd closed st inputShut
+  if inputShut then return 0
   if closed, self~readBusy then return 0
   if buffer \== "" then return buffer~length
   if atEnd | closed | st == "ERROR" then return 0
@@ -345,8 +387,9 @@ halted:
 /** lines: 1 while the connection can still deliver a line, 0 at its end.
     Never waits, as chars. */
 ::method lines unguarded
-  expose buffer atEnd closed st
+  expose buffer atEnd closed st inputShut
   use strict arg option = "N"
+  if inputShut then return 0
   if closed, self~readBusy then return 0
   if buffer \== "" then return 1
   if atEnd | closed | st == "ERROR" then return 0
@@ -363,8 +406,12 @@ halted:
 -- another activity the buffer is that read's: 1 for chars and lines (more
 -- may come; 0 if the socket is closed), 0 for available.
 ::method look private unguarded
-  expose buffer atEnd closed st
+  expose buffer atEnd closed st inputShut
   use arg what
+  if inputShut then do
+    self~drainInput
+    return 0
+  end
   if \self~tryEnterRead then do
     if what == "A" | closed then return 0
     return 1
@@ -452,6 +499,7 @@ halted:
   -- not behind a write under way in another activity: that write sends
   -- what was kept, and the close makes it end (its result says how)
   if \closed then sent = self~sendKept("TRY")
+  self~drainInput               -- after shutdownInput: unread bytes would reset
   failure = desc
   if sent, \closed, linger \== .nil then do
     lingering = .true
@@ -505,6 +553,31 @@ halted:
   if r[1] == "OK" then return 0
   self~failed(r)
   raise notready description(name) additional(self) return (1)
+halted:
+  raise propagate
+
+/** shutdownInput: this end reads no more (Java's shutdownInput). From now
+    on every read is at the end of the stream (NOTREADY, "NOTREADY:EOF"),
+    chars, lines and available are 0, and what had arrived and was not read
+    is dropped; writing goes on as before. What the peer sends afterwards
+    is taken in and thrown away whenever this socket is used (to read, to
+    write, in select, at close): the peer is not told, and its writes go on
+    succeeding. A read waiting in another activity ends as at the end of
+    the stream. 0; on a closed socket, NOTREADY and 1. The systems' own
+    shutdown of the input is not used: what it does differs from system to
+    system (on Windows and macOS the connection is reset when the peer goes
+    on sending). */
+::method shutdownInput unguarded
+  expose closed inputShut name st desc
+  signal on halt name halted
+  use strict arg
+  if closed then do
+    st = "NOTREADY"; desc = "NOTREADY:closed"
+    raise notready description(name) additional(self) return (1)
+  end
+  inputShut = .true             -- a read under way sees it within a slice
+  self~drainInput
+  return 0
 halted:
   raise propagate
 
@@ -831,9 +904,9 @@ halted:
 
 -- select: ready without asking the system?
 ::method readyNow package unguarded
-  expose buffer atEnd closed st
+  expose buffer atEnd closed st inputShut
   use arg mode
-  if atEnd | closed | st == "ERROR" then return .true
+  if atEnd | closed | inputShut | st == "ERROR" then return .true
   if mode \== "W", self~readBusy then return .false  -- what arrives is that read's
   if mode == "R" then return buffer \== ""
   if mode == "L" then return buffer~pos("0a"x) > 0
@@ -847,6 +920,7 @@ halted:
   expose atEnd closed st
   signal on halt name halted
   use arg first
+  self~drainInput
   if atEnd | closed | st == "ERROR" then return
   if first, self~keptLength > 0 then do
     r = self~sendKeptNow
@@ -902,13 +976,15 @@ halted:
 
 -- What must hold before either side's handshake (both gates held).
 ::method beforeHandshake private unguarded
-  expose buffer closed st desc tls
+  expose buffer closed st desc tls inputShut
   signal on halt name halted
   use arg where
   if tls then
     raise syntax 48.4 array("TLS has already started on this connection" where, "", 0, "", "TLS")
   if closed then
     raise syntax 48.4 array("the socket is closed" where, "EBADF", 0, "", "SOCKET")
+  if inputShut then
+    raise syntax 48.4 array("the input has been shut down" where, "", 0, "", "SOCKET")
   if \self~sendKept("HELD") then
     raise syntax 48.4 array("what was kept to send could not be sent" where, "", 0, "", "SOCKET")
   if buffer \== "" then do
@@ -928,12 +1004,16 @@ halted:
 -- description, as with any other timeout. Called only by who holds the
 -- read gate (ReadGate), so the buffer is its own.
 ::method fill private unguarded
-  expose buffer atEnd closed st desc
+  expose buffer atEnd closed st desc inputShut
   signal on halt name halted
   use arg timeout, poll = .false
   if closed then do
     st = "NOTREADY"; desc = "NOTREADY:closed"
     return "ERROR"
+  end
+  if inputShut then do
+    self~discardInput
+    return "EOF"
   end
   if timeout == .nil then timeout = -1
   -- About to wait: what was kept goes out first (it may be the request
@@ -944,8 +1024,12 @@ halted:
       return "ERROR"
     end
   r = self~nRecv(65536, timeout)
-  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
+  loop while r[1] == "AGAIN", \inputShut     -- see "HALT" in oosockets.cpp
     r = self~nRecv(65536, r[2])
+  end
+  if inputShut then do                       -- shutdownInput, while it waited
+    self~discardInput
+    return "EOF"
   end
   select
     when r[1] == "OK" then do
@@ -970,6 +1054,52 @@ halted:
 halted:
   raise propagate
 
+-- As fill, but what has arrived stays where it is (peek): "OK" and the
+-- bytes, "EOF", "TIMEOUT" or "ERROR". Called by who holds the read gate.
+::method peekWire private unguarded
+  expose atEnd closed st desc inputShut
+  signal on halt name halted
+  use arg max, timeout
+  if closed then do
+    st = "NOTREADY"; desc = "NOTREADY:closed"
+    return .array~of("ERROR")
+  end
+  if inputShut then do
+    self~discardInput
+    return .array~of("EOF")
+  end
+  if timeout == .nil then timeout = -1
+  if self~keptLength > 0 then                -- as fill: what was kept goes first
+    if \self~sendKept then do
+      if st == "NOTREADY", desc == "NOTREADY:TIMEOUT" then return .array~of("TIMEOUT")
+      return .array~of("ERROR")
+    end
+  r = self~nPeek(max, timeout)
+  loop while r[1] == "AGAIN", \inputShut     -- see "HALT" in oosockets.cpp
+    r = self~nPeek(max, r[2])
+  end
+  if inputShut then do                       -- shutdownInput, while it waited
+    self~discardInput
+    return .array~of("EOF")
+  end
+  select
+    when r[1] == "OK" then return r
+    when r[1] == "EOF" then do
+      atEnd = .true
+      return r
+    end
+    when r[1] == "TIMEOUT" then do
+      st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+      return r
+    end
+    otherwise
+      self~failed(r)
+      return .array~of("ERROR")
+  end
+  return
+halted:
+  raise propagate
+
 -- Writes all of data (or keeps it, see bufferOutput). .true when written
 -- or kept; else the state says why.
 ::method put private unguarded
@@ -980,6 +1110,7 @@ halted:
     st = "NOTREADY"; desc = "NOTREADY:closed"
     return .false
   end
+  self~drainInput                            -- see shutdownInput
   timeout = writeTimeout
   if timeout == .nil then timeout = -1
   self~enterWrite                            -- see SocketOutput
@@ -1062,6 +1193,31 @@ halted:
 ::method endOfStream private unguarded
   expose st desc
   st = "NOTREADY"; desc = "NOTREADY:EOF"
+
+-- After shutdownInput: what has arrived is taken in and dropped, without
+-- waiting, unless a read under way in another activity is doing it.
+::method drainInput private unguarded
+  expose inputShut closed
+  if \inputShut | closed then return
+  if \self~tryEnterRead then return
+  do
+    self~discardInput
+  finally
+    self~leaveRead
+  end
+
+-- The same, by who holds the read gate: the buffer is dropped, the input
+-- is at its end, and what the system has is read and thrown away (as much
+-- as comes without waiting, up to 64 reads at a time; TLS records too, so
+-- that the peer's close_notify and TLS's own messages are taken in).
+::method discardInput private unguarded
+  expose buffer atEnd closed
+  buffer = ""; atEnd = .true
+  if closed then return
+  do 64
+    r = self~nRecv(65536, 0)
+    if r[1] \== "OK" then leave
+  end
 
 ::method failed private unguarded
   expose st desc
@@ -1842,6 +1998,7 @@ halted:
 ::method nDisconnect private external "LIBRARY oosockets udp_disconnect"
 ::method nSend      private unguarded external "LIBRARY oosockets udp_send"
 ::method nReceive   private unguarded external "LIBRARY oosockets udp_receive"
+::method nPeek      private unguarded external "LIBRARY oosockets udp_peek"
 ::method nBroadcast private unguarded external "LIBRARY oosockets udp_broadcast"
 ::method nAvailable private unguarded external "LIBRARY oosockets udp_available"
 ::method nBufferSize private unguarded external "LIBRARY oosockets sock_buffer_size"
@@ -1901,16 +2058,35 @@ halted:
 /** receive: waits for the next datagram and returns it as a .Datagram.
     With a receiveTimeout that expires, returns .nil. */
 ::method receive unguarded
+  signal on halt name halted
+  return self~take(.false)
+halted:
+  raise propagate
+
+/** peek: as receive, but the datagram stays: the next receive (or peek)
+    returns it again. Waits as receive does; .nil when receiveTimeout
+    expires. */
+::method peek unguarded
+  signal on halt name halted
+  return self~take(.true)
+halted:
+  raise propagate
+
+-- receive and peek (peek .true): nReceive or nPeek, which wait in slices.
+::method take private unguarded
   expose receiveTimeout
   signal on halt name halted
+  use arg peek
   self~checkOpen
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   self~enterRead(.false)                     -- see ReadGate
   do
-    r = self~nReceive(timeout)
+    if peek then r = self~nPeek(timeout)
+    else r = self~nReceive(timeout)
     loop while r[1] == "AGAIN"               -- see "HALT" in oosockets.cpp
-      r = self~nReceive(r[2])
+      if peek then r = self~nPeek(r[2])
+      else r = self~nReceive(r[2])
     end
   finally
     self~leaveRead
