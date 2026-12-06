@@ -817,6 +817,7 @@
 #define Error_Invalid_argument_must_not_contain_msg                  897
 #define Error_Invalid_argument_data_msg                              898
 #define Error_Invalid_argument_omitted_when_msg                      899
+#define Error_Incorrect_method_object_variable_msg                   900
 
 
 #endif

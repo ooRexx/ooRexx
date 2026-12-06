@@ -3943,6 +3943,12 @@ Say Enter A, B, or C
 <para>Method argument <emphasis role="italic">argument</emphasis> must be an error number nn.nnn; found "<emphasis role="italic">value</emphasis>".</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>987</term>
+<listitem>
+<para>Object variable <emphasis role="italic">variable</emphasis> must be an instance of the <emphasis role="italic">class</emphasis> class.</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR97">

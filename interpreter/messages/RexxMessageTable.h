@@ -640,6 +640,7 @@ ERROR_MAP Message_map_table[] = {     /* table of major and minor errors   */
       MINOR(Error_Incorrect_method_raise_condition_syntax)
       MINOR(Error_Incorrect_method_variable_name)
       MINOR(Error_Incorrect_method_error_number)
+      MINOR(Error_Incorrect_method_object_variable)
   MAJOR(Error_No_method)
       MINOR(Error_No_method_name)
       MINOR(Error_No_method_private)

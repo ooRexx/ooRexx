@@ -5586,6 +5586,15 @@ Say Enter A, B, or C
         <SymbolicName>Error_Incorrect_method_error_number</SymbolicName>
         <Text>Method argument <Sub position="1" name="argument"/> must be an error number nn.nnn; found <q><Sub position="2" name="value"/></q>.</Text>
       </SubMessage>
+      <SubMessage>
+        <Code>93</Code>
+        <Subcode>987</Subcode>
+        <MessageNumber>900</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_Incorrect_method_object_variable</SymbolicName>
+        <Text>Object variable <Sub position="1" name="variable"/> must be an instance of the <Sub position="2" name="class"/> class.</Text>
+      </SubMessage>
     </Subcodes>
   </Message>
   <Message>

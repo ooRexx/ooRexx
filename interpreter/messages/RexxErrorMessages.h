@@ -641,6 +641,7 @@ ERROR_MESSAGE Message_table[] = {      /* table of major and minor errors   */
     MESSAGE(Error_Incorrect_method_raise_condition_syntax, "RaiseCondition cannot raise a SYNTAX condition; use RaiseException or RaiseConditionObject.")
     MESSAGE(Error_Incorrect_method_variable_name, "Incorrect variable name; found \"&1\".")
     MESSAGE(Error_Incorrect_method_error_number, "Method argument &1 must be an error number nn.nnn; found \"&2\".")
+    MESSAGE(Error_Incorrect_method_object_variable, "Object variable &1 must be an instance of the &2 class.")
     MESSAGE(Error_No_method, "Object method not found.")
     MESSAGE(Error_No_method_name, "Object \"&1\" does not understand message \"&2\".")
     MESSAGE(Error_No_method_private, "Object \"&1\" cannot accept private message \"&2\" from this context.")

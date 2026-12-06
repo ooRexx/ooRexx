@@ -1808,11 +1808,8 @@ size_t RexxEntry WSProgManager(const char *funcname, size_t argc, CONSTRXSTRING 
 #define MIN_READ_KB_COUNT                   16
 #define MIN_READ_BUFFER                     MIN_READ_KB_COUNT  * 1024
 
-#define BAD_RECORD_ARRAY_MSG   "The events attribute has been altered so it is no longer an array object"
 #define BAD_RECORD_START_MSG   "Requested start exceeds number of records"
 #define TOO_SMALLBUFFER_MSG    "An event log record is too large (%u) for the read buffer (%u.)"
-#define START_RECORD_OUT_OF_RANGE_MSG "The start record (%u) is out of range; (%u - %u)"
-#define END_RECORD_OUT_OF_RANGE_MSG "start and count produce an end record (%u) out of range; (%u - %u)"
 
 typedef enum {record_count, oldest_record, youngest_record} LogNumberOp;
 
@@ -2158,14 +2155,9 @@ size_t getEventBinaryData(PEVENTLOGRECORD pEvLogRecord, char **ppBinData )
     return (pEvLogRecord->DataLength * 2);
 }
 
-void systemServiceException(RexxMethodContext *context, char *msg)
-{
-    context->RaiseException1(Rexx_Error_System_service_user_defined, context->NewStringFromAsciiz(msg));
-}
-
 inline void outOfMemoryException(RexxMethodContext *c)
 {
-    systemServiceException(c, "Failed to allocate memory");
+    c->RaiseException0(Rexx_Error_System_resources);
 }
 
 void wrongArgValueException(RexxMethodContext *c, int pos, const char *list, RexxObjectPtr actual)
@@ -2260,8 +2252,8 @@ RexxArrayObject getRecordArray(RexxMethodContext *context)
 
     if ( records == NULLOBJECT )
     {
-        context->RaiseException1(Rexx_Error_Execution_user_defined,
-                                 context->NewStringFromAsciiz(BAD_RECORD_ARRAY_MSG));
+        context->RaiseException2(Rexx_Error_Incorrect_method_object_variable,
+                                 context->String(RECORDS_ATTRIBUTE), context->String("Array"));
     }
     else
     {
@@ -2529,14 +2521,12 @@ bool checkReadRecordsArgs(RexxMethodContext *context, HANDLE hLog, CSTRING direc
         }
 
         DWORD youngestRecord = oldestRecord + totalRecords - 1;
-        char  tmp[256];
 
         if ( youngestRecord < start || start < oldestRecord )
         {
-            _snprintf(tmp, sizeof(tmp), START_RECORD_OUT_OF_RANGE_MSG, start, oldestRecord, youngestRecord);
-
-            context->RaiseException1(Rexx_Error_Incorrect_method_user_defined,
-                                     context->NewStringFromAsciiz(tmp));
+            context->RaiseException(Rexx_Error_Invalid_argument_range,
+                context->ArrayOfFour(context->WholeNumberToObject(4), context->UnsignedInt32ToObject(oldestRecord),
+                                     context->UnsignedInt32ToObject(youngestRecord), context->UnsignedInt32ToObject(start)));
             return false;
         }
 
@@ -2552,10 +2542,12 @@ bool checkReadRecordsArgs(RexxMethodContext *context, HANDLE hLog, CSTRING direc
 
         if ( youngestRecord < endRecord || endRecord < oldestRecord )
         {
-            _snprintf(tmp, sizeof(tmp), END_RECORD_OUT_OF_RANGE_MSG, endRecord, oldestRecord, youngestRecord);
-
-            context->RaiseException1(Rexx_Error_Incorrect_method_user_defined,
-                                     context->NewStringFromAsciiz(tmp));
+            // start is in range: the count that reaches the oldest or the
+            // youngest record is the largest one that can be read from it
+            uint32_t maxCount = (*flags & EVENTLOG_FORWARDS_READ) ? youngestRecord - start + 1 : start - oldestRecord + 1;
+            context->RaiseException(Rexx_Error_Invalid_argument_range,
+                context->ArrayOfFour(context->WholeNumberToObject(5), context->UnsignedInt32ToObject(1),
+                                     context->UnsignedInt32ToObject(maxCount), context->UnsignedInt32ToObject(*count)));
             return false;
         }
     }
@@ -3195,7 +3187,7 @@ RexxMethod5(uint32_t, WSEventLog_readRecords, OPTIONAL_CSTRING, direction, OPTIO
             // not going to fool with trying to reallocate a bigger buffer.
             char tmp[256];
             _snprintf(tmp, sizeof(tmp), TOO_SMALLBUFFER_MSG, needed, bufSize);
-            context->RaiseException1(Rexx_Error_Execution_user_defined, context->NewStringFromAsciiz(tmp));
+            context->RaiseException1(Rexx_Error_System_service_service, context->NewStringFromAsciiz(tmp));
         }
         else if ( rc == ERROR_HANDLE_EOF )
         {

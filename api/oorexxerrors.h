@@ -637,6 +637,7 @@
 #define Rexx_Error_Incorrect_method_raise_condition_syntax                93984
 #define Rexx_Error_Incorrect_method_variable_name                         93985
 #define Rexx_Error_Incorrect_method_error_number                          93986
+#define Rexx_Error_Incorrect_method_object_variable                       93987
 #define Rexx_Error_No_method                                              97000
 #define Rexx_Error_No_method_name                                         97001
 #define Rexx_Error_No_method_private                                      97002
