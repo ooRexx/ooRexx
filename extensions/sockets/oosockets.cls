@@ -37,13 +37,13 @@
 
 /* oosockets.cls: TCP and UDP sockets for ooRexx, IPv4 and IPv6, with TLS.
 
-   s = .Socket~new("localhost", 8888)      -- connects: IPv6 or IPv4
+   s = .TCPSocket~new("localhost", 8888)   -- connects: IPv6 or IPv4
    s~lineOut("Hello")                      -- a socket is a Rexx stream
    say s~lineIn
    s~close
 
-   srv = .ServerSocket~new(8888)           -- every address, IPv6 and IPv4
-   client = srv~accept                     -- waits; returns a .Socket
+   srv = .TCPServerSocket~new(8888)        -- every address, IPv6 and IPv4
+   client = srv~accept                     -- waits; returns a .TCPSocket
 
    Failing to connect (or to listen) is a SYNTAX condition, 48.3:
      "Socket error: connection refused (localhost, port 8888)".
@@ -62,6 +62,9 @@
    u~send("ping", "localhost", 5000)
    d = u~receive                           -- a .Datagram: data, address, port
 
+   .Network has the lookups (resolve, hostName...), this machine's
+   interfaces, and select, which waits on sockets of any of the classes.
+
    Strings are bytes, and so is the network: nothing is converted.      */
 
 ::requires "oosockets" LIBRARY
@@ -74,10 +77,10 @@
 
 
 /*============================================================================*/
-/* Socket: a connected TCP socket, either end                                 */
+/* TCPSocket: a connected TCP socket, either end                              */
 /*============================================================================*/
 
-::class Socket public subclass InputOutputStream inherit SocketOutput OptionsByName ReadGate
+::class TCPSocket public subclass InputOutputStream inherit SocketOutput OptionsByName ReadGate
 
 /* ---- the native layer (oosockets.cpp) ---------------------------------- */
 ::method nConnect  private external "LIBRARY oosockets socket_connect"
@@ -95,102 +98,26 @@
 ::method nBufferSize private unguarded external "LIBRARY oosockets sock_buffer_size"
 ::method nOption    private unguarded external "LIBRARY oosockets sock_option"
 ::method optionWho  private unguarded
-  return "Socket"
+  return "TCPSocket"
 ::method nClose    private unguarded external "LIBRARY oosockets sock_close"
 ::method nFree     private external "LIBRARY oosockets sock_free"
 ::method nAddress  private unguarded external "LIBRARY oosockets sock_address"
-::method nResolve  class private external "LIBRARY oosockets socket_resolve"
-::method nHostName class private external "LIBRARY oosockets socket_hostname"
-::method nCanonicalName class private external "LIBRARY oosockets socket_canonname"
-::method nInterfaces class private external "LIBRARY oosockets socket_interfaces"
-::method nLocalAddresses class private external "LIBRARY oosockets socket_local_addresses"
-::method nLocalHostName class private external "LIBRARY oosockets socket_local_host_name"
 ::method nStartTLS private external "LIBRARY oosockets socket_starttls"
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 
 /* ---- class methods ------------------------------------------------------ */
 
-/** The addresses of a host, as strings, IPv6 and IPv4. A name that does
-    not resolve is a SYNTAX condition, 48.3
-    (48.4 for a TLSSocket). */
-::method resolve class
-  use strict arg host
-  r = self~nResolve(host~string)
-  if r[1] == "OK" then return r[2]
-  if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then
-    raise syntax 48.4 array(r[2] "("host")", r[3], r[4], r[5], r[6])
-  raise syntax 48.3 array(r[2] "("host")", r[3], r[4], r[5], r[6])
-
-/** hostName(address) (P10): the name of an address, by a reverse lookup
-    (8.8.8.8: dns.google); the address itself if it has none, as Java's
-    getCanonicalHostName. Not an IP address: 88.917. A lookup that fails
-    otherwise: 48.3 (48.4 for a TLSSocket), as resolve. */
-::method hostName class
-  use strict arg address
-  address = address~string
-  if address == "" then raise syntax 88.908 array("address")
-  r = self~nHostName(address)
-  if r[1] == "OK" then return r[2]
-  if r[1] == "BADADDRESS" then
-    raise syntax 88.917 array("address", "must be an IPv4 or IPv6 address; found" address)
-  self~raiseLookup(r, address)
-
-/** canonicalName(host) (P10): the host's canonical name, as the system's
-    resolver gives it (the name a CNAME points to; for a name in the hosts
-    file, the first name of its line). A name that does not resolve:
-    48.3 (48.4 for a TLSSocket), as resolve. */
-::method canonicalName class
-  use strict arg host
-  host = host~string
-  if host == "" then raise syntax 88.908 array("host")
-  r = self~nCanonicalName(host)
-  if r[1] == "OK" then return r[2]
-  self~raiseLookup(r, host)
-
-/** localHostName (P11): this machine's name, as the system has it
-    (gethostname). */
-::method localHostName class
-  use strict arg
-  r = self~nLocalHostName
-  if r[1] == "OK" then return r[2]
-  self~raiseLookup(r, "this machine's name")
-
-/** localAddresses (P11): an Array of the addresses of this machine's
-    interfaces that are up, IPv4 and IPv6, those of loopback interfaces
-    last; an IPv6 link-local address with its zone ("fe80::1%eth0"). */
-::method localAddresses class
-  use strict arg
-  r = self~nLocalAddresses
-  if r[1] == "OK" then return r[2]
-  self~raiseLookup(r, "this machine's addresses")
-
-/** interfaces (P11): an Array of this machine's network interfaces, in
-    the system's order, each a .NetworkInterface. */
-::method interfaces class
-  use strict arg
-  r = self~nInterfaces
-  if r[1] \== "OK" then self~raiseLookup(r, "this machine's interfaces")
-  list = .array~new
-  do i over r[2]
-    list~append(.NetworkInterface~new(i[1], i[2], i[6], i[3], i[4], i[5]))
-  end
-  return list
-
--- A lookup's error, as resolve raises it.
-::method raiseLookup class private
-  use arg r, what
-  if self == .TLSSocket | self~isSubclassOf(.TLSSocket) then
-    raise syntax 48.4 array(r[2] "("what")", r[3], r[4], r[5], r[6])
-  raise syntax 48.3 array(r[2] "("what")", r[3], r[4], r[5], r[6])
-
 /** A StringTable of every name option knows, the same on every system
-    (see OptionsByName, below), with the value the option of a new Socket
+    (see OptionsByName, below), with the value the option of a new TCPSocket
     has on this system; .nil for an option this system has not (as it is
     configured), and where no value is known (SO_ERROR; TCP_KEEPIDLE on a
-    Windows that sets it and cannot read it). A new table at every call. */
+    Windows that sets it and cannot read it). A new table at every call.
+    Every socket class has its own, with the values of a new socket of its
+    kind. */
 ::method options class
-  all = self~nOptions
+  use strict arg
+  all = self~nOptions("TCP", "IPv4")
   all["SO_ERROR"] = .nil
   all["SO_KEEPALIVE"] = 0
   all["SO_LINGER"] = "0 0"
@@ -203,116 +130,6 @@
   return all
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
-
-::method nPoll class private external "LIBRARY oosockets sockets_poll"
-
-/** select(sockets [, timeout [, mode]]): waits until one of the sockets
-    is ready, and returns a new array with those that are, in the order
-    given; an empty one when the timeout (seconds; .nil, the default: as
-    long as it takes; 0: no wait) expires. sockets is an array or another
-    collection of sockets of any of the package's classes. mode:
-      "R" (default)  it can be read without waiting: a Socket has data, or
-                     its connection has ended, failed or been closed; a
-                     server socket has a client to accept; a UDP or DTLS
-                     socket has a datagram to receive;
-      "L"            as "R", but a Socket needs a whole line (or its end);
-      "W"            a connected socket takes more data without waiting.
-    The collection itself is not changed. */
-::method select class
-  signal on halt name halted
-  use strict arg sockets, timeout = .nil, mode = "R"
-  return self~selectFor(sockets, timeout, mode, "Socket~select")
-halted:
-  raise propagate
-
--- select, for who (select itself, or a socket's readable).
-::method selectFor class package
-  signal on halt name halted
-  use arg sockets, timeout, mode, who
-  if \sockets~isA(.Collection) then
-    raise syntax 88.917 array("sockets", "must be an array or another collection; found" sockets)
-  list = sockets~makeArray
-  timeout = checkTimeout(timeout, who, "timeout")
-  mode = mode~string~upper
-  if \.array~of("R", "L", "W")~hasItem(mode) then
-    raise syntax 88.916 array("mode", '"R", "L", "W"', mode)
-  kinds = ""
-  do i = 1 to list~items
-    o = list[i]
-    select
-      when o~isA(.Socket) | o~isA(.ServerSocket) | o~isA(.UDPSocket) then kinds ||= "S"
-      when o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then kinds ||= "D"
-      otherwise
-        raise syntax 88.917 array("sockets", "item" i "must be a socket; found" o)
-    end
-  end
-  reading = mode \== "W"
-  nativeMode = mode
-  if mode == "L" then nativeMode = "R"
-  left = timeout
-  if left == .nil then left = -1
-  -- A Socket is ready by what its own buffer has. First, without
-  -- waiting, what was kept to send goes out (it may be the request whose
-  -- reply is waited for) and what has arrived comes in, TLS's too.
-  -- A socket that a read in another activity is waiting on (an accept, a
-  -- receive) is left to that read: it is not ready, and select does not
-  -- wait for it (ReadGate).
-  if reading then
-    do o over list
-      if o~isA(.Socket) then if \o~readBusy then o~fillNow(.true)
-    end
-  loop
-    -- Those ready by what oosockets.cls itself knows, and then the
-    -- system's word on all of them: without waiting if some are ready
-    -- already, so that the answer has every socket that is ready now.
-    some = .false
-    do o over list while \some
-      some = o~readyNow(mode)
-    end
-    wait = left
-    if some then wait = 0
-    asked = list; askedKinds = kinds; at = .nil
-    if reading then do
-      -- not asked of the system: it would say "ready" for what is the
-      -- other read's (accept's, receive's), time and again
-      asked = .array~new; askedKinds = ""; at = .array~new
-      do i = 1 to list~items
-        if list[i]~readBusy then iterate
-        asked~append(list[i]); askedKinds ||= kinds~subchar(i); at~append(i)
-      end
-    end
-    r = self~nPoll(asked, askedKinds, nativeMode, wait)
-    flagged = .array~new(list~items)
-    select
-      when r[1] == "TIMEOUT" then if \some then return .array~new
-      when r[1] == "AGAIN" then left = r[2]
-      when r[1] == "OK" then do
-        if \some then left = r[3]
-        -- Ready at the system. A Socket that is read takes it in, and
-        -- its buffer says whether that made it ready (a part of a line,
-        -- or of a TLS record, does not); the others are ready.
-        do i over r[2]
-          o = asked[i]
-          if reading, o~isA(.Socket) then do
-            if \o~readBusy then o~fillNow(.false)
-          end
-          else if at == .nil then flagged[i] = .true
-          else flagged[at[i]] = .true
-        end
-      end
-      otherwise
-        raise syntax 48.3 array(r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
-    end
-    ready = .array~new
-    do i = 1 to list~items
-      if flagged[i] == .true then ready~append(list[i])
-      else if list[i]~readyNow(mode) then ready~append(list[i])
-    end
-    if ready~items > 0 then return ready
-  end
-  return
-halted:
-  raise propagate
 
 /* ---- making one --------------------------------------------------------- */
 
@@ -336,7 +153,7 @@ halted:
   readTimeout = .nil; writeTimeout = .nil
   tls = .false
 
-  if arg() == 1, arg(1)~isA(.Pointer) then do  -- from ServerSocket~accept
+  if arg() == 1, arg(1)~isA(.Pointer) then do  -- from TCPServerSocket~accept
     self~nAdopt(arg(1))
     tls = self~nTLSInfo[4] == 1                -- from TLSServerSocket~accept
     peerHost = self~remoteAddress; peerPort = self~remotePort
@@ -367,7 +184,7 @@ halted:
     port = port + 0
   end
   else if port == "" then raise syntax 88.908 array("port")
-  timeout = checkTimeout(connectTimeout, "Socket~new", "connectTimeout")
+  timeout = checkTimeout(connectTimeout, "TCPSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
   -- The client's own end (P7): "" (or .nil) any address, 0 (or .nil) a
   -- port of the system's choice.
@@ -735,14 +552,14 @@ halted:
 ::attribute readTimeout set unguarded
   expose readTimeout
   use strict arg value
-  readTimeout = checkTimeout(value, "Socket~readTimeout=", "value")
+  readTimeout = checkTimeout(value, "TCPSocket~readTimeout=", "value")
 
 /** Seconds a write may wait; .nil, the default: as long as it takes. */
 ::attribute writeTimeout get unguarded
 ::attribute writeTimeout set unguarded
   expose writeTimeout
   use strict arg value
-  writeTimeout = checkTimeout(value, "Socket~writeTimeout=", "value")
+  writeTimeout = checkTimeout(value, "TCPSocket~writeTimeout=", "value")
 
 /** .true when writes are kept in a buffer, .false (the default) when each
     goes out when written. Set to .true (a 65536-byte buffer), to a
@@ -904,7 +721,7 @@ bad:
   return 0
 ::attribute receiveBufferSize set unguarded
   use strict arg value
-  r = self~nBufferSize("R", checkBufferSize(value, "Socket~receiveBufferSize="))
+  r = self~nBufferSize("R", checkBufferSize(value, "TCPSocket~receiveBufferSize="))
   if r[1] \== "OK" then self~optionFailed(r)
 
 /** The size in bytes of the system's buffer for what is sent (SO_SNDBUF);
@@ -915,7 +732,7 @@ bad:
   return 0
 ::attribute sendBufferSize set unguarded
   use strict arg value
-  r = self~nBufferSize("S", checkBufferSize(value, "Socket~sendBufferSize="))
+  r = self~nBufferSize("S", checkBufferSize(value, "TCPSocket~sendBufferSize="))
   if r[1] \== "OK" then self~optionFailed(r)
 
 /* ---- TLS ---------------------------------------------------------------- */
@@ -934,7 +751,7 @@ bad:
   do
     self~enterWrite
     do
-      self~handshake(host~string, options, readTimeout, "Socket~startTLS")
+      self~handshake(host~string, options, readTimeout, "TCPSocket~startTLS")
     finally
       self~leaveWrite
     end
@@ -967,7 +784,7 @@ halted:
   expose tls closed st desc peerHost peerPort readTimeout
   signal on halt name halted
   use strict arg options
-  identity = serverIdentity(options, "Socket~startTLSServer")
+  identity = serverIdentity(options, "TCPSocket~startTLSServer")
   where = "(" || peerHost || ", port" peerPort")"
   self~enterRead                             -- the handshake reads and writes
   do
@@ -1000,11 +817,11 @@ halted:
 /** host:port, as given or as accepted ("[::1]:8888" for IPv6). */
 /** readable([timeout [, mode]]): .true when the socket is ready, waiting
     for it up to timeout seconds (.nil, the default: as long as it takes;
-    0: no wait). mode as in Socket~select: "R" (default), "L", "W". */
+    0: no wait). mode as in Network~select: "R" (default), "L", "W". */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
-  return .Socket~selectFor(.array~of(self), timeout, mode, "Socket~readable")~items > 0
+  return .Network~selectFor(.array~of(self), timeout, mode, "TCPSocket~readable")~items > 0
 halted:
   raise propagate
 
@@ -1256,9 +1073,9 @@ halted:
   expose linger readTimeout writeTimeout
   use arg name, set, value
   select case name
-    when "SO_RCVTIMEO" then return optionMilliseconds("Socket", name, set, readTimeout, "readTimeout")
-    when "SO_SNDTIMEO" then return optionMilliseconds("Socket", name, set, writeTimeout, "writeTimeout")
-    when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse("Socket", name, set, 0)
+    when "SO_RCVTIMEO" then return optionMilliseconds("TCPSocket", name, set, readTimeout, "readTimeout")
+    when "SO_SNDTIMEO" then return optionMilliseconds("TCPSocket", name, set, writeTimeout, "writeTimeout")
+    when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse("TCPSocket", name, set, 0)
     when "SO_LINGER" then do
       if set then do
         -- "onoff seconds", as the system's structure
@@ -1323,7 +1140,7 @@ badLinger:
 
 
 /*============================================================================*/
-/* SocketOutput: Socket's write buffer                                        */
+/* SocketOutput: TCPSocket's write buffer                                     */
 /*============================================================================*/
 
 /* A mixin, so that its write gate is a scope of its own. A write may wait
@@ -1424,7 +1241,7 @@ halted:
 halted:
   raise propagate
 
--- Forgets what is kept (Socket~abort). Not while a write is under way:
+-- Forgets what is kept (TCPSocket~abort). Not while a write is under way:
 -- that write fails, and drops it itself.
 ::method dropKept private unguarded
   expose kept
@@ -1451,7 +1268,7 @@ halted:
 /* ReadGate: the reads under way, for every class                             */
 /*============================================================================*/
 
-/* What may wait for data (Socket's read, charIn and lineIn; accept;
+/* What may wait for data (TCPSocket's read, charIn and lineIn; accept;
    receive) is unguarded, and holds no lock while it waits: select,
    readable, chars, lines, available and close must never wait behind it.
    Instead it enters this gate in a short guarded section, and leaves it
@@ -1461,7 +1278,7 @@ halted:
    and lines answer 1, available 0. A mixin, so that the gate's lock is a
    scope of its own.
 
-   enterRead(.true), a Socket's reads and the servers' accept: one at a
+   enterRead(.true), a TCPSocket's reads and the servers' accept: one at a
    time, the next waits for the gate (the buffer and the order of the
    stream are one reader's). enterRead(.false), receive of UDPSocket and
    DTLSSocket: several at once, as before, each with its own timeout (each
@@ -1509,13 +1326,13 @@ halted:
 
 
 /*============================================================================*/
-/* OptionsByName: the system's socket options, for Socket, ServerSocket and   */
+/* OptionsByName: the system's socket options, for TCPSocket, TCPServerSocket and   */
 /* UDPSocket                                                                  */
 /*============================================================================*/
 
 /* The options a program needs are attributes (noDelay, keepAlive, linger,
    receiveBufferSize, broadcast...). option reaches the others, and those
-   too, by the names the systems give them: .Socket~options lists the
+   too, by the names the systems give them: .TCPSocket~options lists the
    names this system has.
 
    s~option("SO_DONTROUTE", 1)
@@ -1540,7 +1357,7 @@ halted:
 
 /** options: a StringTable of every name with its value for this socket,
     .nil where this system or this socket has no such option; the indexes
-    are those of .Socket~options, the same on every system (SO_ERROR is
+    are those of .TCPSocket~options, the same on every system (SO_ERROR is
     .nil: reading it clears it, so it is read by name only). On a closed
     socket, a name that is an attribute is what the attribute is then, and
     the others .nil. As annotation and annotations: option is one, by its
@@ -1549,7 +1366,7 @@ halted:
   self~optionsHere("options")
   closed = self~nOption("SO_TYPE", 0, 0)[1] \== "OK"
   all = .StringTable~new
-  do n over .Socket~options~allIndexes
+  do n over .TCPSocket~options~allIndexes
     all[n] = .nil
     if n == "SO_ERROR" then iterate
     v = self~optionOfMine(n, .false, .nil)
@@ -1585,7 +1402,7 @@ halted:
   select case r[1]
     when "OK" then return r[2]
     when "UNKNOWN" then
-      raise syntax 88.917 array("name", "must be an index of .Socket~options; found" name)
+      raise syntax 88.917 array("name", "must be an index of .TCPSocket~options; found" name)
     when "READONLY" then
       raise syntax 88.936 array(name)
     when "BOOLEAN" then
@@ -1635,7 +1452,7 @@ badValue:
   return format(seconds * 1000, , 0) + 0
 
 -- SO_REUSEADDR, SO_REUSEPORT: read only, and in our terms, the same on
--- every system: whether this socket shares its address (a ServerSocket's
+-- every system: whether this socket shares its address (a TCPServerSocket's
 -- port can be taken again at once; a MulticastSocket shares its port), not
 -- which option of the system was used for that.
 ::routine optionReuse
@@ -1646,17 +1463,17 @@ badValue:
 -- SO_LINGER where there is no connection to close.
 ::routine optionNoLinger
   use arg who, set
-  if set then raise syntax 88.938 array("SO_LINGER", "a" who, "a Socket")
+  if set then raise syntax 88.938 array("SO_LINGER", "a" who, "a TCPSocket")
   return "0 0"
 
 
 /*============================================================================*/
-/* TLSSocket: a Socket over TLS                                               */
+/* TLSSocket: a TCPSocket over TLS                                            */
 /*============================================================================*/
 
 /* new(host, port [, options [, connectTimeout [, localAddress
    [, localPort]]]]): connects, and makes the TLS handshake (localAddress
-   and localPort as for Socket~new). The server's certificate must be good for host: the
+   and localPort as for TCPSocket~new). The server's certificate must be good for host: the
    system decides (its trusted roots, its rules), unless options trust
    certificates explicitly; then only those count. There is no way to turn
    verification off. Not making the connection is a SYNTAX condition,
@@ -1664,11 +1481,11 @@ badValue:
    443)". connectTimeout, in seconds, covers the connection and the
    handshake together.
 
-   Once connected, a TLSSocket is a Socket: the same methods, the same
+   Once connected, a TLSSocket is a TCPSocket: the same methods, the same
    NOTREADY. A peer that closes without TLS's own close (close_notify) is
    taken as the end of the stream, as most HTTP servers do it.          */
 
-::class TLSSocket public subclass Socket
+::class TLSSocket public subclass TCPSocket
 
 ::method init
   signal on halt name halted
@@ -1680,7 +1497,7 @@ badValue:
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   if host~isA(.Collection) then
-    raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "Socket~new, then startTLS with the name the server's certificate has")
+    raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "TCPSocket~new, then startTLS with the name the server's certificate has")
   timeout = checkTimeout(connectTimeout, "TLSSocket~new", "connectTimeout")
   started = .DateTime~new
   self~init:super(host, port, timeout, localAddress, localPort)
@@ -1764,10 +1581,10 @@ halted:
 
 
 /*============================================================================*/
-/* ServerSocket: a listening TCP socket                                       */
+/* TCPServerSocket: a listening TCP socket                                    */
 /*============================================================================*/
 
-::class ServerSocket public inherit OptionsByName ReadGate
+::class TCPServerSocket public inherit OptionsByName ReadGate
 
 ::method nListen private external "LIBRARY oosockets server_listen"
 ::method nAccept private unguarded external "LIBRARY oosockets server_accept"
@@ -1777,7 +1594,7 @@ halted:
 ::method nBufferSize private unguarded external "LIBRARY oosockets sock_buffer_size"
 ::method nOption    private unguarded external "LIBRARY oosockets sock_option"
 ::method optionWho  private unguarded
-  return "ServerSocket"
+  return "TCPServerSocket"
 
 /** new(port [, address [, backlog]]): listens. port 0 asks the system for
     a free one (see localPort). Without an address, on every address,
@@ -1805,7 +1622,7 @@ halted:
 ::method uninit
   self~nFree
 
-/** accept: waits for a client and returns its .Socket. With an
+/** accept: waits for a client and returns its .TCPSocket. With an
     acceptTimeout that expires, returns .nil. */
 ::method accept unguarded
   expose port closed acceptTimeout
@@ -1839,18 +1656,18 @@ halted:
   closed = .true
   return "READY:"
 
--- The Socket for an accepted connection.
+-- The TCPSocket for an accepted connection.
 ::method accepted private
   use arg pointer
-  return .Socket~new(pointer)
+  return .TCPSocket~new(pointer)
 
 /** readable([timeout]): .true when a client is waiting to be accepted,
     waiting for one up to timeout seconds (.nil, the default: as long as
-    it takes; 0: no wait). See Socket~select. */
+    it takes; 0: no wait). See Network~select. */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
-  return .Socket~selectFor(.array~of(self), timeout, mode, "ServerSocket~readable")~items > 0
+  return .Network~selectFor(.array~of(self), timeout, mode, "TCPServerSocket~readable")~items > 0
 halted:
   raise propagate
 
@@ -1873,19 +1690,19 @@ halted:
 ::attribute acceptTimeout set unguarded
   expose acceptTimeout
   use strict arg value
-  acceptTimeout = checkTimeout(value, "ServerSocket~acceptTimeout=", "value")
+  acceptTimeout = checkTimeout(value, "TCPServerSocket~acceptTimeout=", "value")
 
 /** The size in bytes of the system's buffers for what arrives (SO_RCVBUF)
     and for what is sent (SO_SNDBUF): the connections accepted from now on
     start with these sizes. Reading gives what the system says (see
-    Socket~receiveBufferSize); 0 on a closed server socket. */
+    TCPSocket~receiveBufferSize); 0 on a closed server socket. */
 ::attribute receiveBufferSize get unguarded
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
 ::attribute receiveBufferSize set unguarded
   use strict arg value
-  self~bufferSize("R", checkBufferSize(value, "ServerSocket~receiveBufferSize="))
+  self~bufferSize("R", checkBufferSize(value, "TCPServerSocket~receiveBufferSize="))
 
 ::attribute sendBufferSize get unguarded
   r = self~nBufferSize("S", -1)
@@ -1893,7 +1710,23 @@ halted:
   return 0
 ::attribute sendBufferSize set unguarded
   use strict arg value
-  self~bufferSize("S", checkBufferSize(value, "ServerSocket~sendBufferSize="))
+  self~bufferSize("S", checkBufferSize(value, "TCPServerSocket~sendBufferSize="))
+
+/** options (class method): as TCPSocket's, with the values of a new
+    TCPServerSocket made without an address. */
+::method options class
+  use strict arg
+  all = self~nOptions("TCP", "IPv6")
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = 1
+  all["SO_REUSEPORT"] = 0
+  all["SO_TYPE"] = "STREAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName). The
 -- sizes go through the attributes, which see to the sockets accepted.
@@ -1901,11 +1734,11 @@ halted:
   expose acceptTimeout
   use arg name, set, value
   select case name
-    when "SO_RCVTIMEO" then return optionMilliseconds("ServerSocket", name, set, acceptTimeout, "acceptTimeout")
-    when "SO_SNDTIMEO" then return optionMilliseconds("ServerSocket", name, set, .nil, "")
-    when "SO_REUSEADDR" then return optionReuse("ServerSocket", name, set, 1)
-    when "SO_REUSEPORT" then return optionReuse("ServerSocket", name, set, 0)
-    when "SO_LINGER" then return optionNoLinger("ServerSocket", set)
+    when "SO_RCVTIMEO" then return optionMilliseconds("TCPServerSocket", name, set, acceptTimeout, "acceptTimeout")
+    when "SO_SNDTIMEO" then return optionMilliseconds("TCPServerSocket", name, set, .nil, "")
+    when "SO_REUSEADDR" then return optionReuse("TCPServerSocket", name, set, 1)
+    when "SO_REUSEPORT" then return optionReuse("TCPServerSocket", name, set, 0)
+    when "SO_LINGER" then return optionNoLinger("TCPServerSocket", set)
     when "SO_RCVBUF" then if set then do
       self~receiveBufferSize = value
       return self~receiveBufferSize
@@ -1939,14 +1772,14 @@ halted:
 
 ::method string unguarded
   expose port
-  return "a ServerSocket on port" port
+  return "a TCPServerSocket on port" port
 
 
 /*============================================================================*/
 /* TLSServerSocket: a listening socket whose connections are TLS              */
 /*============================================================================*/
 
-/* new(port, options [, address [, backlog]]): listens, as ServerSocket.
+/* new(port, options [, address [, backlog]]): listens, as TCPServerSocket.
    options: a TLSOptions with the server's certificate (certificate(file
    [, password])). accept returns a TLSSocket at once; its TLS handshake
    happens on its first read or write, in the activity that serves it, so
@@ -1956,7 +1789,7 @@ halted:
    handshake failed: tlsv1 alert unknown ca"), and the handshake waits at
    most readTimeout (or writeTimeout, if it starts with a write).      */
 
-::class TLSServerSocket public subclass ServerSocket
+::class TLSServerSocket public subclass TCPServerSocket
 
 ::method nTLS private external "LIBRARY oosockets server_tls"
 
@@ -2153,7 +1986,7 @@ halted:
 /** The size in bytes of the system's buffer for the datagrams that arrive
     and are not received yet (SO_RCVBUF): when it is full, the system
     drops what comes. Reading gives what the system says (see
-    Socket~receiveBufferSize); 0 on a closed socket. A new UDPSocket has
+    TCPSocket~receiveBufferSize); 0 on a closed socket. A new UDPSocket has
     room for at least 131072 bytes. */
 ::attribute receiveBufferSize get unguarded
   r = self~nBufferSize("R", -1)
@@ -2206,11 +2039,11 @@ halted:
 
 /** readable([timeout [, mode]]): .true when a datagram is waiting to be
     received, waiting for one up to timeout seconds (.nil, the default: as
-    long as it takes; 0: no wait). See Socket~select. */
+    long as it takes; 0: no wait). See Network~select. */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
-  return .Socket~selectFor(.array~of(self), timeout, mode, "UDPSocket~readable")~items > 0
+  return .Network~selectFor(.array~of(self), timeout, mode, "UDPSocket~readable")~items > 0
 halted:
   raise propagate
 
@@ -2222,6 +2055,24 @@ halted:
   expose closed port
   if closed then
     raise syntax 48.3 array("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+
+/** options (class method): as TCPSocket's, with the values of a new
+    UDPSocket made without an address (a MulticastSocket's own). */
+::method options class
+  use strict arg
+  shares = self == .MulticastSocket | self~isSubclassOf(.MulticastSocket)
+  if shares then all = self~nOptions("MULTICAST", "IPv6")
+  else all = self~nOptions("UDP", "IPv6")
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = shares + 0
+  all["SO_REUSEPORT"] = shares + 0
+  all["SO_TYPE"] = "DGRAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
@@ -2589,11 +2440,11 @@ halted:
 /** readable([timeout [, mode]]): .true when a datagram is waiting to be
     received (or the connection has ended), waiting up to timeout seconds
     (.nil, the default: as long as it takes; 0: no wait). See
-    Socket~select. */
+    Network~select. */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
-  return .Socket~selectFor(.array~of(self), timeout, mode, "DTLSSocket~readable")~items > 0
+  return .Network~selectFor(.array~of(self), timeout, mode, "DTLSSocket~readable")~items > 0
 halted:
   raise propagate
 
@@ -2621,6 +2472,22 @@ halted:
   use arg how
   if accepted then
     raise syntax 88.938 array(how~strip("T", "="), "an accepted DTLSSocket", "its DTLSServerSocket, whose socket it shares")
+
+/** options (class method): as TCPSocket's, with the values of a new
+    DTLSSocket made with new. */
+::method options class
+  use strict arg
+  all = self~nOptions("UDP", "IPv4")
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = 0
+  all["SO_REUSEPORT"] = 0
+  all["SO_TYPE"] = "DGRAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
@@ -2749,11 +2616,11 @@ halted:
 
 /** readable([timeout]): .true when a client is waiting to be accepted,
     waiting for one up to timeout seconds (.nil, the default: as long as
-    it takes; 0: no wait). See Socket~select. */
+    it takes; 0: no wait). See Network~select. */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
-  return .Socket~selectFor(.array~of(self), timeout, mode, "DTLSServerSocket~readable")~items > 0
+  return .Network~selectFor(.array~of(self), timeout, mode, "DTLSServerSocket~readable")~items > 0
 halted:
   raise propagate
 
@@ -2809,6 +2676,22 @@ halted:
   if r[1] \== "OK" then
     raise syntax 48.4 array(r[2] "(port" port")", r[3], r[4], r[5], r[6])
 
+/** options (class method): as TCPSocket's, with the values of a new
+    DTLSServerSocket made without an address. */
+::method options class
+  use strict arg
+  all = self~nOptions("UDP", "IPv6")
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = 0
+  all["SO_REUSEPORT"] = 0
+  all["SO_TYPE"] = "DGRAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
+
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose acceptTimeout
@@ -2846,13 +2729,207 @@ halted:
 
 
 /*============================================================================*/
-/* NetworkInterface: one of this machine's interfaces (Socket~interfaces)    */
+/* Network: lookups, this machine's interfaces, and waiting on several        */
+/* sockets of any of the classes                                              */
+/*============================================================================*/
+
+/* Only class methods. A failure is SYNTAX 48.3 ("Socket error: ...").     */
+::class Network public
+
+::method nResolve  class private external "LIBRARY oosockets socket_resolve"
+::method nHostName class private external "LIBRARY oosockets socket_hostname"
+::method nCanonicalName class private external "LIBRARY oosockets socket_canonname"
+::method nInterfaces class private external "LIBRARY oosockets socket_interfaces"
+::method nLocalAddresses class private external "LIBRARY oosockets socket_local_addresses"
+::method nLocalHostName class private external "LIBRARY oosockets socket_local_host_name"
+
+/** The addresses of a host, as strings, IPv6 and IPv4. A name that does
+    not resolve is a SYNTAX condition, 48.3. */
+::method resolve class
+  use strict arg host
+  r = self~nResolve(host~string)
+  if r[1] == "OK" then return r[2]
+  raise syntax 48.3 array(r[2] "("host")", r[3], r[4], r[5], r[6])
+
+/** hostName(address) (P10): the name of an address, by a reverse lookup
+    (8.8.8.8: dns.google); the address itself if it has none, as Java's
+    getCanonicalHostName. Not an IP address: 88.917. A lookup that fails
+    otherwise: 48.3, as resolve. */
+::method hostName class
+  use strict arg address
+  address = address~string
+  if address == "" then raise syntax 88.908 array("address")
+  r = self~nHostName(address)
+  if r[1] == "OK" then return r[2]
+  if r[1] == "BADADDRESS" then
+    raise syntax 88.917 array("address", "must be an IPv4 or IPv6 address; found" address)
+  self~raiseLookup(r, address)
+
+/** canonicalName(host) (P10): the host's canonical name, as the system's
+    resolver gives it (the name a CNAME points to; for a name in the hosts
+    file, the first name of its line). A name that does not resolve:
+    48.3, as resolve. */
+::method canonicalName class
+  use strict arg host
+  host = host~string
+  if host == "" then raise syntax 88.908 array("host")
+  r = self~nCanonicalName(host)
+  if r[1] == "OK" then return r[2]
+  self~raiseLookup(r, host)
+
+/** localHostName (P11): this machine's name, as the system has it
+    (gethostname). */
+::method localHostName class
+  use strict arg
+  r = self~nLocalHostName
+  if r[1] == "OK" then return r[2]
+  self~raiseLookup(r, "this machine's name")
+
+/** localAddresses (P11): an Array of the addresses of this machine's
+    interfaces that are up, IPv4 and IPv6, those of loopback interfaces
+    last; an IPv6 link-local address with its zone ("fe80::1%eth0"). */
+::method localAddresses class
+  use strict arg
+  r = self~nLocalAddresses
+  if r[1] == "OK" then return r[2]
+  self~raiseLookup(r, "this machine's addresses")
+
+/** interfaces (P11): an Array of this machine's network interfaces, in
+    the system's order, each a .NetworkInterface. */
+::method interfaces class
+  use strict arg
+  r = self~nInterfaces
+  if r[1] \== "OK" then self~raiseLookup(r, "this machine's interfaces")
+  list = .array~new
+  do i over r[2]
+    list~append(.NetworkInterface~new(i[1], i[2], i[6], i[3], i[4], i[5]))
+  end
+  return list
+
+-- A lookup's error, as resolve raises it.
+::method raiseLookup class private
+  use arg r, what
+  raise syntax 48.3 array(r[2] "("what")", r[3], r[4], r[5], r[6])
+
+::method nPoll class private external "LIBRARY oosockets sockets_poll"
+
+/** select(sockets [, timeout [, mode]]): waits until one of the sockets
+    is ready, and returns a new array with those that are, in the order
+    given; an empty one when the timeout (seconds; .nil, the default: as
+    long as it takes; 0: no wait) expires. sockets is an array or another
+    collection of sockets of any of the package's classes. mode:
+      "R" (default)  it can be read without waiting: a TCPSocket has data, or
+                     its connection has ended, failed or been closed; a
+                     server socket has a client to accept; a UDP or DTLS
+                     socket has a datagram to receive;
+      "L"            as "R", but a TCPSocket needs a whole line (or its end);
+      "W"            a connected socket takes more data without waiting.
+    The collection itself is not changed. */
+::method select class
+  signal on halt name halted
+  use strict arg sockets, timeout = .nil, mode = "R"
+  return self~selectFor(sockets, timeout, mode, "Network~select")
+halted:
+  raise propagate
+
+-- select, for who (select itself, or a socket's readable).
+::method selectFor class package
+  signal on halt name halted
+  use arg sockets, timeout, mode, who
+  if \sockets~isA(.Collection) then
+    raise syntax 88.917 array("sockets", "must be an array or another collection; found" sockets)
+  list = sockets~makeArray
+  timeout = checkTimeout(timeout, who, "timeout")
+  mode = mode~string~upper
+  if \.array~of("R", "L", "W")~hasItem(mode) then
+    raise syntax 88.916 array("mode", '"R", "L", "W"', mode)
+  kinds = ""
+  do i = 1 to list~items
+    o = list[i]
+    select
+      when o~isA(.TCPSocket) | o~isA(.TCPServerSocket) | o~isA(.UDPSocket) then kinds ||= "S"
+      when o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then kinds ||= "D"
+      otherwise
+        raise syntax 88.917 array("sockets", "item" i "must be a socket; found" o)
+    end
+  end
+  reading = mode \== "W"
+  nativeMode = mode
+  if mode == "L" then nativeMode = "R"
+  left = timeout
+  if left == .nil then left = -1
+  -- A TCPSocket is ready by what its own buffer has. First, without
+  -- waiting, what was kept to send goes out (it may be the request whose
+  -- reply is waited for) and what has arrived comes in, TLS's too.
+  -- A socket that a read in another activity is waiting on (an accept, a
+  -- receive) is left to that read: it is not ready, and select does not
+  -- wait for it (ReadGate).
+  if reading then
+    do o over list
+      if o~isA(.TCPSocket) then if \o~readBusy then o~fillNow(.true)
+    end
+  loop
+    -- Those ready by what oosockets.cls itself knows, and then the
+    -- system's word on all of them: without waiting if some are ready
+    -- already, so that the answer has every socket that is ready now.
+    some = .false
+    do o over list while \some
+      some = o~readyNow(mode)
+    end
+    wait = left
+    if some then wait = 0
+    asked = list; askedKinds = kinds; at = .nil
+    if reading then do
+      -- not asked of the system: it would say "ready" for what is the
+      -- other read's (accept's, receive's), time and again
+      asked = .array~new; askedKinds = ""; at = .array~new
+      do i = 1 to list~items
+        if list[i]~readBusy then iterate
+        asked~append(list[i]); askedKinds ||= kinds~subchar(i); at~append(i)
+      end
+    end
+    r = self~nPoll(asked, askedKinds, nativeMode, wait)
+    flagged = .array~new(list~items)
+    select
+      when r[1] == "TIMEOUT" then if \some then return .array~new
+      when r[1] == "AGAIN" then left = r[2]
+      when r[1] == "OK" then do
+        if \some then left = r[3]
+        -- Ready at the system. A TCPSocket that is read takes it in, and
+        -- its buffer says whether that made it ready (a part of a line,
+        -- or of a TLS record, does not); the others are ready.
+        do i over r[2]
+          o = asked[i]
+          if reading, o~isA(.TCPSocket) then do
+            if \o~readBusy then o~fillNow(.false)
+          end
+          else if at == .nil then flagged[i] = .true
+          else flagged[at[i]] = .true
+        end
+      end
+      otherwise
+        raise syntax 48.3 array(r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
+    end
+    ready = .array~new
+    do i = 1 to list~items
+      if flagged[i] == .true then ready~append(list[i])
+      else if list[i]~readyNow(mode) then ready~append(list[i])
+    end
+    if ready~items > 0 then return ready
+  end
+  return
+halted:
+  raise propagate
+
+
+/*============================================================================*/
+/* NetworkInterface: one of this machine's interfaces (Network~interfaces)    */
 /*============================================================================*/
 
 /* name (on Windows the friendly name, "Ethernet"), index, addresses (an
    Array of strings), up, loopback, multicast (.true or .false). The name,
    the index and each address are what MulticastSocket's joinGroup and
-   networkInterface take; string is the name. Made by Socket~interfaces. */
+   networkInterface take; string is the name. Made by Network~interfaces. */
 ::class NetworkInterface public
 ::attribute name get
 ::attribute index get
@@ -2933,7 +3010,7 @@ halted:
   return value
 
 -- The name of the argument a check is about, for 88.9xx: what, or, when
--- what is "value", the attribute who sets ("Socket~readTimeout=":
+-- what is "value", the attribute who sets ("TCPSocket~readTimeout=":
 -- readTimeout).
 ::routine argumentName
   use arg who, what

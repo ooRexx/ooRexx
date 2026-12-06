@@ -195,7 +195,7 @@ struct Sock : PeerCheck
     std::atomic<bool> closing{false};  // close has started (UDP: a recv it
                                        // wakes must not read as a datagram)
     bool connected = false;      // UDP: connect was made
-    // ServerSocket~receiveBufferSize and sendBufferSize, as set (0: not set):
+    // TCPServerSocket~receiveBufferSize and sendBufferSize, as set (0: not set):
     // for the sockets it accepts (macOS does not pass the listener's on).
     std::atomic<int> rcvSize{0};
     std::atomic<int> sndSize{0};
@@ -661,7 +661,7 @@ static void schSayGoodbye(Sock *s, Sch *c);
 #endif
 
 // How a socket is closed. CLOSE_NORMAL: TLS says goodbye, and the system
-// goes on sending what it has. CLOSE_ABORT (Socket~abort): the connection
+// goes on sending what it has. CLOSE_ABORT (TCPSocket~abort): the connection
 // is reset at once, nothing more is sent, not even TLS's goodbye.
 enum CloseMode { CLOSE_NORMAL, CLOSE_ABORT };
 
@@ -2636,7 +2636,7 @@ static RexxArrayObject schHandshakeStep(RexxMethodContext *context, Sock *s, dou
     }
 }
 
-// Socket~startTLS and TLSSocket with Schannel: the client's handshake.
+// TCPSocket~startTLS and TLSSocket with Schannel: the client's handshake.
 static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const char *host,
                                       RexxArrayObject trusted, const char *minVersion, double timeout)
 {
@@ -4020,7 +4020,7 @@ static RexxArrayObject tlsSend(RexxMethodContext *context, Sock *s, const char *
 
 
 /*----------------------------------------------------------------------------*/
-/* Socket                                                                     */
+/* TCPSocket                                                                  */
 /*----------------------------------------------------------------------------*/
 
 // A host's addresses are tried as RFC 8305 ("Happy Eyeballs") says, so that
@@ -4479,10 +4479,10 @@ static int addAddresses(Sock *s, const char *host, const char *port)
 // nConnect(host, port, timeout, list, localAddress, localPort): timeout < 0
 // means none (the system's). The Sock is made at once, without a socket;
 // see connectStep. list 1 (a collection given as the host: oosockets.cls,
-// Socket's init): host is several hosts separated by blanks, whose
+// TCPSocket's init): host is several hosts separated by blanks, whose
 // addresses are tried in the order given. localAddress "" and localPort 0:
 // the system's choice (P7); a localAddress that is a name: its first
-// address, as a ServerSocket's.
+// address, as a TCPServerSocket's.
 RexxMethod6(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout, int, list,
             CSTRING, localAddress, int, localPort)
 {
@@ -4569,7 +4569,7 @@ RexxMethod2(RexxArrayObject, socket_connect_more, CSELF, cself, double, timeout)
     return connectStep(context, s, timeout);
 }
 
-// nAdopt(pointer): a socket that ServerSocket~accept made.
+// nAdopt(pointer): a socket that TCPServerSocket~accept made.
 RexxMethod1(RexxObjectPtr, socket_adopt, POINTER, p)
 {
     setCself(context, (Sock *)p);
@@ -4873,7 +4873,7 @@ RexxMethod3(RexxArrayObject, socket_keep_option, CSELF, cself, CSTRING, which, i
     return statusResult(context, "OK");
 }
 
-// nLingerWait(timeout) (Socket~close with linger set, after nShutdown):
+// nLingerWait(timeout) (TCPSocket~close with linger set, after nShutdown):
 // waits until the peer has closed its end too, which it does after it has
 // read everything; what it still sends is read and dropped. "OK" (the end
 // of the stream), "TIMEOUT", "AGAIN" and the seconds left, or an error
@@ -4953,7 +4953,7 @@ RexxMethod2(RexxArrayObject, socket_linger_wait, CSELF, cself, double, timeout)
     }
 }
 
-// nAbort (Socket~abort): the connection is reset; see closeSock.
+// nAbort (TCPSocket~abort): the connection is reset; see closeSock.
 RexxMethod1(RexxObjectPtr, socket_abort, CSELF, cself)
 {
     (void)context;
@@ -4962,7 +4962,7 @@ RexxMethod1(RexxObjectPtr, socket_abort, CSELF, cself)
 }
 
 // nBufferSize(which, bytes): SO_RCVBUF ("R") or SO_SNDBUF ("S") of a
-// Socket, a ServerSocket or a UDPSocket. bytes > 0 sets it, -1 only asks.
+// TCPSocket, a TCPServerSocket or a UDPSocket. bytes > 0 sets it, -1 only asks.
 // Returns "OK" and the size the system says the buffer has now (not always
 // what was asked for: Linux doubles it, and every system has its limits).
 RexxMethod3(RexxArrayObject, sock_buffer_size, CSELF, cself, CSTRING, which, int, bytes)
@@ -4985,7 +4985,7 @@ RexxMethod3(RexxArrayObject, sock_buffer_size, CSELF, cself, CSTRING, which, int
         {
             setsockopt(helper, SOL_SOCKET, option, (const char *)&bytes, sizeof(bytes));
         }
-        // a ServerSocket's: see server_accept
+        // a TCPServerSocket's: see server_accept
         (option == SO_SNDBUF ? s->sndSize : s->rcvSize) = bytes;
     }
     int size = 0;
@@ -5001,7 +5001,7 @@ RexxMethod3(RexxArrayObject, sock_buffer_size, CSELF, cself, CSTRING, which, int
 /* option: the system's socket options by name                                */
 /*----------------------------------------------------------------------------*/
 
-// The options option(name [, value]) reaches (Socket, ServerSocket and
+// The options option(name [, value]) reaches (TCPSocket, TCPServerSocket and
 // UDPSocket), by the names the systems give them. Each is compiled in where
 // the system's headers have it; whether the system then takes it for a given
 // socket is the system's business (its error is reported).
@@ -5282,22 +5282,48 @@ static int setPair(sock_t fd, const OptPair &p, int value)
     return setsockopt(fd, p.level, p.option, (const char *)&value, sizeof(value)) == 0 ? 0 : lastError();
 }
 
-// nOptions (.Socket~options): a StringTable of every name of the table,
-// the same on every system, with the value the system gives the option of
-// a new socket: asked, at every call, of a scratch socket of each kind,
-// and taken from the first that answers, in the order TCP over IPv4, TCP
-// over IPv6, UDP over IPv4, UDP over IPv6. .nil: no socket of this system
-// (as it is configured) answers. The headers alone do not say: Windows'
+// nOptions(kind, first) (the classes' options, kind "TCP", "UDP" or
+// "MULTICAST"): a
+// StringTable of every name of the table, the same on every system, with
+// the value the system gives the option of a new socket of that kind:
+// asked, at every call, of a scratch socket over IPv4 and one over IPv6,
+// and taken from the first that answers, first "IPv4" or "IPv6" (a socket
+// made without an address is IPv6's, where there is IPv6: its
+// IPV6_UNICAST_HOPS is -1 on macOS and NetBSD, and 60 on Solaris, where
+// IPv4's IP_TTL is 64). .nil: no socket of this kind on
+// this system (as it is configured) answers (TCP_NODELAY on UDP). The headers alone do not say: Windows'
 // define SO_RCVLOWAT, which it does not have, and an older Windows 10 has
 // not the keep-alive options its SDK names. The names oosockets.cls
 // answers, SO_TYPE and SO_ERROR are .nil here: oosockets.cls sets them.
-RexxMethod0(RexxObjectPtr, socket_options)
+static void datagramBuffers(sock_t fd);
+
+RexxMethod2(RexxObjectPtr, socket_options, CSTRING, kind, CSTRING, first)
 {
-    sock_t scratch[4];
-    scratch[0] = socket(AF_INET, SOCK_STREAM, 0);
-    scratch[1] = socket(AF_INET6, SOCK_STREAM, 0);
-    scratch[2] = socket(AF_INET, SOCK_DGRAM, 0);
-    scratch[3] = socket(AF_INET6, SOCK_DGRAM, 0);
+    bool multicast = strcmp(kind, "MULTICAST") == 0;
+    int type = strcmp(kind, "TCP") == 0 ? SOCK_STREAM : SOCK_DGRAM;
+    bool six = strcmp(first, "IPv6") == 0;
+    sock_t scratch[2];
+    scratch[0] = socket(six ? AF_INET6 : AF_INET, type, 0);
+    scratch[1] = socket(six ? AF_INET : AF_INET6, type, 0);
+    for (sock_t fd : scratch)
+    {
+        if (fd != BAD_SOCKET && type == SOCK_DGRAM)
+        {
+            datagramBuffers(fd);          // as every UDP socket of ours
+        }
+    }
+    // A socket made without an address takes IPv6 and IPv4 (server_listen,
+    // openDatagram), except a MulticastSocket's split in two (MCAST_SPLIT).
+    if (six && scratch[0] != BAD_SOCKET)
+    {
+        int only6 = 0;
+#ifdef MCAST_SPLIT
+        only6 = multicast ? 1 : 0;
+#else
+        (void)multicast;
+#endif
+        setsockopt(scratch[0], IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&only6, sizeof(only6));
+    }
     RexxStringTableObject all = context->NewStringTable();
     for (const OptInfo &o : optionTable)
     {
@@ -5351,7 +5377,7 @@ RexxMethod0(RexxObjectPtr, socket_options)
 }
 
 // nOption(name, set, value): one option of the table, of the socket of a
-// Socket, a ServerSocket or a UDPSocket (sock_option), of a DTLSSocket or a
+// TCPSocket, a TCPServerSocket or a UDPSocket (sock_option), of a DTLSSocket or a
 // DTLSServerSocket (dtls_option). set 1: value is set first. Returns
 // "OK" and the value the system says the option has now; "UNKNOWN" (no such
 // name), "REXX" (oosockets.cls answers it), "READONLY" (it cannot be set),
@@ -5527,7 +5553,7 @@ RexxMethod1(RexxArrayObject, socket_shutdown, CSELF, cself)
     return statusResult(context, "OK");
 }
 
-// nClose: shared by Socket and ServerSocket. Closing twice is harmless.
+// nClose: shared by TCPSocket and TCPServerSocket. Closing twice is harmless.
 RexxMethod1(RexxObjectPtr, sock_close, CSELF, cself)
 {
     (void)context;
@@ -5587,7 +5613,7 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
     return r;
 }
 
-// Socket~resolve(host): the host's addresses as strings, IPv6 and IPv4,
+// Network~resolve(host): the host's addresses as strings, IPv6 and IPv4,
 // in the order the system gives them, without duplicates.
 RexxMethod1(RexxArrayObject, socket_resolve, CSTRING, host)
 {
@@ -5628,7 +5654,7 @@ RexxMethod1(RexxArrayObject, socket_resolve, CSTRING, host)
 }
 
 
-// Socket~hostName(address) (P10): the name of an address, by a reverse
+// Network~hostName(address) (P10): the name of an address, by a reverse
 // lookup (getnameinfo, NI_NAMEREQD). "OK" and the name; "OK" and the
 // address itself (as resolve writes it) when it has no name, as Java's
 // getCanonicalHostName; "BADADDRESS" when it is not an IP address; or the
@@ -5665,7 +5691,7 @@ RexxMethod1(RexxArrayObject, socket_hostname, CSTRING, address)
     return statusResult(context, "OK", context->String(name));
 }
 
-// Socket~canonicalName(host) (P10): the host's canonical name, as the
+// Network~canonicalName(host) (P10): the host's canonical name, as the
 // system's resolver gives it (getaddrinfo, AI_CANONNAME); the host itself
 // where the resolver gives none.
 RexxMethod1(RexxArrayObject, socket_canonname, CSTRING, host)
@@ -5708,7 +5734,7 @@ RexxMethod1(RexxArrayObject, socket_canonname, CSTRING, host)
 
 
 /*----------------------------------------------------------------------------*/
-/* ServerSocket                                                               */
+/* TCPServerSocket                                                            */
 /*----------------------------------------------------------------------------*/
 
 static int bindAndListen(sock_t fd, const struct sockaddr *sa, socklen_type len, int backlog)
@@ -5831,7 +5857,7 @@ RexxMethod3(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
     return errorResult(context, lastErr);
 }
 
-// nAccept(timeout): "OK" and a .Pointer for Socket's nAdopt, or
+// nAccept(timeout): "OK" and a .Pointer for TCPSocket's nAdopt, or
 // "TIMEOUT", or "AGAIN" and the seconds left, or an error.
 RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
 {
@@ -5854,7 +5880,7 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
         {
             prepareSocket(fd);
             setBlocking(fd, false);
-            // The sizes set on the ServerSocket: most systems give them to
+            // The sizes set on the TCPServerSocket: most systems give them to
             // the socket accepted, macOS gives it its own (measured, CI).
             int size = s->rcvSize;
             if (size > 0)
@@ -5926,7 +5952,7 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
 /* UDPSocket (UDP)                                                            */
 /*                                                                            */
 /* One socket, bound at creation. Without an address, IPv6 and IPv4 on one    */
-/* socket (IPv4 only where there is no IPv6), as ServerSocket. A host to      */
+/* socket (IPv4 only where there is no IPv6), as TCPServerSocket. A host to   */
 /* send to is resolved on every send; when it has IPv4 and IPv6 addresses,    */
 /* IPv4 is used if the socket takes it (as Java does by default), since UDP,  */
 /* unlike TCP, cannot try the next address when nobody answers.              */
@@ -9557,7 +9583,7 @@ RexxMethod1(RexxObjectPtr, dtls_free, CSELF, cself)
 }
 
 /*----------------------------------------------------------------------------*/
-/* Waiting on several sockets (Socket~select, readable)                       */
+/* Waiting on several sockets (Network~select, readable)                      */
 /*                                                                            */
 /* nPoll(objects, kinds, mode, timeout): which of the objects are ready, at   */
 /* the system. kinds has a letter for each object, "S" when its CSELF is a    */
@@ -9565,8 +9591,8 @@ RexxMethod1(RexxObjectPtr, dtls_free, CSELF, cself)
 /* connection to accept, a datagram) or "W" (it takes more data). Returns     */
 /* "OK", the indexes of the ready ones and the seconds left; "TIMEOUT";       */
 /* "AGAIN" and the seconds left (no wait is longer than SLICE_MS: see         */
-/* waitSlice); or an error. A Socket's own buffer and what TLS holds are      */
-/* oosockets.cls's to look at: a Socket reported here has something at the    */
+/* waitSlice); or an error. A TCPSocket's own buffer and what TLS holds are   */
+/* oosockets.cls's to look at: a TCPSocket reported here has something at the */
 /* system, which need not be a byte for the program yet (a part of a TLS      */
 /* record, say).                                                              */
 /*                                                                            */
