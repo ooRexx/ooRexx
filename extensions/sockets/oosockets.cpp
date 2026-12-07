@@ -186,6 +186,49 @@ struct Sch;                      // a Schannel connection (see "Schannel")
 struct SchCred;                  // Schannel's credentials
 #endif
 
+// Lookups (P21): see "Lookups" below.
+// One address a lookup found.
+struct Found
+{
+    int family;
+    int socktype;
+    int protocol;
+    struct sockaddr_storage addr;
+    socklen_type len;
+};
+
+// The question of a lookup.
+struct Question
+{
+    bool reverse = false;              // getnameinfo of sa; else getaddrinfo
+    bool hasHost = false;
+    bool hasPort = false;
+    std::string host;
+    std::string port;
+    int socktype = 0;
+    int protocol = 0;
+    int flags = 0;
+    bool retryPlain = false;           // without AI_ADDRCONFIG if nothing is found with it
+    struct sockaddr_storage sa;
+    socklen_type saLen = 0;
+    int delayMs = 0;                   // the tests': see lookupTestDelay
+};
+
+struct Lookup
+{
+    Question q;
+    // the answer: written by the lookup's thread before done is set, and
+    // only read from then on
+    int rc = 0;                        // getaddrinfo's, or getnameinfo's
+    std::vector<Found> found;
+    std::string canonical;             // with AI_CANONNAME
+    std::string name;                  // reverse
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+    std::chrono::steady_clock::time_point doneAt;
+};
+
 struct Sock : PeerCheck
 {
     sock_t fd;
@@ -229,6 +272,14 @@ struct Sock : PeerCheck
     bool filter = false;
     std::vector<std::string> groups;
     // TCP connect in progress (socket_connect, socket_connect_more)
+    bool lookingUp = false;            // the hosts are still being looked up (connectLookups)
+    bool hostList = false;             // several hosts, tried in the order given
+    std::vector<Question> hostQs;      // their lookups, and the local address's
+    std::vector<std::shared_ptr<Lookup> > hostAs;
+    bool hasLocalQ = false;
+    Question localQ;
+    std::shared_ptr<Lookup> localA;
+    std::string localName;
     std::vector<struct sockaddr_storage> addrs;
     std::vector<socklen_type> addrLens;
     size_t nextAddr = 0;
@@ -624,6 +675,322 @@ static double secondsLeft(bool hasDeadline, Clock::time_point deadline)
     }
     double left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count() / 1000.0;
     return left < 0 ? 0 : left;
+}
+
+/*----------------------------------------------------------------------------*/
+/* Lookups (P21)                                                              */
+/*                                                                            */
+/* getaddrinfo and getnameinfo cannot be limited or interrupted: a name whose */
+/* servers do not answer keeps them for as long as the system's resolver      */
+/* goes on trying (five seconds an attempt on Linux, several attempts), and   */
+/* a HALT is not seen meanwhile (see "HALT"). So a lookup that may ask the    */
+/* network is made in a thread of its own, and the native method that needs   */
+/* its answer waits for it a slice at a time, as for a socket: it answers     */
+/* "LOOKUP" (or "AGAIN") and is called again with the same arguments, and     */
+/* finds the lookup it started in the table below, by its question. A lookup  */
+/* nobody waits for any more (a timeout, a HALT) ends on its own; the same    */
+/* question asked meanwhile joins it. What never asks the network is          */
+/* answered at once, without a thread: an address, or no host at all.         */
+/*----------------------------------------------------------------------------*/
+
+// The lookups under way, and those just answered, by their question.
+static std::mutex lookupsMu;
+static std::map<std::string, std::shared_ptr<Lookup> > lookups;
+static std::atomic<int> lookupThreads{0};
+// More lookups than this at a time are refused (EAI_AGAIN): each has a
+// thread, and the threads of lookups that were given up are still there.
+static const int MAX_LOOKUPS = 64;
+// An answer is good for the same question for this long: a native method
+// that is called again finds the answer of the lookup it waited for (and
+// one that asks twice, as DTLS's, asks the network once); a burst of
+// datagrams sent to a name is one lookup, not a thread for each.
+static const int LOOKUP_KEEP_MS = 1000;
+
+// The question, asked: this is where a lookup waits.
+static void lookupRun(Lookup &l)
+{
+    if (l.q.reverse)
+    {
+        char name[NI_MAXHOST] = "";
+        l.rc = getnameinfo((const struct sockaddr *)&l.q.sa, l.q.saLen, name, sizeof(name), nullptr, 0, NI_NAMEREQD);
+        if (l.rc == 0)
+        {
+            l.name = name;
+        }
+        return;
+    }
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = l.q.socktype;
+    hints.ai_protocol = l.q.protocol;
+    hints.ai_flags = l.q.flags;
+    const char *host = l.q.hasHost ? l.q.host.c_str() : nullptr;
+    const char *port = l.q.hasPort ? l.q.port.c_str() : nullptr;
+    struct addrinfo *list = nullptr;
+    int rc = getaddrinfo(host, port, &hints, &list);
+    if (l.q.retryPlain && (rc == EAI_NONAME || rc == EAI_AGAIN || rc == EAI_FAIL
+#ifdef EAI_ADDRFAMILY
+        || rc == EAI_ADDRFAMILY
+#endif
+       ))
+    {
+        // AI_ADDRCONFIG hides loopback addresses on a machine with no other
+        // address of that family; try again without it.
+        hints.ai_flags = l.q.flags & ~AI_ADDRCONFIG;
+        list = nullptr;
+        int rc2 = getaddrinfo(host, port, &hints, &list);
+        if (rc2 == 0)
+        {
+            rc = 0;
+        }
+    }
+    if (rc == 0)
+    {
+        for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
+        {
+            if (ai->ai_addr == nullptr || ai->ai_addrlen > sizeof(struct sockaddr_storage))
+            {
+                continue;
+            }
+            Found f;
+            f.family = ai->ai_family;
+            f.socktype = ai->ai_socktype;
+            f.protocol = ai->ai_protocol;
+            memset(&f.addr, 0, sizeof(f.addr));
+            memcpy(&f.addr, ai->ai_addr, ai->ai_addrlen);
+            f.len = (socklen_type)ai->ai_addrlen;
+            l.found.push_back(f);
+        }
+        if (list != nullptr && list->ai_canonname != nullptr)
+        {
+            l.canonical = list->ai_canonname;
+        }
+        if (list != nullptr)
+        {
+            freeaddrinfo(list);
+        }
+    }
+    l.rc = rc;
+}
+
+static void lookupThread(std::shared_ptr<Lookup> l)
+{
+    if (l->q.delayMs > 0)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(l->q.delayMs));
+    }
+    lookupRun(*l);
+    {
+        std::lock_guard<std::mutex> guard(l->mu);
+        l->done = true;
+        l->doneAt = Clock::now();
+    }
+    l->cv.notify_all();
+    lookupThreads--;
+}
+
+// A lookup's thread may outlive the interpreter that started it (a program
+// that embeds ooRexx and ends it while a lookup that was given up still
+// waits): the library stays in memory from the first thread on.
+static void keepLibraryLoaded()
+{
+    static std::atomic<bool> kept{false};
+    if (kept.exchange(true))
+    {
+        return;
+    }
+#ifdef _WIN32
+    HMODULE h = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       (LPCSTR)&lookupThreads, &h);
+#else
+    Dl_info info;
+    if (dladdr((void *)&lookupThreads, &info) != 0 && info.dli_fname != nullptr)
+    {
+        dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
+    }
+#endif
+}
+
+// OOSOCKETS_TEST_LOOKUP_DELAY: for the tests only, the milliseconds a lookup
+// that has a thread waits before it asks, so that a slow lookup can be had
+// on any machine ("localhost" takes no time).
+static int lookupTestDelay()
+{
+    char buf[32] = "";
+#ifdef _WIN32
+    DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_LOOKUP_DELAY", buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf))
+    {
+        return 0;
+    }
+#else
+    const char *v = getenv("OOSOCKETS_TEST_LOOKUP_DELAY");
+    if (v == nullptr || strlen(v) >= sizeof(buf))
+    {
+        return 0;
+    }
+    strcpy(buf, v);
+#endif
+    int ms = atoi(buf);
+    return ms > 0 && ms <= 60000 ? ms : 0;
+}
+
+// One step of a lookup, SLICE_MS at most (no wait at all if wait is false):
+// 1 answered (out has the answer: rc, found, canonical, name); 2 not yet,
+// to be called again with the same question; 0 the deadline came.
+static int lookupStep(const Question &question, bool wait, bool hasDeadline, Clock::time_point deadline,
+                      std::shared_ptr<Lookup> &out)
+{
+    std::shared_ptr<Lookup> l = std::make_shared<Lookup>();
+    l->q = question;
+    const Question &q = l->q;
+    if (!q.reverse)
+    {
+        // What asks nobody: no host, or an address.
+        if (!q.hasHost)
+        {
+            lookupRun(*l);
+            out = l;
+            return 1;
+        }
+        Lookup n;
+        n.q = q;
+        n.q.flags = (q.flags | AI_NUMERICHOST) & ~(AI_ADDRCONFIG | AI_CANONNAME);
+        n.q.retryPlain = false;
+        lookupRun(n);
+        if (n.rc == 0)
+        {
+            l->rc = 0;
+            l->found = n.found;
+            out = l;
+            return 1;
+        }
+    }
+    l->q.delayMs = lookupTestDelay();
+    std::string key = (q.reverse ? "R" : "A");
+    if (q.reverse)
+    {
+        key += std::to_string(q.delayMs) + ",";
+        key.append((const char *)&q.sa, sizeof(q.sa));
+    }
+    else
+    {
+        key += std::to_string(q.socktype) + "," + std::to_string(q.protocol) + "," + std::to_string(q.flags) + "," +
+               (q.retryPlain ? "1" : "0") + "," + std::to_string(q.delayMs) + "," + q.port + "," +
+               (q.hasPort ? "1" : "0") + "," + q.host;
+    }
+    {
+        std::lock_guard<std::mutex> guard(lookupsMu);
+        Clock::time_point now = Clock::now();
+        for (auto it = lookups.begin(); it != lookups.end(); )
+        {
+            bool stale;
+            {
+                std::lock_guard<std::mutex> g2(it->second->mu);
+                stale = it->second->done && now - it->second->doneAt > std::chrono::milliseconds(LOOKUP_KEEP_MS);
+            }
+            if (stale)
+            {
+                it = lookups.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        auto at = lookups.find(key);
+        if (at != lookups.end())
+        {
+            l = at->second;
+        }
+        else
+        {
+            if (lookupThreads >= MAX_LOOKUPS)
+            {
+                l->rc = EAI_AGAIN;
+                out = l;
+                return 1;
+            }
+            keepLibraryLoaded();
+            lookupThreads++;
+            bool started = true;
+            try
+            {
+                std::thread(lookupThread, l).detach();
+            }
+            catch (...)
+            {
+                started = false;
+            }
+            if (!started)
+            {
+                // No thread to be had: as before P21, in this one.
+                lookupThreads--;
+                lookupRun(*l);
+                out = l;
+                return 1;
+            }
+            lookups[key] = l;
+        }
+    }
+    bool done;
+    {
+        std::unique_lock<std::mutex> lock(l->mu);
+        if (!l->done && wait)
+        {
+            int ms = msLeft(hasDeadline, deadline);
+            if (ms < 0 || ms > SLICE_MS)
+            {
+                ms = SLICE_MS;
+            }
+            l->cv.wait_for(lock, std::chrono::milliseconds(ms), [&l] { return l->done; });
+        }
+        done = l->done;
+    }
+    if (done)
+    {
+        out = l;                       // it stays in the table: see LOOKUP_KEEP_MS
+        return 1;
+    }
+    if (hasDeadline && Clock::now() >= deadline)
+    {
+        return 0;
+    }
+    return 2;
+}
+
+// The question of a getaddrinfo. host nullptr: none (with AI_PASSIVE, every
+// address).
+static Question addressQuestion(const char *host, const char *port, int socktype, int protocol, int flags,
+                                bool retryPlain = false)
+{
+    Question q;
+    memset(&q.sa, 0, sizeof(q.sa));
+    q.hasHost = host != nullptr;
+    q.host = host != nullptr ? host : "";
+    q.hasPort = port != nullptr;
+    q.port = port != nullptr ? port : "";
+    q.socktype = socktype;
+    q.protocol = protocol;
+    q.flags = flags;
+    q.retryPlain = retryPlain;
+    return q;
+}
+
+// What a function that answers with an error code answers while its lookup
+// is under way (no system's error and no getaddrinfo's is this number).
+static const int LOOKUP_PENDING = -21212121;
+
+// "LOOKUP": the native method is to be called again with the same
+// arguments (and, where it has one, the timeout that is left).
+static RexxArrayObject lookupAgain(RexxMethodContext *context, bool hasDeadline, Clock::time_point deadline)
+{
+    RexxArrayObject r = context->NewArray(2);
+    context->ArrayAppendString(r, "LOOKUP", 6);
+    context->ArrayAppend(r, context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+    return r;
 }
 
 // An address as text: IPv6 as "::1", IPv4-mapped IPv6 as plain IPv4.
@@ -4641,13 +5008,129 @@ static void endAttempts(Sock *s, sock_t keep = BAD_SOCKET)
     s->trying.clear();
 }
 
+// The first part of a connect (P21): the hosts' addresses, and the local
+// address's, looked up at the same time, a slice at a time, within the
+// connect's deadline. NULLOBJECT when the Sock has its addresses; else
+// "AGAIN" and the seconds left, "TIMEOUT", or a lookup's error.
+static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool hasDeadline,
+                                      Clock::time_point deadline)
+{
+    // Every lookup is started (or looked at); the first one still under way
+    // is waited for.
+    bool waited = false;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        bool pending = false;
+        if (s->hasLocalQ && !s->localA)
+        {
+            int st = lookupStep(s->localQ, pass == 1 && !waited, hasDeadline, deadline, s->localA);
+            waited = waited || pass == 1;
+            if (st == 0)
+            {
+                return statusResult(context, "TIMEOUT");
+            }
+            pending = pending || st != 1;
+        }
+        for (size_t i = 0; i < s->hostQs.size(); i++)
+        {
+            if (s->hostAs[i])
+            {
+                continue;
+            }
+            bool wait = pass == 1 && !waited;
+            int st = lookupStep(s->hostQs[i], wait, hasDeadline, deadline, s->hostAs[i]);
+            waited = waited || wait;
+            if (st == 0)
+            {
+                return statusResult(context, "TIMEOUT");
+            }
+            pending = pending || st != 1;
+        }
+        if (!pending)
+        {
+            break;
+        }
+        if (pass == 1)
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+    }
+    s->lookingUp = false;
+    if (s->hasLocalQ)
+    {
+        if (s->localA->rc != 0 || s->localA->found.empty())
+        {
+            // "local address <it>: unknown host", not the host's error
+            RexxArrayObject r = gaiErrorResult(context, s->localA->rc != 0 ? s->localA->rc : EAI_NONAME);
+            std::string text = std::string("local address ") + s->localName + ": " +
+                context->ObjectToStringValue(context->ArrayAt(r, 2));
+            context->ArrayPut(r, context->String(text.c_str(), text.size()), 2);
+            return r;
+        }
+        const Found &la = s->localA->found[0];
+        memset(&s->local, 0, sizeof(s->local));
+        memcpy(&s->local, &la.addr, la.len);
+        s->localFamily = la.family;
+    }
+    // A list of servers to fall back on (Rony, 4/12/2026, R13): an entry
+    // that cannot be looked up is skipped. Its error counts only when no
+    // entry has an address: it comes after every connection error
+    // (connectRank), and of the lookups the first entry's.
+    int rc = 0;
+    for (size_t i = 0; i < s->hostAs.size(); i++)
+    {
+        const Lookup &a = *s->hostAs[i];
+        if (a.rc != 0)
+        {
+            if (rc == 0)
+            {
+                rc = a.rc;
+            }
+            continue;
+        }
+        for (const Found &f : a.found)
+        {
+            s->addrs.push_back(f.addr);
+            s->addrLens.push_back(f.len);
+        }
+    }
+    if (!s->addrs.empty())
+    {
+        rc = 0;
+    }
+    else if (rc == 0)
+    {
+        rc = EAI_NONAME;
+    }
+    s->hostAs.clear();
+    s->localA.reset();
+    if (rc != 0)
+    {
+        return gaiErrorResult(context, rc);
+    }
+    if (!s->hostList)
+    {
+        interleave(s->addrs, s->addrLens);
+    }
+    return NULLOBJECT;
+}
+
 // One step of a connect, SLICE_MS at most: "OK" (the Sock has its socket),
 // "AGAIN" and the seconds left, "TIMEOUT" (the deadline is for the whole
-// connect), or the error of the address that got furthest (connectFailed).
+// connect, the lookups of its names included), or the error of the address
+// that got furthest (connectFailed).
 static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double timeout)
 {
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    if (s->lookingUp)
+    {
+        RexxArrayObject r = connectLookups(context, s, hasDeadline, deadline);
+        if (r != NULLOBJECT)
+        {
+            return r;
+        }
+    }
     Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
     for (;;)
     {
@@ -4859,57 +5342,14 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
     }
 }
 
-// The addresses of host (a name or an address) and port, added to the Sock's.
-// 0, or getaddrinfo's error.
-static int addAddresses(Sock *s, const char *host, const char *port)
-{
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-    hints.ai_flags = AI_ADDRCONFIG;
-
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(host, port, &hints, &list);
-    if (rc == EAI_NONAME || rc == EAI_AGAIN || rc == EAI_FAIL
-#ifdef EAI_ADDRFAMILY
-        || rc == EAI_ADDRFAMILY
-#endif
-       )
-    {
-        // AI_ADDRCONFIG hides loopback addresses on a machine with no other
-        // address of that family; try again without it.
-        hints.ai_flags = 0;
-        int rc2 = getaddrinfo(host, port, &hints, &list);
-        if (rc2 == 0)
-        {
-            rc = 0;
-        }
-    }
-    if (rc != 0)
-    {
-        return rc;
-    }
-    for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
-    {
-        struct sockaddr_storage ss;
-        memset(&ss, 0, sizeof(ss));
-        memcpy(&ss, ai->ai_addr, ai->ai_addrlen);
-        s->addrs.push_back(ss);
-        s->addrLens.push_back((socklen_type)ai->ai_addrlen);
-    }
-    freeaddrinfo(list);
-    return 0;
-}
-
 // nConnect(host, port, timeout, list, localAddress, localPort): timeout < 0
 // means none (the system's). The Sock is made at once, without a socket;
 // see connectStep. list 1 (a collection given as the host: oosockets.cls,
 // TCPSocket's init): host is several hosts separated by blanks, whose
 // addresses are tried in the order given. localAddress "" and localPort 0:
 // the system's choice (P7); a localAddress that is a name: its first
-// address, as a TCPServerSocket's.
+// address, as a TCPServerSocket's. The names are looked up by connectStep,
+// within the timeout (P21: connectLookups).
 RexxMethod6(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, double, timeout, int, list,
             CSTRING, localAddress, int, localPort)
 {
@@ -4917,36 +5357,13 @@ RexxMethod6(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
     s->localPort = localPort;
     if (*localAddress != '\0')
     {
-        struct addrinfo hints;
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        hints.ai_protocol = IPPROTO_TCP;
-        hints.ai_flags = AI_PASSIVE;
-        struct addrinfo *la = nullptr;
-        int lrc = getaddrinfo(localAddress, nullptr, &hints, &la);
-        if (lrc != 0)
-        {
-            // "local address <it>: unknown host", not the host's error
-            delete s;
-            RexxArrayObject r = gaiErrorResult(context, lrc);
-            std::string text = std::string("local address ") + localAddress + ": " +
-                context->ObjectToStringValue(context->ArrayAt(r, 2));
-            context->ArrayPut(r, context->String(text.c_str(), text.size()), 2);
-            return r;
-        }
-        memset(&s->local, 0, sizeof(s->local));
-        memcpy(&s->local, la->ai_addr, la->ai_addrlen);
-        s->localFamily = la->ai_family;
-        freeaddrinfo(la);
+        s->hasLocalQ = true;
+        s->localName = localAddress;
+        s->localQ = addressQuestion(localAddress, nullptr, SOCK_STREAM, IPPROTO_TCP, AI_PASSIVE);
     }
-    int rc = 0;
+    s->hostList = list != 0;
     if (list)
     {
-        // A list of servers to fall back on (Rony, 4/12/2026, R13): an
-        // entry that cannot be looked up is skipped. Its error counts only
-        // when no entry has an address: it comes after every connection
-        // error (connectRank), and of the lookups the first entry's.
         std::string all = host;
         size_t at = 0;
         while (at < all.size())
@@ -4958,29 +5375,18 @@ RexxMethod6(RexxArrayObject, socket_connect, CSTRING, host, CSTRING, port, doubl
             }
             if (end > at)
             {
-                int e = addAddresses(s, all.substr(at, end - at).c_str(), port);
-                if (rc == 0)
-                {
-                    rc = e;
-                }
+                s->hostQs.push_back(addressQuestion(all.substr(at, end - at).c_str(), port, SOCK_STREAM,
+                                                    IPPROTO_TCP, AI_ADDRCONFIG, true));
             }
             at = end + 1;
-        }
-        if (!s->addrs.empty())
-        {
-            rc = 0;
         }
     }
     else
     {
-        rc = addAddresses(s, host, port);
-        interleave(s->addrs, s->addrLens);
+        s->hostQs.push_back(addressQuestion(host, port, SOCK_STREAM, IPPROTO_TCP, AI_ADDRCONFIG, true));
     }
-    if (rc != 0)
-    {
-        delete s;
-        return gaiErrorResult(context, rc);
-    }
+    s->hostAs.resize(s->hostQs.size());
+    s->lookingUp = true;
     setCself(context, s);
     return connectStep(context, s, timeout);
 }
@@ -6051,28 +6457,45 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
     return r;
 }
 
-// Network~resolve(host): the host's addresses as strings, IPv6 and IPv4,
-// in the order the system gives them, without duplicates.
-RexxMethod1(RexxArrayObject, socket_resolve, CSTRING, host)
+// What a lookup's step says when it has no answer: "TIMEOUT", or "LOOKUP"
+// and the seconds left (the method is called again with them).
+static RexxArrayObject lookupWaits(RexxMethodContext *context, int step, bool hasDeadline,
+                                   Clock::time_point deadline)
 {
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(host, nullptr, &hints, &list);
-    if (rc != 0)
+    if (step == 0)
     {
-        return gaiErrorResult(context, rc);
+        return statusResult(context, "TIMEOUT");
+    }
+    return lookupAgain(context, hasDeadline, deadline);
+}
+
+// Network~resolve(host [, timeout]): the host's addresses as strings, IPv6
+// and IPv4, in the order the system gives them, without duplicates.
+// timeout < 0: none. "OK" and the addresses; "LOOKUP" and the seconds left
+// (to be called again with them: P21, see "Lookups"); "TIMEOUT"; or the
+// lookup's error.
+RexxMethod2(RexxArrayObject, socket_resolve, CSTRING, host, double, timeout)
+{
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    std::shared_ptr<Lookup> list;
+    int step = lookupStep(addressQuestion(host, nullptr, SOCK_STREAM, IPPROTO_TCP, 0), true, hasDeadline, deadline,
+                          list);
+    if (step != 1)
+    {
+        return lookupWaits(context, step, hasDeadline, deadline);
+    }
+    if (list->rc != 0)
+    {
+        return gaiErrorResult(context, list->rc);
     }
     RexxArrayObject addrs = context->NewArray(4);
     std::vector<std::string> seen;
-    for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
+    for (const Found &ai : list->found)
     {
         std::string text;
         int port;
-        addressText(ai->ai_addr, text, port);
+        addressText((const struct sockaddr *)&ai.addr, text, port);
         bool dup = text.empty();
         for (auto &t : seen)
         {
@@ -6087,17 +6510,16 @@ RexxMethod1(RexxArrayObject, socket_resolve, CSTRING, host)
             context->ArrayAppendString(addrs, text.c_str(), text.size());
         }
     }
-    freeaddrinfo(list);
     return statusResult(context, "OK", addrs);
 }
 
 
-// Network~hostName(address) (P10): the name of an address, by a reverse
-// lookup (getnameinfo, NI_NAMEREQD). "OK" and the name; "OK" and the
-// address itself (as resolve writes it) when it has no name, as Java's
-// getCanonicalHostName; "BADADDRESS" when it is not an IP address; or the
-// lookup's error.
-RexxMethod1(RexxArrayObject, socket_hostname, CSTRING, address)
+// Network~hostName(address [, timeout]) (P10): the name of an address, by a
+// reverse lookup (getnameinfo, NI_NAMEREQD). "OK" and the name; "OK" and
+// the address itself (as resolve writes it) when it has no name, as Java's
+// getCanonicalHostName; "BADADDRESS" when it is not an IP address;
+// "LOOKUP" and "TIMEOUT" as resolve; or the lookup's error.
+RexxMethod2(RexxArrayObject, socket_hostname, CSTRING, address, double, timeout)
 {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
@@ -6111,9 +6533,21 @@ RexxMethod1(RexxArrayObject, socket_hostname, CSTRING, address)
     std::string text;
     int port;
     addressText(list->ai_addr, text, port);
-    char name[NI_MAXHOST];
-    int rc = getnameinfo(list->ai_addr, (socklen_type)list->ai_addrlen, name, sizeof(name), nullptr, 0, NI_NAMEREQD);
+    Question q;
+    q.reverse = true;
+    memset(&q.sa, 0, sizeof(q.sa));
+    memcpy(&q.sa, list->ai_addr, list->ai_addrlen);
+    q.saLen = (socklen_type)list->ai_addrlen;
     freeaddrinfo(list);
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    std::shared_ptr<Lookup> found;
+    int step = lookupStep(q, true, hasDeadline, deadline, found);
+    if (step != 1)
+    {
+        return lookupWaits(context, step, hasDeadline, deadline);
+    }
+    int rc = found->rc;
     if (rc == EAI_NONAME
 #if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
         || rc == EAI_NODATA
@@ -6126,13 +6560,13 @@ RexxMethod1(RexxArrayObject, socket_hostname, CSTRING, address)
     {
         return gaiErrorResult(context, rc);
     }
-    return statusResult(context, "OK", context->String(name));
+    return statusResult(context, "OK", context->String(found->name.c_str(), found->name.size()));
 }
 
-// Network~canonicalName(host) (P10): the host's canonical name, as the
-// system's resolver gives it (getaddrinfo, AI_CANONNAME); the host itself
-// where the resolver gives none.
-RexxMethod1(RexxArrayObject, socket_canonname, CSTRING, host)
+// Network~canonicalName(host [, timeout]) (P10): the host's canonical name,
+// as the system's resolver gives it (getaddrinfo, AI_CANONNAME); the host
+// itself where the resolver gives none. "LOOKUP" and "TIMEOUT" as resolve.
+RexxMethod2(RexxArrayObject, socket_canonname, CSTRING, host, double, timeout)
 {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
@@ -6154,19 +6588,20 @@ RexxMethod1(RexxArrayObject, socket_canonname, CSTRING, host)
             return statusResult(context, "OK", context->String(text.c_str(), text.size()));
         }
     }
-    list = nullptr;
-    hints.ai_flags = AI_CANONNAME;
-    int rc = getaddrinfo(host, nullptr, &hints, &list);
-    if (rc != 0)
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    std::shared_ptr<Lookup> found;
+    int step = lookupStep(addressQuestion(host, nullptr, SOCK_STREAM, IPPROTO_TCP, AI_CANONNAME), true, hasDeadline,
+                          deadline, found);
+    if (step != 1)
     {
-        return gaiErrorResult(context, rc);
+        return lookupWaits(context, step, hasDeadline, deadline);
     }
-    std::string name = host;
-    if (list != nullptr && list->ai_canonname != nullptr && *list->ai_canonname != '\0')
+    if (found->rc != 0)
     {
-        name = list->ai_canonname;
+        return gaiErrorResult(context, found->rc);
     }
-    freeaddrinfo(list);
+    std::string name = found->canonical.empty() ? std::string(host) : found->canonical;
     return statusResult(context, "OK", context->String(name.c_str(), name.size()));
 }
 
@@ -6258,32 +6693,31 @@ RexxMethod3(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
         return statusResult(context, "OK");
     }
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-    hints.ai_flags = AI_PASSIVE;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(address, port, &hints, &list);
-    if (rc != 0)
+    // An address that is a name is looked up a slice at a time: "LOOKUP",
+    // and the method is called again (see "Lookups").
+    std::shared_ptr<Lookup> found;
+    if (lookupStep(addressQuestion(address, port, SOCK_STREAM, IPPROTO_TCP, AI_PASSIVE), true, false,
+                   Clock::time_point(), found) != 1)
     {
-        return gaiErrorResult(context, rc);
+        return lookupAgain(context, false, Clock::time_point());
+    }
+    if (found->rc != 0)
+    {
+        return gaiErrorResult(context, found->rc);
     }
     int lastErr = 0;
-    for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
+    for (const Found &ai : found->found)
     {
-        sock_t fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        sock_t fd = socket(ai.family, ai.socktype, ai.protocol);
         if (fd == BAD_SOCKET)
         {
             lastErr = lastError();
             continue;
         }
         prepareSocket(fd);
-        int err = bindAndListen(fd, ai->ai_addr, (socklen_type)ai->ai_addrlen, backlog);
+        int err = bindAndListen(fd, (const struct sockaddr *)&ai.addr, ai.len, backlog);
         if (err == 0)
         {
-            freeaddrinfo(list);
             setBlocking(fd, false);
             setCself(context, new Sock(fd));
             return statusResult(context, "OK");
@@ -6291,7 +6725,6 @@ RexxMethod3(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
         lastErr = err;
         closesock(fd);
     }
-    freeaddrinfo(list);
     return errorResult(context, lastErr);
 }
 
@@ -6475,7 +6908,8 @@ static int bindDatagram(sock_t fd, const struct sockaddr *sa, socklen_type len, 
 // A bound UDP socket: on port, address "" meaning every address (IPv6 and
 // IPv4 on one socket, IPv4 alone where there is no IPv6; v6only: the socket
 // of IPv6 takes no IPv4, see MCAST_SPLIT). 0 and the socket in fd; or an
-// error code (a getaddrinfo one if gai is set).
+// error code (a getaddrinfo one if gai is set; LOOKUP_PENDING, with gai set,
+// while the address, a name, is being looked up: see "Lookups").
 static int openDatagram(const char *port, const char *address, bool shared, bool v6only, sock_t &out, bool &gai)
 {
     gai = false;
@@ -6531,40 +6965,37 @@ static int openDatagram(const char *port, const char *address, bool shared, bool
         return 0;
     }
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    hints.ai_flags = AI_PASSIVE;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(address, port, &hints, &list);
-    if (rc != 0)
+    std::shared_ptr<Lookup> found;
+    if (lookupStep(addressQuestion(address, port, SOCK_DGRAM, IPPROTO_UDP, AI_PASSIVE), true, false,
+                   Clock::time_point(), found) != 1)
     {
         gai = true;
-        return rc;
+        return LOOKUP_PENDING;
+    }
+    if (found->rc != 0)
+    {
+        gai = true;
+        return found->rc;
     }
     int lastErr = 0;
-    for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
+    for (const Found &ai : found->found)
     {
-        sock_t fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        sock_t fd = socket(ai.family, ai.socktype, ai.protocol);
         if (fd == BAD_SOCKET)
         {
             lastErr = lastError();
             continue;
         }
         prepareSocket(fd);
-        int err = bindDatagram(fd, ai->ai_addr, (socklen_type)ai->ai_addrlen, shared);
+        int err = bindDatagram(fd, (const struct sockaddr *)&ai.addr, ai.len, shared);
         if (err == 0)
         {
-            freeaddrinfo(list);
             out = fd;
             return 0;
         }
         lastErr = err;
         closesock(fd);
     }
-    freeaddrinfo(list);
     return lastErr;
 }
 
@@ -6739,6 +7170,10 @@ RexxMethod3(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
     for (int attempt = 0; ; attempt++)
     {
         int err = openDatagram(port, address, shared != 0, split, fd, gai);
+        if (gai && err == LOOKUP_PENDING)
+        {
+            return lookupAgain(context, false, Clock::time_point());
+        }
         if (err != 0)
         {
             return gai ? gaiErrorResult(context, err) : errorResult(context, err);
@@ -6786,7 +7221,8 @@ RexxMethod3(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
 
 // The address to send to (or connect to): host and port resolved, in the
 // form the socket takes (IPv4 as ::ffff:a.b.c.d on an IPv6 socket that
-// takes IPv4). Returns nullptr and fills to/len, or an error result.
+// takes IPv4). Returns nullptr and fills to/len, or an error result, or
+// "LOOKUP" while a name is being looked up.
 static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const char *host, const char *port,
                                       struct sockaddr_storage &to, socklen_type &toLen)
 {
@@ -6806,27 +7242,28 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
         takes4 = v6only == 0;
     }
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(host, port, &hints, &list);
-    if (rc != 0)
+    // A name is looked up a slice at a time: "LOOKUP", and the method is
+    // called again (see "Lookups").
+    std::shared_ptr<Lookup> list;
+    if (lookupStep(addressQuestion(host, port, SOCK_DGRAM, IPPROTO_UDP, 0), true, false, Clock::time_point(),
+                   list) != 1)
     {
-        return gaiErrorResult(context, rc);
+        return lookupAgain(context, false, Clock::time_point());
     }
-    struct addrinfo *v4 = nullptr, *v6 = nullptr;
-    for (struct addrinfo *ai = list; ai != nullptr; ai = ai->ai_next)
+    if (list->rc != 0)
     {
-        if (ai->ai_family == AF_INET && v4 == nullptr)
+        return gaiErrorResult(context, list->rc);
+    }
+    const Found *v4 = nullptr, *v6 = nullptr;
+    for (const Found &ai : list->found)
+    {
+        if (ai.family == AF_INET && v4 == nullptr)
         {
-            v4 = ai;
+            v4 = &ai;
         }
-        if (ai->ai_family == AF_INET6 && v6 == nullptr)
+        if (ai.family == AF_INET6 && v6 == nullptr)
         {
-            v6 = ai;
+            v6 = &ai;
         }
     }
     memset(&to, 0, sizeof(to));
@@ -6839,12 +7276,12 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
 #endif
     if (v4 != nullptr && asIPv4)
     {
-        memcpy(&to, v4->ai_addr, v4->ai_addrlen);
-        toLen = (socklen_type)v4->ai_addrlen;
+        memcpy(&to, &v4->addr, v4->len);
+        toLen = v4->len;
     }
     else if (v4 != nullptr && takes4)
     {
-        const struct sockaddr_in *a = (const struct sockaddr_in *)v4->ai_addr;
+        const struct sockaddr_in *a = (const struct sockaddr_in *)&v4->addr;
         struct sockaddr_in6 *m = (struct sockaddr_in6 *)&to;
         m->sin6_family = AF_INET6;
         m->sin6_port = a->sin_port;
@@ -6856,14 +7293,13 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
     }
     else if (v6 != nullptr && takes6)
     {
-        memcpy(&to, v6->ai_addr, v6->ai_addrlen);
-        toLen = (socklen_type)v6->ai_addrlen;
+        memcpy(&to, &v6->addr, v6->len);
+        toLen = v6->len;
     }
     else
     {
         found = false;
     }
-    freeaddrinfo(list);
     if (!found)
     {
 #ifdef _WIN32
@@ -7859,16 +8295,17 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
     {
         return closedResult(context);
     }
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(group, nullptr, &hints, &list);
-    if (rc != 0)
+    // A group given by name is looked up a slice at a time: "LOOKUP", and
+    // the method is called again (see "Lookups").
+    std::shared_ptr<Lookup> list;
+    if (lookupStep(addressQuestion(group, nullptr, SOCK_DGRAM, IPPROTO_UDP, 0), true, false, Clock::time_point(),
+                   list) != 1)
     {
-        return gaiErrorResult(context, rc);
+        return lookupAgain(context, false, Clock::time_point());
+    }
+    if (list->rc != 0)
+    {
+        return gaiErrorResult(context, list->rc);
     }
     int family = socketFamily(s->fd);
     bool takes4 = family == AF_INET;
@@ -7887,29 +8324,28 @@ RexxMethod4(RexxArrayObject, mcast_group, CSELF, cself, CSTRING, group, CSTRING,
 #endif
     // The group's address of the family the socket takes (IPv4 first, for
     // a name with both).
-    struct addrinfo *pick = nullptr;
-    for (struct addrinfo *ai = list; ai != nullptr && pick == nullptr; ai = ai->ai_next)
+    const Found *pick = nullptr;
+    for (const Found &ai : list->found)
     {
-        if (ai->ai_family == AF_INET && takes4)
+        if (pick == nullptr && ai.family == AF_INET && takes4)
         {
-            pick = ai;
+            pick = &ai;
         }
     }
-    for (struct addrinfo *ai = list; ai != nullptr && pick == nullptr; ai = ai->ai_next)
+    for (const Found &ai : list->found)
     {
-        if (ai->ai_family == AF_INET6 && family == AF_INET6)
+        if (pick == nullptr && ai.family == AF_INET6 && family == AF_INET6)
         {
-            pick = ai;
+            pick = &ai;
         }
     }
     struct sockaddr_storage g;
     memset(&g, 0, sizeof(g));
     if (pick != nullptr)
     {
-        memcpy(&g, pick->ai_addr, pick->ai_addrlen);
+        memcpy(&g, &pick->addr, pick->len);
     }
-    bool any = list != nullptr;
-    freeaddrinfo(list);
+    bool any = !list->found.empty();
     if (pick == nullptr)
     {
 #ifdef _WIN32
@@ -9461,7 +9897,9 @@ static RexxArrayObject clientStep(RexxMethodContext *context, DtlsHandle *h, dou
 
 // nConnect(host, port, settings, timeout): a UDP socket connected to host
 // and port, and the DTLS handshake. settings: TLSOptions~settings. "OK";
-// "AGAIN" and the seconds left (nMore goes on); "TIMEOUT"; "SOCKET", text,
+// "LOOKUP" and the seconds left (the host is being looked up: nConnect
+// again, with them); "AGAIN" and the seconds left (nMore goes on);
+// "TIMEOUT"; "SOCKET", text,
 // name, number (no socket to the host: resolving, creating); or "ERROR",
 // text, name, number (the handshake, the client's own certificate).
 RexxMethod4(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
@@ -9504,6 +9942,22 @@ RexxMethod4(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     {
         return dtlsUnsupported(context);
     }
+    // The host's addresses (P21): a name is looked up a slice at a time,
+    // within the timeout; "LOOKUP" and the seconds left, and the method is
+    // called again (see "Lookups").
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    Question question = addressQuestion(host, port, SOCK_DGRAM, IPPROTO_UDP, 0);
+    std::shared_ptr<Lookup> list;
+    int looked = lookupStep(question, true, hasDeadline, deadline, list);
+    if (looked == 0)
+    {
+        return statusResult(context, "TIMEOUT");
+    }
+    if (looked == 2)
+    {
+        return lookupAgain(context, hasDeadline, deadline);
+    }
     // The client's own certificate, before anything is sent
     SSL_CTX *clientCtx = nullptr;
     if (!bySchannel)
@@ -9520,36 +9974,32 @@ RexxMethod4(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         SSL_CTX *&c;
         ~ClientCtxGuard() { if (c != nullptr) { SSL_CTX_free(c); } }
     } clientCtxGuard{clientCtx};
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    struct addrinfo *list = nullptr;
-    int rc = getaddrinfo(host, port, &hints, &list);
-    if (rc != 0)
+    if (list->rc != 0 || list->found.empty())
     {
-        RexxArrayObject r = gaiErrorResult(context, rc);
+        RexxArrayObject r = gaiErrorResult(context, list->rc != 0 ? list->rc : EAI_NONAME);
         context->ArrayPut(r, context->String("SOCKET"), 1);
         return r;
     }
     // IPv4 first, for a name with both (as UDPSocket~send: UDP cannot try
     // the next address).
-    struct addrinfo *pick = nullptr;
-    for (struct addrinfo *ai = list; ai != nullptr && pick == nullptr; ai = ai->ai_next)
+    const Found *pick = nullptr;
+    for (const Found &ai : list->found)
     {
-        pick = ai->ai_family == AF_INET ? ai : nullptr;
+        if (pick == nullptr && ai.family == AF_INET)
+        {
+            pick = &ai;
+        }
     }
     if (pick == nullptr)
     {
-        pick = list;
+        pick = &list->found[0];
     }
-    sock_t fd = socket(pick->ai_family, SOCK_DGRAM, IPPROTO_UDP);
+    sock_t fd = socket(pick->family, SOCK_DGRAM, IPPROTO_UDP);
     int err = fd == BAD_SOCKET ? lastError() : 0;
     if (fd != BAD_SOCKET)
     {
         prepareSocket(fd);
-        if (connect(fd, pick->ai_addr, (socklen_type)pick->ai_addrlen) != 0)
+        if (connect(fd, (const struct sockaddr *)&pick->addr, pick->len) != 0)
         {
             err = lastError();
             closesock(fd);
@@ -9558,9 +10008,8 @@ RexxMethod4(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     }
     struct sockaddr_storage peer;
     memset(&peer, 0, sizeof(peer));
-    socklen_type peerLen = (socklen_type)pick->ai_addrlen;
-    memcpy(&peer, pick->ai_addr, pick->ai_addrlen);
-    freeaddrinfo(list);
+    socklen_type peerLen = pick->len;
+    memcpy(&peer, &pick->addr, pick->len);
     if (fd == BAD_SOCKET)
     {
         RexxArrayObject r = errorResult(context, err);
@@ -9654,6 +10103,18 @@ RexxMethod3(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     {
         return dtlsUnsupported(context);
     }
+    // An address that is a name is looked up first, a slice at a time:
+    // "LOOKUP", and the method is called again (see "Lookups");
+    // openDatagram then has its answer.
+    if (address[0] != '\0')
+    {
+        std::shared_ptr<Lookup> looked;
+        if (lookupStep(addressQuestion(address, port, SOCK_DGRAM, IPPROTO_UDP, AI_PASSIVE), true, false,
+                       Clock::time_point(), looked) != 1)
+        {
+            return lookupAgain(context, false, Clock::time_point());
+        }
+    }
     std::string why;
     SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), minProto, why);
     if (ctx == nullptr)
@@ -9666,6 +10127,11 @@ RexxMethod3(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     sock_t fd;
     bool gai;
     int err = openDatagram(port, address, false, false, fd, gai);
+    if (gai && err == LOOKUP_PENDING)
+    {
+        SSL_CTX_free(ctx);
+        return lookupAgain(context, false, Clock::time_point());
+    }
     if (err != 0)
     {
         SSL_CTX_free(ctx);

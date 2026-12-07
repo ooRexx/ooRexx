@@ -2297,6 +2297,7 @@ notOne:
     IPv6 and IPv4. */
 ::method init
   expose port closed acceptTimeout
+  signal on halt name halted
   use strict arg port, address = "", backlog = 0
   port = port~string; address = address~string
   if \port~dataType("W") then
@@ -2308,12 +2309,18 @@ notOne:
   port = port + 0
   closed = .false; acceptTimeout = .nil
   r = self~nListen(port, address, backlog)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nListen(port, address, backlog)
+  end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
     raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
+  return
+halted:
+  raise propagate
 
 ::method uninit
   self~nFree
@@ -2544,6 +2551,7 @@ halted:
     address, IPv6 and IPv4. */
 ::method init
   expose port closed peer receiveTimeout
+  signal on halt name halted
   use strict arg port = 0, address = ""
   port = port~string; address = address~string
   if \port~dataType("W") then
@@ -2553,12 +2561,18 @@ halted:
   port = port + 0
   closed = .false; peer = .nil; receiveTimeout = .nil
   r = self~nOpen(port, address, self~sharesPort)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nOpen(port, address, self~sharesPort)
+  end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
     raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
+  return
+halted:
+  raise propagate
 
 ::method uninit
   self~nFree
@@ -2567,6 +2581,7 @@ halted:
     address) and port. On a connected socket, send(data). */
 ::method send unguarded
   expose peer
+  signal on halt name halted
   if peer == .nil then do
     use strict arg data, host, port
     host = host~string
@@ -2581,9 +2596,15 @@ halted:
     host = ""; port = ""
   end
   self~checkOpen
-  r = self~nSend(data~string, host, port)
+  data = data~string
+  r = self~nSend(data, host, port)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nSend(data, host, port)
+  end
   if r[1] == "OK" then return
   self~raiseError(r, host, port)
+halted:
+  raise propagate
 
 /** receive: waits for the next datagram and returns it as a .Datagram.
     With a receiveTimeout that expires, returns .nil. */
@@ -2635,6 +2656,7 @@ halted:
     then make the next receive (or send) fail with "connection refused". */
 ::method connect
   expose peer
+  signal on halt name halted
   use strict arg host, port
   host = host~string
   if host == "" then
@@ -2642,8 +2664,14 @@ halted:
   port = checkPort(port, "UDPSocket~connect")
   self~checkOpen
   r = self~nConnect(host, port)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nConnect(host, port)
+  end
   if r[1] \== "OK" then self~raiseError(r, host, port)
   peer = .array~of(host, port)
+  return
+halted:
+  raise propagate
 
 /** disconnect: undoes connect (P8, Java's DatagramSocket~disconnect):
     send takes a host and a port again, and datagrams from anywhere are
@@ -2874,14 +2902,22 @@ halted:
     one starting with ff), arriving on interface (its name, its index, or
     one of its addresses; without it, the one the system chooses). */
 ::method joinGroup unguarded
+  signal on halt name halted
   use strict arg group, interface = ""
   self~group(group, interface, .true, "MulticastSocket~joinGroup")
+  return
+halted:
+  raise propagate
 
 /** leaveGroup(group [, interface]): no longer receives what is sent to
     group. */
 ::method leaveGroup unguarded
+  signal on halt name halted
   use strict arg group, interface = ""
   self~group(group, interface, .false, "MulticastSocket~leaveGroup")
+  return
+halted:
+  raise propagate
 
 /** How many routers a datagram sent to a group may cross: 1, the default,
     keeps it in the local network; 0, in this machine. (IPv6's hop limit.) */
@@ -2926,13 +2962,20 @@ halted:
   return .true
 
 ::method group private unguarded
+  signal on halt name halted
   use arg group, interface, join, who
   group = group~string; interface = interface~string
   if group == "" then
     raise syntax 88.908 array("group")
   self~checkOpen
   r = self~nGroup(group, interface, join)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nGroup(group, interface, join)
+  end
   if r[1] \== "OK" then self~raiseError(r, group, self~localPort)
+  return
+halted:
+  raise propagate
 
 ::method groupOption private unguarded
   use arg name, value
@@ -3004,7 +3047,11 @@ halted:
   if timeout == .nil then timeout = -1
   if options == .nil then options = .TLSOptions~new
   where = "(" || host || ", port" port")"
-  r = self~nConnect(host, port, options~settings, timeout)
+  settings = options~settings
+  r = self~nConnect(host, port, settings, timeout)
+  loop while r[1] == "LOOKUP"                -- the host's lookup, within the timeout:
+    r = self~nConnect(host, port, settings, r[2])  -- see "Lookups" in oosockets.cpp
+  end
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nMore(r[2])
   end
@@ -3331,6 +3378,7 @@ halted:
 
 ::method init
   expose port closed acceptTimeout
+  signal on halt name halted
   use strict arg port, options, address = ""
   port = port~string; address = address~string
   if \port~dataType("W") then
@@ -3341,12 +3389,18 @@ halted:
   port = port + 0
   closed = .false; acceptTimeout = .nil
   r = self~nListen(port, address, settings)
+  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
+    r = self~nListen(port, address, settings)
+  end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
     raise syntax 48.4 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
+  return
+halted:
+  raise propagate
 
 ::method uninit
   self~nFree
@@ -3518,39 +3572,64 @@ halted:
 ::method nLocalAddresses class private external "LIBRARY oosockets socket_local_addresses"
 ::method nLocalHostName class private external "LIBRARY oosockets socket_local_host_name"
 
-/** The addresses of a host, as strings, IPv6 and IPv4. A name that does
-    not resolve is a SYNTAX condition, 48.3. */
+/** resolve(host [, timeout]): the addresses of a host, as strings, IPv6
+    and IPv4. A name that does not resolve is a SYNTAX condition, 48.3.
+    timeout (P21): the seconds the lookup may take (.nil, the default: as
+    long as the system's resolver takes); when they run out, 48.3 "timed
+    out". A HALT ends the wait at once, as any other of the package's. */
 ::method resolve class
-  use strict arg host
-  r = self~nResolve(host~string)
+  signal on halt name halted
+  use strict arg host, timeout = .nil
+  host = host~string
+  left = lookupTimeout(timeout, "Network~resolve")
+  r = self~nResolve(host, left)
+  loop while r[1] == "LOOKUP"                -- see "Lookups" in oosockets.cpp
+    r = self~nResolve(host, r[2])
+  end
   if r[1] == "OK" then return r[2]
-  raise syntax 48.3 array(r[2] "("host")", r[3], r[4], r[5], r[6])
+  self~raiseLookup(r, host)
+halted:
+  raise propagate
 
-/** hostName(address) (P10): the name of an address, by a reverse lookup
-    (8.8.8.8: dns.google); the address itself if it has none, as Java's
-    getCanonicalHostName. Not an IP address: 88.917. A lookup that fails
-    otherwise: 48.3, as resolve. */
+/** hostName(address [, timeout]) (P10): the name of an address, by a
+    reverse lookup (8.8.8.8: dns.google); the address itself if it has
+    none, as Java's getCanonicalHostName. Not an IP address: 88.917. A
+    lookup that fails otherwise: 48.3, as resolve; timeout as resolve's. */
 ::method hostName class
-  use strict arg address
+  signal on halt name halted
+  use strict arg address, timeout = .nil
   address = address~string
   if address == "" then raise syntax 88.908 array("address")
-  r = self~nHostName(address)
+  left = lookupTimeout(timeout, "Network~hostName")
+  r = self~nHostName(address, left)
+  loop while r[1] == "LOOKUP"                -- see "Lookups" in oosockets.cpp
+    r = self~nHostName(address, r[2])
+  end
   if r[1] == "OK" then return r[2]
   if r[1] == "BADADDRESS" then
     raise syntax 88.917 array("address", "must be an IPv4 or IPv6 address; found" address)
   self~raiseLookup(r, address)
+halted:
+  raise propagate
 
-/** canonicalName(host) (P10): the host's canonical name, as the system's
-    resolver gives it (the name a CNAME points to; for a name in the hosts
-    file, the first name of its line). A name that does not resolve:
-    48.3, as resolve. */
+/** canonicalName(host [, timeout]) (P10): the host's canonical name, as
+    the system's resolver gives it (the name a CNAME points to; for a name
+    in the hosts file, the first name of its line). A name that does not
+    resolve: 48.3, as resolve; timeout as resolve's. */
 ::method canonicalName class
-  use strict arg host
+  signal on halt name halted
+  use strict arg host, timeout = .nil
   host = host~string
   if host == "" then raise syntax 88.908 array("host")
-  r = self~nCanonicalName(host)
+  left = lookupTimeout(timeout, "Network~canonicalName")
+  r = self~nCanonicalName(host, left)
+  loop while r[1] == "LOOKUP"                -- see "Lookups" in oosockets.cpp
+    r = self~nCanonicalName(host, r[2])
+  end
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, host)
+halted:
+  raise propagate
 
 /** localHostName (P11): this machine's name, as the system has it
     (gethostname). */
@@ -3581,9 +3660,11 @@ halted:
   end
   return list
 
--- A lookup's error, as resolve raises it.
+-- A lookup's error, as resolve raises it; "TIMEOUT": its timeout ran out.
 ::method raiseLookup class private
   use arg r, what
+  if r[1] == "TIMEOUT" then
+    raise syntax 48.3 array("timed out ("what")", "ETIMEDOUT", 0, "", "SOCKET")
   raise syntax 48.3 array(r[2] "("what")", r[3], r[4], r[5], r[6])
 
 ::method nPoll class private external "LIBRARY oosockets sockets_poll"
@@ -3802,6 +3883,13 @@ halted:
   return port + 0
 
 -- .nil, or a non-negative number of seconds.
+-- A lookup's timeout for the native methods: the seconds, -1 for none.
+::routine lookupTimeout
+  use arg value, who
+  value = checkTimeout(value, who, "timeout")
+  if value == .nil then return -1
+  return value
+
 ::routine checkTimeout
   use arg value, who, what
   if value == .nil then return .nil
