@@ -85,7 +85,7 @@
     X(DTLS_client_method) X(DTLS_server_method) X(DTLSv1_listen) \
     X(ERR_clear_error) X(ERR_error_string_n) X(ERR_get_error) \
     X(ERR_peek_last_error) X(ERR_reason_error_string) \
-    X(EVP_PKEY_free) X(EVP_sha256) X(HMAC) \
+    X(EVP_Digest) X(EVP_PKEY_free) X(EVP_sha256) X(HMAC) \
     X(OPENSSL_sk_free) X(OPENSSL_sk_num) X(OPENSSL_sk_shift) X(OPENSSL_sk_value) \
     X(OpenSSL_version) X(OpenSSL_version_num) \
     X(PEM_read_bio_PrivateKey) X(PEM_read_bio_X509) X(PKCS12_free) X(PKCS12_parse) \
@@ -94,9 +94,11 @@
     X(SSL_CTX_free) X(SSL_CTX_get_cert_store) X(SSL_CTX_new) \
     X(SSL_CTX_set_cert_verify_callback) X(SSL_CTX_set_cookie_generate_cb) \
     X(SSL_CTX_set_cookie_verify_cb) X(SSL_CTX_set_default_verify_paths) \
-    X(SSL_CTX_set_num_tickets) X(SSL_CTX_set_options) X(SSL_CTX_set_verify) \
+    X(SSL_CTX_set_num_tickets) X(SSL_CTX_set_options) \
+    X(SSL_CTX_set_session_id_context) X(SSL_CTX_set_verify) \
     X(SSL_CTX_up_ref) X(SSL_CTX_use_PrivateKey) X(SSL_CTX_use_certificate) \
     X(SSL_ctrl) X(SSL_do_handshake) X(SSL_free) X(SSL_get0_param) \
+    X(SSL_get1_peer_certificate) X(SSL_get_peer_cert_chain) \
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
     X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_peek_ex) X(SSL_read_ex) \
@@ -442,6 +444,7 @@ static bool osslLoad(std::string &why)
 #define ERR_get_error (ossl.ERR_get_error)
 #define ERR_peek_last_error (ossl.ERR_peek_last_error)
 #define ERR_reason_error_string (ossl.ERR_reason_error_string)
+#define EVP_Digest (ossl.EVP_Digest)
 #define EVP_PKEY_free (ossl.EVP_PKEY_free)
 #define EVP_sha256 (ossl.EVP_sha256)
 #define HMAC (ossl.HMAC)
@@ -468,6 +471,7 @@ static bool osslLoad(std::string &why)
 #define SSL_CTX_set_default_verify_paths (ossl.SSL_CTX_set_default_verify_paths)
 #define SSL_CTX_set_num_tickets (ossl.SSL_CTX_set_num_tickets)
 #define SSL_CTX_set_options (ossl.SSL_CTX_set_options)
+#define SSL_CTX_set_session_id_context (ossl.SSL_CTX_set_session_id_context)
 #define SSL_CTX_set_verify (ossl.SSL_CTX_set_verify)
 #define SSL_CTX_up_ref (ossl.SSL_CTX_up_ref)
 #define SSL_CTX_use_PrivateKey (ossl.SSL_CTX_use_PrivateKey)
@@ -476,6 +480,8 @@ static bool osslLoad(std::string &why)
 #define SSL_do_handshake (ossl.SSL_do_handshake)
 #define SSL_free (ossl.SSL_free)
 #define SSL_get0_param (ossl.SSL_get0_param)
+#define SSL_get1_peer_certificate (ossl.SSL_get1_peer_certificate)
+#define SSL_get_peer_cert_chain (ossl.SSL_get_peer_cert_chain)
 #define SSL_get_current_cipher (ossl.SSL_get_current_cipher)
 #define SSL_get_error (ossl.SSL_get_error)
 #define SSL_get_ex_data (ossl.SSL_get_ex_data)

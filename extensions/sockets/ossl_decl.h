@@ -64,6 +64,7 @@ extern "C" {
 typedef struct bio_st BIO;
 typedef struct bio_method_st BIO_METHOD;
 typedef union bio_addr_st BIO_ADDR;
+typedef struct engine_st ENGINE;
 typedef struct evp_md_st EVP_MD;
 typedef struct evp_pkey_st EVP_PKEY;
 typedef struct stack_st OPENSSL_STACK;
@@ -109,6 +110,8 @@ void ERR_error_string_n(unsigned long e, char *buf, size_t len);
 unsigned long ERR_get_error(void);
 unsigned long ERR_peek_last_error(void);
 const char *ERR_reason_error_string(unsigned long e);
+int EVP_Digest(const void *data, size_t count, unsigned char *md, unsigned int *size, const EVP_MD *type,
+               ENGINE *impl);
 void EVP_PKEY_free(EVP_PKEY *pkey);
 const EVP_MD *EVP_sha256(void);
 unsigned char *HMAC(const EVP_MD *evp_md, const void *key, int key_len, const unsigned char *data,
@@ -138,6 +141,7 @@ void SSL_CTX_set_cookie_verify_cb(SSL_CTX *ctx,
 int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
 int SSL_CTX_set_num_tickets(SSL_CTX *ctx, size_t num_tickets);
 uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
+int SSL_CTX_set_session_id_context(SSL_CTX *ctx, const unsigned char *sid_ctx, unsigned int sid_ctx_len);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_up_ref(SSL_CTX *ctx);
 int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *pkey);
@@ -146,6 +150,8 @@ long SSL_ctrl(SSL *ssl, int cmd, long larg, void *parg);
 int SSL_do_handshake(SSL *s);
 void SSL_free(SSL *ssl);
 X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
+X509 *SSL_get1_peer_certificate(const SSL *s);
+struct stack_st_X509 *SSL_get_peer_cert_chain(const SSL *s);
 const SSL_CIPHER *SSL_get_current_cipher(const SSL *s);
 int SSL_get_error(const SSL *s, int ret_code);
 void *SSL_get_ex_data(const SSL *ssl, int idx);
@@ -221,6 +227,8 @@ int i2d_X509(const X509 *a, unsigned char **out);
 #define SSL_MODE_ENABLE_PARTIAL_WRITE                1
 #define SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER          2
 #define SSL_VERIFY_PEER                              1
+#define SSL_VERIFY_FAIL_IF_NO_PEER_CERT              2
+#define SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE      199
 #define DTLS_CTRL_GET_TIMEOUT                        73
 #define DTLS_CTRL_HANDLE_TIMEOUT                     74
 #define SSL_CTRL_EXTRA_CHAIN_CERT                    14

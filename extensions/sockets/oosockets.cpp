@@ -170,7 +170,16 @@ struct PeerCheck
 {
     std::string host;            // the name verified (client)
     TrustError trust;            // why the system refused the certificate
+    bool peerIsClient = false;   // this end is the server's: the certificate
+                                 // checked, if it asks for one, is a client's
+    // Once the handshake has ended (peerKept), the certificates the peer
+    // presented in it, each as DER, its own first: for peerCertificate,
+    // also once the connection has failed or is closed.
+    bool peerKept = false;
+    std::vector<std::string> peerDers;
 };
+
+static void sslPeerCertificates(SSL *ssl, std::vector<std::string> &ders);
 
 #ifdef _WIN32
 struct Sch;                      // a Schannel connection (see "Schannel")
@@ -882,7 +891,65 @@ struct TlsOutcome
     long verifyResult = X509_V_OK;
     bool handshaking = false;     // the handshake had not finished
     long schStatus = 0;           // Windows: Schannel's status, when it failed
+    bool peerIsClient = false;    // the server's side (PeerCheck)
+    TrustError trust;             // why the system refused the peer's certificate
 };
+
+// What a TLSOptions says, as oosockets.cls hands it over (TLSOptions~settings):
+// an array of [1] the certificates trusted, each as DER (none: the system
+// decides), [2] minVersion, [3] the file with this end's certificate and
+// key ("": none), [4] its password, [5] clientCertificate ("none",
+// "request", "require": a server's).
+struct TlsSettings
+{
+    RexxArrayObject trusted = NULLOBJECT;
+    std::string minVersion = "1.2";
+    std::string file;
+    std::string password;
+    int clientCert = 0;           // 0 none, 1 request, 2 require
+};
+
+static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
+{
+    TlsSettings t;
+    auto text = [&](size_t i)
+    {
+        RexxObjectPtr o = context->ArrayAt(a, i);
+        if (o == NULLOBJECT)
+        {
+            return std::string();
+        }
+        RexxStringObject str = context->ObjectToString(o);
+        return std::string(context->StringData(str), context->StringLength(str));
+    };
+    RexxObjectPtr trusted = context->ArrayAt(a, 1);
+    t.trusted = trusted != NULLOBJECT ? (RexxArrayObject)trusted : context->NewArray(0);
+    t.minVersion = text(2);
+    t.file = text(3);
+    t.password = text(4);
+    std::string mode = text(5);
+    t.clientCert = mode == "require" ? 2 : mode == "request" ? 1 : 0;
+    return t;
+}
+
+#ifdef _WIN32
+// The certificates trusted explicitly, as DER strings (for Schannel).
+static std::vector<std::string> trustedDers(RexxMethodContext *context, RexxArrayObject trusted)
+{
+    std::vector<std::string> ders;
+    size_t count = context->ArrayItems(trusted);
+    for (size_t i = 1; i <= count; i++)
+    {
+        RexxObjectPtr item = context->ArrayAt(trusted, i);
+        if (item != NULLOBJECT)
+        {
+            RexxStringObject der = context->ObjectToString(item);
+            ders.push_back(std::string(context->StringData(der), context->StringLength(der)));
+        }
+    }
+    return ders;
+}
+#endif
 
 // Runs call(ssl) until it succeeds, retrying when OpenSSL wants to read or
 // write, waiting outside the lock (until the deadline, if there is one;
@@ -908,6 +975,11 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             ERR_clear_error();
             s->ioError = 0;
             rc = call(s->ssl);
+            if (!s->peerKept && SSL_is_init_finished(s->ssl))
+            {
+                sslPeerCertificates(s->ssl, s->peerDers);
+                s->peerKept = true;
+            }
             if (rc > 0)
             {
                 out.status = TLS_OK;
@@ -918,6 +990,8 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             out.socketError = s->ioError;
             out.sslError = ERR_peek_last_error();
             out.verifyResult = SSL_get_verify_result(s->ssl);
+            out.peerIsClient = s->peerIsClient;
+            out.trust = s->trust;
             ERR_clear_error();
         }
         if (sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE)
@@ -1024,6 +1098,11 @@ static std::string sslText(unsigned long e)
 
 static TrustError opensslTrustError(long v);
 static RexxArrayObject trustResult(RexxMethodContext *context, const TrustError &t);
+static void usageOf(TrustError &t, bool client);
+static bool noClientCertificate(const TlsOutcome &o);
+// A server that must have its clients' certificate (clientCertificate
+// "require") and got none.
+static const char *const NO_CLIENT_CERT = "the client sent no certificate";
 #ifdef _WIN32
 static RexxArrayObject secResult(RexxMethodContext *context, SECURITY_STATUS st, const char *prefix,
                                  const char *name = nullptr);
@@ -1048,6 +1127,28 @@ static RexxArrayObject tlsIoResult(RexxMethodContext *context, const TlsOutcome 
             // "ERROR:TLS handshake failed: tlsv1 alert unknown ca" as the
             // description (the handshake of an accepted socket happens on
             // its first read or write).
+            if (o.handshaking && o.peerIsClient)
+            {
+                // ... and what a server found wrong with its client's
+                // certificate (TLSOptions~clientCertificate)
+                if (noClientCertificate(o))
+                {
+                    return errorArray(context, std::string("handshake failed: ") + NO_CLIENT_CERT, "TLS",
+                                      (long long)ERR_GET_REASON(o.sslError), sslText(o.sslError));
+                }
+                TrustError t = o.trust;
+                if (!t.set && o.verifyResult != X509_V_OK && o.verifyResult != X509_V_ERR_APPLICATION_VERIFICATION)
+                {
+                    t = opensslTrustError(o.verifyResult);
+                    usageOf(t, true);
+                }
+                if (t.set)
+                {
+                    t.name = "TLS";
+                    t.text = "handshake failed: " + t.text;
+                    return trustResult(context, t);
+                }
+            }
             if (o.handshaking && o.verifyResult != X509_V_OK && o.verifyResult != X509_V_ERR_APPLICATION_VERIFICATION)
             {
                 TrustError t = opensslTrustError(o.verifyResult);
@@ -1068,6 +1169,22 @@ static const char *CERT_HOST      = "certificate does not match the host name";
 static const char *CERT_UNTRUSTED = "certificate is not trusted";
 static const char *CERT_REVOKED   = "certificate has been revoked";
 static const char *CERT_USAGE     = "certificate is not for a TLS server";
+static const char *CERT_USAGE_CLIENT = "certificate is not for a TLS client";
+// A client's certificate is for a TLS client, or not.
+static void usageOf(TrustError &t, bool client)
+{
+    if (client && t.text == CERT_USAGE)
+    {
+        t.text = CERT_USAGE_CLIENT;
+    }
+}
+
+// OpenSSL's server, which must have a certificate of its client, got none.
+static bool noClientCertificate(const TlsOutcome &o)
+{
+    return o.peerIsClient && o.status == TLS_SSL_ERROR
+           && ERR_GET_REASON(o.sslError) == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE;
+}
 
 static TrustError opensslTrustError(long v)
 {
@@ -1164,8 +1281,9 @@ static SecCertificateRef toApple(X509 *x)
     return c;
 }
 
-// macOS decides, with its SSL policy for the host name.
-static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, TrustError &why)
+// macOS decides, with its SSL policy for the host name (a server's
+// certificate), or for a client's certificate (client: no name).
+static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why)
 {
     CFMutableArrayRef certs = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
     for (X509 *x : chain)
@@ -1178,7 +1296,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
         }
     }
     CFStringRef h = CFStringCreateWithCString(nullptr, host.c_str(), kCFStringEncodingUTF8);
-    SecPolicyRef policy = SecPolicyCreateSSL(true, h);
+    SecPolicyRef policy = client ? SecPolicyCreateSSL(false, nullptr) : SecPolicyCreateSSL(true, h);
     SecTrustRef trust = nullptr;
     bool ok = false;
     if (SecTrustCreateWithCertificates(certs, policy, &trust) == errSecSuccess)
@@ -1223,6 +1341,8 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
                     why.name = "errSecHostNameMismatch"; why.text = CERT_HOST; break;
                 case errSecNotTrusted:
                     why.name = "errSecNotTrusted"; why.text = CERT_UNTRUSTED; break;
+                case errSecCreateChainFailed:      // no chain to a root (a client's, with only its own: measured)
+                    why.name = "errSecCreateChainFailed"; why.text = CERT_UNTRUSTED; break;
                 case errSecCertificateRevoked:
                     why.name = "errSecCertificateRevoked"; why.text = CERT_REVOKED; break;
                 case errSecInvalidExtendedKeyUsage:
@@ -1258,6 +1378,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
     CFRelease(policy);
     CFRelease(h);
     CFRelease(certs);
+    usageOf(why, client);
     return ok;
 }
 
@@ -1366,12 +1487,14 @@ static bool certHasAddress(PCCERT_CONTEXT leaf, const std::string &host)
 // Windows decides: the chain it builds for the server's certificate (with
 // the others the server sent, in extra), and its SSL policy for the host
 // name. engine: nullptr, the system's roots; or one whose only anchors are
-// the certificates trusted explicitly (Schannel's explicit trust).
+// the certificates trusted explicitly (Schannel's explicit trust). client:
+// the certificate is a client's (a server asked for it): no name to check.
 static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE engine,
-                         const std::string &host, TrustError &why)
+                         const std::string &host, bool client, TrustError &why)
 {
     char serverAuth[] = szOID_PKIX_KP_SERVER_AUTH;
-    char *usage[] = { serverAuth };
+    char clientAuth[] = szOID_PKIX_KP_CLIENT_AUTH;
+    char *usage[] = { client ? clientAuth : serverAuth };
     CERT_CHAIN_PARA para;
     memset(&para, 0, sizeof(para));
     para.cbSize = sizeof(para);
@@ -1380,7 +1503,7 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
     para.RequestedUsage.Usage.rgpszUsageIdentifier = usage;
     PCCERT_CHAIN_CONTEXT ctx = nullptr;
     bool ok = false;
-    bool address = isAddress(host);
+    bool address = !client && isAddress(host);
     if (!CertGetCertificateChain(engine, leaf, nullptr, extra, &para, 0, nullptr, &ctx))
     {
         windowsTrustError(GetLastError(), why);
@@ -1393,8 +1516,8 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
         SSL_EXTRA_CERT_CHAIN_POLICY_PARA sslPara;
         memset(&sslPara, 0, sizeof(sslPara));
         sslPara.cbSize = sizeof(sslPara);
-        sslPara.dwAuthType = AUTHTYPE_SERVER;
-        sslPara.pwszServerName = &whost[0];
+        sslPara.dwAuthType = client ? AUTHTYPE_CLIENT : AUTHTYPE_SERVER;
+        sslPara.pwszServerName = client ? nullptr : &whost[0];
         if (address)
         {
             sslPara.fdwChecks = SECURITY_FLAG_IGNORE_CERT_CN_INVALID;   // checked below
@@ -1424,11 +1547,12 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
         }
         CertFreeCertificateChain(ctx);
     }
+    usageOf(why, client);
     return ok;
 }
 
 // OpenSSL's handshake, Windows deciding: its chain, as Windows' certificates.
-static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, TrustError &why)
+static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why)
 {
     PCCERT_CONTEXT leaf = toWindows(chain[0]);
     if (leaf == nullptr)
@@ -1446,7 +1570,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
             CertFreeCertificateContext(c);
         }
     }
-    bool ok = windowsTrust(leaf, extra, nullptr, host, why);
+    bool ok = windowsTrust(leaf, extra, nullptr, host, client, why);
     CertCloseStore(extra, 0);
     CertFreeCertificateContext(leaf);
     return ok;
@@ -1480,11 +1604,11 @@ static int systemVerify(X509_STORE_CTX *store, void *)
     {
         s->trust.set = true;
         s->trust.name = "X509_V_ERR";
-        s->trust.text = "the server sent no certificate";
+        s->trust.text = s->peerIsClient ? NO_CLIENT_CERT : "the server sent no certificate";
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
     }
-    if (!systemTrust(chain, s->host, s->trust))
+    if (!systemTrust(chain, s->host, s->peerIsClient, s->trust))
     {
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
@@ -1698,6 +1822,11 @@ static RexxArrayObject handshakeFailure(RexxMethodContext *context, PeerCheck *s
     {
         return errorArray(context, "the peer closed the connection during the handshake", "EOF", 0);
     }
+    if (noClientCertificate(o))
+    {
+        return errorArray(context, NO_CLIENT_CERT, "SSL_ERROR_SSL", (long long)ERR_GET_REASON(o.sslError),
+                          sslText(o.sslError));
+    }
     if (s->trust.set)
     {
         return trustResult(context, s->trust);
@@ -1710,7 +1839,9 @@ static RexxArrayObject handshakeFailure(RexxMethodContext *context, PeerCheck *s
 #endif
     if (o.verifyResult != X509_V_OK)
     {
-        return trustResult(context, opensslTrustError(o.verifyResult));
+        TrustError t = opensslTrustError(o.verifyResult);
+        usageOf(t, s->peerIsClient);
+        return trustResult(context, t);
     }
     return errorArray(context, "handshake failed: " + sslReason(o.sslError), "SSL_ERROR_SSL",
                       (long long)ERR_GET_REASON(o.sslError), sslText(o.sslError));
@@ -1805,9 +1936,15 @@ static bool dtlsClientBySchannel()
 struct SchCred
 {
     CredHandle h;
+    // A server's: whether it asks its clients for a certificate (0 no, 1 it
+    // asks, 2 it must have one), and the certificates trusted explicitly.
+    int clientCert = 0;
+    std::vector<std::string> trusted;
     SchCred(const CredHandle &c) : h(c) { }
     ~SchCred() { FreeCredentialsHandle(&h); }
 };
+
+struct WinIdentity;                    // a certificate and its key (see "certificate files, read by Windows")
 
 struct Sch
 {
@@ -1818,7 +1955,10 @@ struct Sch
     bool haveCtx = false;
     std::wstring target;               // the server's name (SNI); empty for an address
     std::vector<std::string> trusted;  // DER; empty: the system decides
-    bool checked = false;              // the server's certificate has been checked
+    int clientCert = 0;                // the server: as SchCred's
+    std::shared_ptr<WinIdentity> identity;   // the client's own certificate, its key kept
+                                       // until the handshake is over
+    bool checked = false;              // the peer's certificate has been checked
     bool done = false;                 // the handshake has finished
     bool needMore = false;             // in holds part of a record: read more
     bool postHandshake = false;        // TLS 1.3: a message after the handshake goes to ISC
@@ -1846,6 +1986,8 @@ struct Sch
     Sch() { memset(&sizes, 0, sizeof(sizes)); }
 };
 
+static void schPeerCertificates(Sch *c, std::vector<std::string> &ders);
+
 static void schFree(Sch *c)
 {
     if (c == nullptr)
@@ -1865,6 +2007,12 @@ static const DWORD SCH_CLIENT_FLAGS = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_D
 static const DWORD SCH_DTLS_FLAGS = (SCH_CLIENT_FLAGS & ~(DWORD)ISC_REQ_STREAM) | ISC_REQ_DATAGRAM;
 static const DWORD SCH_SERVER_FLAGS = ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY |
     ASC_REQ_EXTENDED_ERROR | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM;
+
+// A server's flags: one that asks its clients for a certificate says so.
+static DWORD schServerFlags(const Sch *c)
+{
+    return SCH_SERVER_FLAGS | (c->clientCert > 0 ? ASC_REQ_MUTUAL_AUTH : 0);
+}
 
 static const DWORD SCH_EVERY_PROTOCOL = SP_PROT_TLS1_0 | SP_PROT_TLS1_1 | SP_PROT_TLS1_2 | SP_PROT_TLS1_3 |
     SP_PROT_SSL3 | SP_PROT_SSL2 | SP_PROT_DTLS1_0 | SP_PROT_DTLS1_2;
@@ -1998,23 +2146,21 @@ static std::string narrow(const wchar_t *w)
     return buf;
 }
 
-// The client's credentials: TLS 1.2 and 1.3 (or only 1.3), no certificate
-// of our own, the server's validated by hand.
-static SECURITY_STATUS schClientCredentials(Sch *c, bool only13)
-{
-    return schCredentials(SECPKG_CRED_OUTBOUND,
-                          SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION,
-                          SP_PROT_TLS1_3_CLIENT | (only13 ? 0 : SP_PROT_TLS1_2_CLIENT), nullptr, c->cred);
-}
+// The client's credentials, for the protocols enabled: the server's
+// certificate validated by hand; the client's own (t.file), if it has one,
+// for a server that asks for it. Not SEC_E_OK, and why if the certificate's
+// file is the reason. (Defined after "certificate files, read by Windows".)
+static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOnly, const TlsSettings &t,
+                                            std::string &why);
 
-// What the server's certificate is to be checked with: the system, or the
+// What the peer's certificate is to be checked with: the system, or the
 // certificates trusted explicitly (only those, as anchors and as the
-// server's own certificate itself, and the host name).
+// peer's own certificate itself), and the host name (a server's).
 static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
 {
     if (c->trusted.empty())
     {
-        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->trust);
+        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->peerIsClient, s->trust);
     }
     HCERTSTORE anchors = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
     HCERTSTORE extra = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
@@ -2048,7 +2194,7 @@ static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
     }
     else
     {
-        ok = windowsTrust(leaf, extra, engine, s->host, s->trust);
+        ok = windowsTrust(leaf, extra, engine, s->host, s->peerIsClient, s->trust);
         CertFreeCertificateChainEngine(engine);
     }
     CertCloseStore(extra, 0);
@@ -2089,7 +2235,7 @@ static std::string schControl(Sch *c, void *token, unsigned long size)
     TimeStamp expiry;
     if (c->server)
     {
-        AcceptSecurityContext(&c->cred->h, &c->ctx, nullptr, SCH_SERVER_FLAGS, 0, nullptr, &od, &attrs, &expiry);
+        AcceptSecurityContext(&c->cred->h, &c->ctx, nullptr, schServerFlags(c), 0, nullptr, &od, &attrs, &expiry);
     }
     else
     {
@@ -2211,7 +2357,7 @@ static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
     TimeStamp expiry;
     SEC_WCHAR *target = c->target.empty() ? nullptr : &c->target[0];
     SECURITY_STATUS st = c->server
-        ? AcceptSecurityContext(&c->cred->h, first ? nullptr : &c->ctx, &ind, SCH_SERVER_FLAGS, 0,
+        ? AcceptSecurityContext(&c->cred->h, first ? nullptr : &c->ctx, &ind, schServerFlags(c), 0,
                                 &c->ctx, &outd, &attrs, &expiry)
         : InitializeSecurityContextW(&c->cred->h, first ? nullptr : &c->ctx, target, SCH_CLIENT_FLAGS,
                                      0, 0, first ? nullptr : &ind, 0, &c->ctx, &outd, &attrs, &expiry);
@@ -2369,10 +2515,47 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
                 continue;
             }
         }
+        if (!c->checked && c->server && c->clientCert > 0 && st == SEC_E_OK)
+        {
+            // A server that asked its client for a certificate: is it
+            // good? (By hand, as the client does: the certificates trusted
+            // explicitly, or Windows' roots.) None is an error only for a
+            // server that must have one.
+            c->checked = true;
+            PCCERT_CONTEXT leaf = nullptr;
+            if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) == SEC_E_OK
+                && leaf != nullptr)
+            {
+                bool ok = schTrust(s, c, leaf);
+                CertFreeCertificateContext(leaf);
+                if (!ok)
+                {
+                    c->out += schAlert(c, alertFor(s->trust));
+                    c->failed = SEC_E_CERT_UNKNOWN;
+                    continue;
+                }
+            }
+            else if (c->clientCert == 2)
+            {
+                s->trust.set = true;
+                s->trust.name = "SEC_E_NO_CREDENTIALS";
+                s->trust.code = (long long)(DWORD)SEC_E_NO_CREDENTIALS;
+                s->trust.text = NO_CLIENT_CERT;
+                // certificate_required (116) is TLS 1.3's; before it, and
+                // if Schannel does not make that one, handshake_failure
+                std::string alert = schAlert(c, 116);
+                c->out += alert.empty() ? schAlert(c, 40) : alert;
+                c->failed = SEC_E_NO_CREDENTIALS;
+                continue;
+            }
+        }
         c->out += tok;
         if (st == SEC_E_OK)
         {
             QueryContextAttributesW(&c->ctx, SECPKG_ATTR_STREAM_SIZES, &c->sizes);
+            c->identity.reset();              // the client's key is not needed any more
+            schPeerCertificates(c, s->peerDers);
+            s->peerKept = true;
             c->done = true;                   // what is left in in is the server's data
         }
     }
@@ -2609,12 +2792,22 @@ static RexxArrayObject notTlsResult(RexxMethodContext *context, SECURITY_STATUS 
                       secText(st), "TLS");
 }
 
-// The result of a read or write that failed on an established connection.
-static RexxArrayObject schIoResult(RexxMethodContext *context, const SchOutcome &o)
+// The result of a read or write that failed on an established connection
+// (or in the handshake an accepted connection makes then: its client's
+// certificate refused is "ERROR:TLS handshake failed: certificate is not
+// trusted", as OpenSSL's).
+static RexxArrayObject schIoResult(RexxMethodContext *context, Sock *s, const SchOutcome &o)
 {
     if (o.status == TLS_SSL_ERROR && o.notTls)
     {
         return notTlsResult(context, o.sec, "TLS");
+    }
+    if (o.status == TLS_SSL_ERROR && o.handshaking && s->peerIsClient && s->trust.set)
+    {
+        TrustError t = s->trust;
+        t.name = "TLS";
+        t.text = "handshake failed: " + t.text;
+        return trustResult(context, t);
     }
     switch (o.status)
     {
@@ -2657,29 +2850,26 @@ static RexxArrayObject schHandshakeStep(RexxMethodContext *context, Sock *s, dou
 
 // TCPSocket~startTLS and TLSSocket with Schannel: the client's handshake.
 static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const char *host,
-                                      RexxArrayObject trusted, const char *minVersion, double timeout)
+                                      const TlsSettings &t, double timeout)
 {
     Sch *c = new Sch();
-    SECURITY_STATUS st = schClientCredentials(c, strcmp(minVersion, "1.3") == 0);
+    std::string why;
+    SECURITY_STATUS st = schClientCredentials(c, SP_PROT_TLS1_3_CLIENT | (t.minVersion == "1.3" ? 0 : SP_PROT_TLS1_2_CLIENT),
+                                              false, t, why);
     if (st != SEC_E_OK)
     {
         schFree(c);
+        if (!why.empty())
+        {
+            return errorArray(context, why, "", 0);
+        }
         return secResult(context, st, "cannot start TLS: ");
     }
     if (!isAddress(host))
     {
         c->target = wide(host);                 // SNI, for a name
     }
-    size_t count = context->ArrayItems(trusted);
-    for (size_t i = 1; i <= count; i++)
-    {
-        RexxObjectPtr item = context->ArrayAt(trusted, i);
-        if (item != NULLOBJECT)
-        {
-            RexxStringObject der = context->ObjectToString(item);
-            c->trusted.push_back(std::string(context->StringData(der), context->StringLength(der)));
-        }
-    }
+    c->trusted = trustedDers(context, t.trusted);
     {
         // Checked again under the lock: two startTLS at once (which
         // oosockets.cls's guarded methods prevent) cannot both start.
@@ -2691,10 +2881,34 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
         }
         s->host = host;
         s->trust = TrustError();
+        s->peerIsClient = false;
         s->sch = c;
         setBlocking(s->fd, false);
     }
     return schHandshakeStep(context, s, timeout);
+}
+
+// The certificates the peer presented, each as DER, its own first (none
+// if it presented none): what Schannel kept of them.
+static void schPeerCertificates(Sch *c, std::vector<std::string> &ders)
+{
+    PCCERT_CONTEXT leaf = nullptr;
+    if (!c->haveCtx || QueryContextAttributesW(&c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) != SEC_E_OK
+        || leaf == nullptr)
+    {
+        return;
+    }
+    ders.push_back(std::string((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded));
+    PCCERT_CONTEXT x = nullptr;
+    while (leaf->hCertStore != nullptr && (x = CertEnumCertificatesInStore(leaf->hCertStore, x)) != nullptr)
+    {
+        std::string der((const char *)x->pbCertEncoded, x->cbCertEncoded);
+        if (std::find(ders.begin(), ders.end(), der) == ders.end())
+        {
+            ders.push_back(der);
+        }
+    }
+    CertFreeCertificateContext(leaf);
 }
 
 static RexxArrayObject schRecvResult(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
@@ -2712,7 +2926,7 @@ static RexxArrayObject schRecvResult(RexxMethodContext *context, Sock *s, size_t
     {
         return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
     }
-    return schIoResult(context, o);
+    return schIoResult(context, s, o);
 }
 
 static RexxArrayObject schSendResult(RexxMethodContext *context, Sock *s, const char *p, size_t left, double timeout)
@@ -2735,7 +2949,7 @@ static RexxArrayObject schSendResult(RexxMethodContext *context, Sock *s, const 
         }
         if (o.status != TLS_OK)
         {
-            return schIoResult(context, o);
+            return schIoResult(context, s, o);
         }
         if (left == 0)
         {
@@ -3536,30 +3750,68 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
     return attachKey(id, pkcs8, keyBlock->label == "ENCRYPTED PRIVATE KEY" ? pw.c_str() : nullptr, persist, why);
 }
 
-// A server's credentials, from the certificate and key in file (PKCS#12
-// with its password, or PEM with both), read by Windows.
-static bool schServerCredentials(const char *file, const char *password, const char *minVersion,
+// A server's credentials, from the certificate and key in its file (PKCS#12
+// with its password, or PEM with both), read by Windows. One that asks its
+// clients for a certificate validates it by hand (schHandshake), with the
+// certificates trusted explicitly or Windows' roots.
+static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &t,
                                  std::shared_ptr<SchCred> &out, std::string &why)
 {
     std::string data;
-    if (!readFile(file, data, why))
+    if (!readFile(t.file.c_str(), data, why))
     {
         return false;
     }
     WinIdentity id;
-    if (!winIdentity(data, password, true, id, why))
+    if (!winIdentity(data, t.password.c_str(), true, id, why))
     {
         return false;
     }
-    DWORD enabled = SP_PROT_TLS1_3_SERVER | (strcmp(minVersion, "1.3") == 0 ? 0 : SP_PROT_TLS1_2_SERVER);
-    SECURITY_STATUS st = schCredentials(SECPKG_CRED_INBOUND, SCH_USE_STRONG_CRYPTO | SCH_CRED_DISABLE_RECONNECTS,
-                                        enabled, id.cert, out);
+    DWORD enabled = SP_PROT_TLS1_3_SERVER | (t.minVersion == "1.3" ? 0 : SP_PROT_TLS1_2_SERVER);
+    DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_DISABLE_RECONNECTS;
+    if (t.clientCert > 0)
+    {
+        flags |= SCH_CRED_MANUAL_CRED_VALIDATION;
+    }
+    SECURITY_STATUS st = schCredentials(SECPKG_CRED_INBOUND, flags, enabled, id.cert, out);
     if (st != SEC_E_OK)
     {
         why = "Schannel cannot use it: " + secText(st);
         return false;
     }
+    out->clientCert = t.clientCert;
+    if (t.clientCert > 0)
+    {
+        out->trusted = trustedDers(context, t.trusted);
+    }
     return true;                       // the key is deleted with id
+}
+
+static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOnly, const TlsSettings &t,
+                                            std::string &why)
+{
+    DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+    if (t.file.empty())
+    {
+        return schCredentials(SECPKG_CRED_OUTBOUND, flags, enabled, nullptr, c->cred, legacyOnly);
+    }
+    // The client's own certificate: its key under our name, as a server's,
+    // until the handshake is over (Schannel signs with it there).
+    std::string data;
+    std::shared_ptr<WinIdentity> id = std::make_shared<WinIdentity>();
+    if (!readFile(t.file.c_str(), data, why) || !winIdentity(data, t.password.c_str(), true, *id, why))
+    {
+        why = "cannot use " + t.file + ": " + why;
+        return SEC_E_NO_CREDENTIALS;
+    }
+    SECURITY_STATUS st = schCredentials(SECPKG_CRED_OUTBOUND, flags, enabled, id->cert, c->cred, legacyOnly);
+    if (st != SEC_E_OK)
+    {
+        why = "cannot use " + t.file + ": Schannel cannot use it: " + secText(st);
+        return st;
+    }
+    c->identity = id;
+    return st;
 }
 
 // TLSOptions~certificate's check, by Windows: the file has a certificate and
@@ -3577,6 +3829,8 @@ static Sch *schServer(const std::shared_ptr<SchCred> &cred)
     Sch *c = new Sch();
     c->server = true;
     c->cred = cred;
+    c->clientCert = cred->clientCert;
+    c->trusted = cred->trusted;
     return c;
 }
 
@@ -3598,7 +3852,7 @@ static bool isTls(Sock *s)
 // Puts the Sock in TLS: a new SSL over our BIO. False (and ctx freed) if
 // TLS has started on it meanwhile: two startTLS at once, which oosockets.cls's
 // guarded methods prevent, cannot both attach (checked under the lock).
-static bool attachSsl(Sock *s, SSL_CTX *ctx)
+static bool attachSsl(Sock *s, SSL_CTX *ctx, bool server)
 {
     std::lock_guard<std::mutex> guard(s->mu);
 #ifdef _WIN32
@@ -3619,21 +3873,16 @@ static bool attachSsl(Sock *s, SSL_CTX *ctx)
     BIO_set_data(bio, s);
     SSL_set_bio(s->ssl, bio, bio);
     SSL_set_app_data(s->ssl, static_cast<PeerCheck *>(s));
+    s->peerIsClient = server;
     setBlocking(s->fd, false);
     return true;
 }
 
-// A client's context: trusted, an array of DER certificates (only these,
-// and the host name: OpenSSL decides); empty, the system decides.
-static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *method, int minProto,
-                              RexxArrayObject trusted)
+// Whose certificates a context takes: trusted, an array of DER certificates
+// (only these, and for a server's the host name: OpenSSL decides); empty,
+// the system decides.
+static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, RexxArrayObject trusted)
 {
-    SSL_CTX *ctx = SSL_CTX_new(method);
-    SSL_CTX_set_min_proto_version(ctx, minProto);
-#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
-    SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
-#endif
-    SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     size_t count = context->ArrayItems(trusted);
     if (count > 0)
     {
@@ -3666,8 +3915,30 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
         SSL_CTX_set_default_verify_paths(ctx);
 #endif
     }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+}
 
+static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, std::string &why);
+
+// A client's context: the server's certificate is checked (setTrust), and
+// the client's own (TLSOptions~certificate), if it has one, is there for a
+// server that asks for it; nullptr and why if that one cannot be used.
+static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *method, int minProto,
+                              const TlsSettings &t, std::string &why)
+{
+    SSL_CTX *ctx = SSL_CTX_new(method);
+    SSL_CTX_set_min_proto_version(ctx, minProto);
+#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
+    SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
+#endif
+    SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    setTrust(context, ctx, t.trusted);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    if (!t.file.empty() && !useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
+    {
+        why = "cannot use " + t.file + ": " + why;
+        SSL_CTX_free(ctx);
+        return nullptr;
+    }
     return ctx;
 }
 
@@ -3685,12 +3956,13 @@ static void setPeerName(SSL *ssl, const std::string &h)
     }
 }
 
-// nStartTLS(host, trusted, minVersion, timeout): the client's handshake.
-// trusted: an array of DER certificates; empty, the system decides.
-// "OK"; "TIMEOUT"; or "ERROR", text, name, number.
-RexxMethod5(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxArrayObject, trusted,
-            CSTRING, minVersion, double, timeout)
+// nStartTLS(host, settings, timeout): the client's handshake. settings:
+// TLSOptions~settings (see TlsSettings). "OK"; "TIMEOUT"; or "ERROR", text,
+// name, number.
+RexxMethod4(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxArrayObject, settings,
+            double, timeout)
 {
+    TlsSettings t = tlsSettings(context, settings);
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -3703,15 +3975,20 @@ RexxMethod5(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxA
 #ifdef _WIN32
     if (useSchannel())
     {
-        return schStartClient(context, s, host, trusted, minVersion, timeout);
+        return schStartClient(context, s, host, t, timeout);
     }
 #endif
     if (!opensslHere())
     {
         return opensslMissing(context);
     }
-    SSL_CTX *ctx = clientContext(context, TLS_client_method(), minVersionOf(minVersion), trusted);
-    if (!attachSsl(s, ctx))
+    std::string why;
+    SSL_CTX *ctx = clientContext(context, TLS_client_method(), minVersionOf(t.minVersion.c_str()), t, why);
+    if (ctx == nullptr)
+    {
+        return errorArray(context, why, "", 0);
+    }
+    if (!attachSsl(s, ctx, false))
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
@@ -3742,10 +4019,9 @@ RexxMethod2(RexxArrayObject, socket_tls_more, CSELF, cself, double, timeout)
     return handshakeStep(context, s, timeout);
 }
 
-// A server's TLS context, with the certificate and key in file (PKCS#12
-// with its password, or PEM with both); nullptr and why if it cannot be.
-static SSL_CTX *serverContext(const char *file, const char *password, const SSL_METHOD *method, int minProto,
-                              std::string &why)
+// Gives a context this end's certificate and key, in file (PKCS#12 with
+// its password, or PEM with both); false and why if they cannot be used.
+static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, std::string &why)
 {
     std::string data;
     std::vector<X509 *> certs;
@@ -3756,7 +4032,7 @@ static SSL_CTX *serverContext(const char *file, const char *password, const SSL_
         {
             X509_free(x);
         }
-        return nullptr;
+        return false;
     }
     if (key == nullptr)
     {
@@ -3765,17 +4041,8 @@ static SSL_CTX *serverContext(const char *file, const char *password, const SSL_
             X509_free(x);
         }
         why = "no private key in the file";
-        return nullptr;
+        return false;
     }
-    SSL_CTX *ctx = SSL_CTX_new(method);
-    SSL_CTX_set_min_proto_version(ctx, minProto);
-#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
-    SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
-#endif
-    SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-    // No session resumption here, so no TLS 1.3 tickets: a client that
-    // never reads them would close with a reset.
-    SSL_CTX_set_num_tickets(ctx, 0);
     ERR_clear_error();
     bool ok = SSL_CTX_use_certificate(ctx, certs[0]) == 1 && SSL_CTX_use_PrivateKey(ctx, key) == 1
               && SSL_CTX_check_private_key(ctx) == 1;
@@ -3793,11 +4060,41 @@ static SSL_CTX *serverContext(const char *file, const char *password, const SSL_
     EVP_PKEY_free(key);
     if (!ok)
     {
-        SSL_CTX_free(ctx);
         why = ERR_GET_REASON(e) == X509_R_KEY_VALUES_MISMATCH
               ? "the private key is not the certificate's"
               : sslReason(e);
+        return false;
+    }
+    return true;
+}
+
+// A server's TLS context, with its certificate and key (t.file); and, if it
+// asks its clients for a certificate (t.clientCert), whose it takes
+// (setTrust). nullptr and why if it cannot be.
+static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, const SSL_METHOD *method,
+                              int minProto, std::string &why)
+{
+    SSL_CTX *ctx = SSL_CTX_new(method);
+    SSL_CTX_set_min_proto_version(ctx, minProto);
+#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
+    SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
+#endif
+    SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    // No session resumption here, so no TLS 1.3 tickets: a client that
+    // never reads them would close with a reset.
+    SSL_CTX_set_num_tickets(ctx, 0);
+    // (OpenSSL wants one of a server that checks its clients' certificates,
+    // for a client that offers a TLS 1.2 session again.)
+    SSL_CTX_set_session_id_context(ctx, (const unsigned char *)"oosockets", 9);
+    if (!useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
+    {
+        SSL_CTX_free(ctx);
         return nullptr;
+    }
+    if (t.clientCert > 0)
+    {
+        setTrust(context, ctx, t.trusted);
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | (t.clientCert == 2 ? SSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), nullptr);
     }
     return ctx;
 }
@@ -3823,20 +4120,22 @@ RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, passwor
         return opensslMissing(context);
     }
     std::string why;
-    SSL_CTX *ctx = serverContext(file, password, TLS_server_method(), TLS1_2_VERSION, why);
-    if (ctx == nullptr)
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    bool ok = useIdentity(ctx, file, password, why);
+    SSL_CTX_free(ctx);
+    if (!ok)
     {
         return errorArray(context, why, "", 0);
     }
-    SSL_CTX_free(ctx);
     return statusResult(context, "OK");
 }
 
-// nStartTLSServer(file, password, minVersion, timeout): the server's
-// handshake on a connected socket (STARTTLS, server side), now.
-RexxMethod5(RexxArrayObject, socket_starttls_server, CSELF, cself, CSTRING, file,
-            CSTRING, password, CSTRING, minVersion, double, timeout)
+// nStartTLSServer(settings, timeout): the server's handshake on a
+// connected socket (STARTTLS, server side), now. settings: TLSOptions~settings.
+RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObject, settings, double, timeout)
 {
+    TlsSettings t = tlsSettings(context, settings);
+    const char *file = t.file.c_str();
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -3851,7 +4150,7 @@ RexxMethod5(RexxArrayObject, socket_starttls_server, CSELF, cself, CSTRING, file
     if (useSchannel())
     {
         std::shared_ptr<SchCred> cred;
-        if (!schServerCredentials(file, password, minVersion, cred, why))
+        if (!schServerCredentials(context, t, cred, why))
         {
             return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
         }
@@ -3862,6 +4161,7 @@ RexxMethod5(RexxArrayObject, socket_starttls_server, CSELF, cself, CSTRING, file
                 return errorArray(context, "TLS has already started on this connection", "", 0);
             }
             s->trust = TrustError();
+            s->peerIsClient = true;
             s->sch = schServer(cred);
             setBlocking(s->fd, false);
         }
@@ -3872,12 +4172,12 @@ RexxMethod5(RexxArrayObject, socket_starttls_server, CSELF, cself, CSTRING, file
     {
         return opensslMissing(context);
     }
-    SSL_CTX *ctx = serverContext(file, password, TLS_server_method(), minVersionOf(minVersion), why);
+    SSL_CTX *ctx = serverContext(context, t, TLS_server_method(), minVersionOf(t.minVersion.c_str()), why);
     if (ctx == nullptr)
     {
         return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
     }
-    if (!attachSsl(s, ctx))
+    if (!attachSsl(s, ctx, true))
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
@@ -3886,10 +4186,12 @@ RexxMethod5(RexxArrayObject, socket_starttls_server, CSELF, cself, CSTRING, file
     return handshakeStep(context, s, timeout);
 }
 
-// TLSServerSocket's nTLS(file, password, minVersion): the context every
-// accepted connection will share. "OK"; or "ERROR", why.
-RexxMethod4(RexxArrayObject, server_tls, CSELF, cself, CSTRING, file, CSTRING, password, CSTRING, minVersion)
+// TLSServerSocket's nTLS(settings): the context every accepted connection
+// will share. settings: TLSOptions~settings. "OK"; or "ERROR", why.
+RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings)
 {
+    TlsSettings t = tlsSettings(context, settings);
+    const char *file = t.file.c_str();
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -3900,7 +4202,7 @@ RexxMethod4(RexxArrayObject, server_tls, CSELF, cself, CSTRING, file, CSTRING, p
     if (useSchannel())
     {
         std::shared_ptr<SchCred> cred;
-        if (!schServerCredentials(file, password, minVersion, cred, why))
+        if (!schServerCredentials(context, t, cred, why))
         {
             return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
         }
@@ -3918,7 +4220,7 @@ RexxMethod4(RexxArrayObject, server_tls, CSELF, cself, CSTRING, file, CSTRING, p
     {
         return opensslMissing(context);
     }
-    SSL_CTX *ctx = serverContext(file, password, TLS_server_method(), minVersionOf(minVersion), why);
+    SSL_CTX *ctx = serverContext(context, t, TLS_server_method(), minVersionOf(t.minVersion.c_str()), why);
     if (ctx == nullptr)
     {
         return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
@@ -3933,6 +4235,111 @@ RexxMethod4(RexxArrayObject, server_tls, CSELF, cself, CSTRING, file, CSTRING, p
     s->schCred.reset();                // (an earlier call with Schannel)
 #endif
     return statusResult(context, "OK");
+}
+
+// The certificates the peer presented, each as DER, its own first (none if
+// it presented none): OpenSSL's. (A server's SSL_get_peer_cert_chain leaves
+// the client's own out, a client's has the server's: neither twice.)
+static void sslPeerCertificates(SSL *ssl, std::vector<std::string> &ders)
+{
+    auto add = [&](X509 *x)
+    {
+        unsigned char *der = nullptr;
+        int len = i2d_X509(x, &der);
+        if (len > 0)
+        {
+            std::string d((const char *)der, (size_t)len);
+            OPENSSL_free(der);
+            if (std::find(ders.begin(), ders.end(), d) == ders.end())
+            {
+                ders.push_back(d);
+            }
+        }
+    };
+    X509 *leaf = SSL_get1_peer_certificate(ssl);
+    if (leaf == nullptr)
+    {
+        return;
+    }
+    add(leaf);
+    X509_free(leaf);
+    STACK_OF(X509) *chain = SSL_get_peer_cert_chain(ssl);
+    for (int i = 0; chain != nullptr && i < sk_X509_num(chain); i++)
+    {
+        add(sk_X509_value(chain, i));
+    }
+}
+
+// status ("OK", "PENDING", "NONE") and the certificates, as a result.
+static RexxArrayObject peerCertificatesResult(RexxMethodContext *context, const char *status,
+                                              const std::vector<std::string> &ders)
+{
+    RexxArrayObject list = context->NewArray(ders.size());
+    for (const std::string &d : ders)
+    {
+        context->ArrayAppendString(list, d.data(), d.size());
+    }
+    return statusResult(context, status, list);
+}
+
+// nPeerCertificates: "OK" and the certificates the peer presented in the
+// handshake, each as DER, its own first (an empty array: it presented
+// none); "PENDING" while the handshake has not been made (a socket a
+// TLSServerSocket accepted, not yet read or written); "NONE" without TLS.
+RexxMethod1(RexxArrayObject, socket_peer_certificates, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    std::vector<std::string> ders;
+    const char *status = "NONE";
+    if (s != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        if (s->peerKept)
+        {
+            status = "OK";
+            ders = s->peerDers;
+        }
+        else if (s->ssl != nullptr)
+        {
+            status = "PENDING";
+        }
+#ifdef _WIN32
+        else if (s->sch != nullptr)
+        {
+            status = "PENDING";
+        }
+#endif
+    }
+    return peerCertificatesResult(context, status, ders);
+}
+
+// Certificate's nSha256(data): "OK" and data's SHA-256 (32 bytes), for a
+// certificate's fingerprint. Windows' own; elsewhere OpenSSL's.
+RexxMethod1(RexxArrayObject, tls_sha256, RexxStringObject, data)
+{
+    const char *p = context->StringData(data);
+    size_t n = context->StringLength(data);
+#ifdef _WIN32
+    BYTE md[32];
+    DWORD size = sizeof(md);
+    if (!CryptHashCertificate2(L"SHA256", 0, nullptr, (const BYTE *)p, (DWORD)n, md, &size))
+    {
+        return errorArray(context, "cannot compute a SHA-256 fingerprint", "", (long long)GetLastError());
+    }
+    return statusResult(context, "OK", context->NewString((const char *)md, size));
+#else
+    if (!opensslHere())
+    {
+        return opensslMissing(context);
+    }
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int size = 0;
+    if (EVP_Digest(p, n, md, &size, EVP_sha256(), nullptr) != 1)
+    {
+        return errorArray(context, "cannot compute a SHA-256 fingerprint", "", 0);
+    }
+    return statusResult(context, "OK", context->NewString((const char *)md, size));
+#endif
 }
 
 // nTLSInfo: "OK", protocol ("TLSv1.3"), cipher, 1 if TLS is on (else 0).
@@ -5938,6 +6345,7 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
                     // TLSServerSocket with Schannel: the handshake happens
                     // on the first read or write, as below.
                     c->sch = schServer(s->schCred);
+                    c->peerIsClient = true;
                 }
 #endif
             }
@@ -5945,7 +6353,7 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
             {
                 // TLSServerSocket: the handshake happens on the first read
                 // or write, in whatever activity serves this client.
-                if (attachSsl(c, ctx))
+                if (attachSsl(c, ctx, true))
                 {
                     SSL_set_accept_state(c->ssl);
                 }
@@ -7971,6 +8379,7 @@ static DtlsConn *newConn(DtlsEndpoint *ep, const struct sockaddr_storage &peer, 
     BIO_set_data(bio, c);
     SSL_set_bio(c->ssl, bio, bio);
     SSL_set_app_data(c->ssl, static_cast<PeerCheck *>(c));
+    c->peerIsClient = ep->server;
     return c;
 }
 
@@ -8030,6 +8439,8 @@ static TlsOutcome dtlsOutcome(DtlsConn *c, int rc)
     o.socketError = c->ioError;
     o.sslError = ERR_peek_last_error();
     o.verifyResult = SSL_get_verify_result(c->ssl);
+    o.peerIsClient = c->peerIsClient;
+    o.trust = c->trust;
     if (e == SSL_ERROR_ZERO_RETURN)
     {
         o.status = TLS_EOF;
@@ -8406,6 +8817,9 @@ static void schDtlsStep(DtlsEndpoint *ep, DtlsConn *c, std::string *d)
         }
         DWORD mtu = SCH_DTLS_MTU;
         SetContextAttributesW(&x->ctx, SECPKG_ATTR_DTLS_MTU, &mtu, sizeof(mtu));
+        x->identity.reset();               // the client's key is not needed any more
+        schPeerCertificates(x, c->peerDers);
+        c->peerKept = true;
         x->done = true;
         c->state = DtlsConn::OPEN;
         return;
@@ -8564,7 +8978,8 @@ static int schDtlsTimer(DtlsEndpoint *ep, DtlsConn *c)
 }
 
 // The client's DTLS by Schannel: credentials, and the connection.
-static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, RexxArrayObject trusted)
+static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, const TlsSettings &t,
+                                     std::string &why)
 {
     Sch *x = new Sch();
     x->datagram = true;
@@ -8573,19 +8988,8 @@ static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, Re
     {
         x->target = wide(c->host);
     }
-    size_t count = context->ArrayItems(trusted);
-    for (size_t i = 1; i <= count; i++)
-    {
-        RexxObjectPtr item = context->ArrayAt(trusted, i);
-        if (item != NULLOBJECT)
-        {
-            RexxStringObject der = context->ObjectToString(item);
-            x->trusted.push_back(std::string(context->StringData(der), context->StringLength(der)));
-        }
-    }
-    return schCredentials(SECPKG_CRED_OUTBOUND,
-                          SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION,
-                          SP_PROT_DTLS1_2_CLIENT, nullptr, x->cred, true);
+    x->trusted = trustedDers(context, t.trusted);
+    return schClientCredentials(x, SP_PROT_DTLS1_2_CLIENT, true, t, why);
 }
 
 #endif
@@ -8608,6 +9012,8 @@ static void driveConn(DtlsEndpoint *ep, DtlsConn *c)
         int rc = SSL_do_handshake(c->ssl);
         if (rc == 1)
         {
+            sslPeerCertificates(c->ssl, c->peerDers);
+            c->peerKept = true;
             c->state = DtlsConn::OPEN;
         }
         else
@@ -9053,14 +9459,16 @@ static RexxArrayObject clientStep(RexxMethodContext *context, DtlsHandle *h, dou
 
 /* ---- the client -------------------------------------------------------------- */
 
-// nConnect(host, port, trusted, minVersion, timeout): a UDP socket
-// connected to host and port, and the DTLS handshake. "OK"; "AGAIN" and the
-// seconds left (nMore goes on); "TIMEOUT"; "SOCKET", text, name, number (no
-// socket to the host: resolving, creating); or "ERROR", text, name, number
-// (the handshake).
-RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, trusted,
-            CSTRING, minVersion, double, timeout)
+// nConnect(host, port, settings, timeout): a UDP socket connected to host
+// and port, and the DTLS handshake. settings: TLSOptions~settings. "OK";
+// "AGAIN" and the seconds left (nMore goes on); "TIMEOUT"; "SOCKET", text,
+// name, number (no socket to the host: resolving, creating); or "ERROR",
+// text, name, number (the handshake, the client's own certificate).
+RexxMethod4(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
+            double, timeout)
 {
+    TlsSettings t = tlsSettings(context, settings);
+    const char *minVersion = t.minVersion.c_str();
 #ifdef _WIN32
     bool bySchannel = dtlsClientBySchannel();
     if (bySchannel && strcmp(minVersion, "1.3") == 0)
@@ -9074,11 +9482,44 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     {
         return opensslMissing(context);
     }
+#ifdef _WIN32
+    if (bySchannel && !t.file.empty())
+    {
+        // Schannel's DTLS client does not get through a handshake in which
+        // the server asks for a certificate (measured, 6/12/2026, against
+        // OpenSSL's server: SEC_E_INVALID_TOKEN with a certificate, no answer
+        // without one). OpenSSL's does: as the DTLS server, a client that has
+        // a certificate needs OpenSSL.
+        std::string why;
+        if (!osslLoad(why))
+        {
+            return errorArray(context, "DTLS with a client's certificate needs OpenSSL: " + why, "OPENSSL", 0);
+        }
+        return errorArray(context, "DTLS with a client's certificate needs OpenSSL's DTLS client (OOSOCKETS_TLS is schannel)",
+                          "OPENSSL", 0);
+    }
+#endif
     int minProto = bySchannel ? DTLS1_2_VERSION : dtlsMinVersion(minVersion);
     if (minProto < 0)
     {
         return dtlsUnsupported(context);
     }
+    // The client's own certificate, before anything is sent
+    SSL_CTX *clientCtx = nullptr;
+    if (!bySchannel)
+    {
+        std::string why;
+        clientCtx = clientContext(context, DTLS_client_method(), minProto, t, why);
+        if (clientCtx == nullptr)
+        {
+            return errorArray(context, why, "", 0);
+        }
+    }
+    struct ClientCtxGuard
+    {
+        SSL_CTX *&c;
+        ~ClientCtxGuard() { if (c != nullptr) { SSL_CTX_free(c); } }
+    } clientCtxGuard{clientCtx};
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -9143,11 +9584,16 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         c->peerLen = peerLen;
         c->host = host;
         c->accepted = true;              // it belongs to its DTLSSocket
-        SECURITY_STATUS st = schDtlsClient(c, context, trusted);
+        std::string why;
+        SECURITY_STATUS st = schDtlsClient(c, context, t, why);
         if (st != SEC_E_OK)
         {
             freeConn(c);
             delete h;                    // and the endpoint, and its socket
+            if (!why.empty())
+            {
+                return errorArray(context, why, "", 0);
+            }
             return secResult(context, st, "cannot start DTLS: ");
         }
         ep->client = c;
@@ -9160,7 +9606,8 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         return clientStep(context, h, timeout);
     }
 #endif
-    ep->ctx = clientContext(context, DTLS_client_method(), minProto, trusted);
+    ep->ctx = clientCtx;
+    clientCtx = nullptr;                 // the endpoint's from now on
     SSL_CTX_set_options(ep->ctx, SSL_OP_NO_RENEGOTIATION);
     DtlsConn *c = newConn(ep, peer, peerLen);
     c->host = host;
@@ -9190,12 +9637,14 @@ RexxMethod2(RexxArrayObject, dtls_more, CSELF, cself, double, timeout)
 
 /* ---- the server -------------------------------------------------------------- */
 
-// nListen(port, address, file, password, minVersion): a DTLS server on a
-// UDP port. "OK"; "SOCKET", text, name, number; or "ERROR", text (the
-// certificate).
-RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, CSTRING, file, CSTRING, password,
-            CSTRING, minVersion)
+// nListen(port, address, settings): a DTLS server on a UDP port. settings:
+// TLSOptions~settings. "OK"; "SOCKET", text, name, number; or "ERROR", text
+// (the certificate).
+RexxMethod3(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxArrayObject, settings)
 {
+    TlsSettings t = tlsSettings(context, settings);
+    const char *minVersion = t.minVersion.c_str();
+    const char *file = t.file.c_str();
     if (!opensslHere())
     {
         return opensslMissing(context);
@@ -9206,7 +9655,7 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, CSTRI
         return dtlsUnsupported(context);
     }
     std::string why;
-    SSL_CTX *ctx = serverContext(file, password, DTLS_server_method(), minProto, why);
+    SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), minProto, why);
     if (ctx == nullptr)
     {
         return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
@@ -9383,6 +9832,48 @@ RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
     return tlsIoResult(context, o);
 }
 
+// nHandshake(timeout): waits for the handshake to end, as the first send
+// of a client a DTLSServerSocket accepted does (DTLSSocket~peerCertificate
+// there): "OK"; "TIMEOUT"; "AGAIN" and the seconds left; or the failure.
+RexxMethod2(RexxArrayObject, dtls_handshake, CSELF, cself, double, timeout)
+{
+    DtlsHandle *h = handleOf(cself);
+    if (h == nullptr || h->conn == nullptr)
+    {
+        return closedResult(context);
+    }
+    DtlsEndpoint *ep = h->ep.get();
+    DtlsConn *c = h->conn;
+    std::unique_lock<std::mutex> lk(ep->mu);
+    if (ep->closing || ep->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    if (c->state == DtlsConn::HANDSHAKING)
+    {
+        bool hasDeadline = timeout >= 0;
+        Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+        int w = dtlsWait(ep, lk, hasDeadline, deadline, [&]() { return c->state != DtlsConn::HANDSHAKING; });
+        if (w == 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (w == 2)
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+        if (w < 0)
+        {
+            return closedResult(context);
+        }
+    }
+    if (c->state != DtlsConn::OPEN)
+    {
+        return connResult(context, c);
+    }
+    return statusResult(context, "OK");
+}
+
 // nReceive(timeout): "OK", data, address, port; "TIMEOUT"; "AGAIN" and
 // the seconds left; or an error ("EOF" as its name once the peer closed).
 RexxMethod2(RexxArrayObject, dtls_receive, CSELF, cself, double, timeout)
@@ -9458,6 +9949,29 @@ RexxMethod1(RexxArrayObject, dtls_info, CSELF, cself)
     context->ArrayAppendString(r, protocol.c_str(), protocol.size());
     context->ArrayAppendString(r, cipher.c_str(), cipher.size());
     return r;
+}
+
+// nPeerCertificates: as a TCPSocket's ("OK" and the certificates, "PENDING"
+// while the handshake has not ended, "NONE" for a closed one).
+RexxMethod1(RexxArrayObject, dtls_peer_certificates, CSELF, cself)
+{
+    DtlsHandle *h = handleOf(cself);
+    std::vector<std::string> ders;
+    const char *status = "NONE";
+    if (h != nullptr && h->conn != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(h->ep->mu);
+        if (h->conn->peerKept)
+        {
+            status = "OK";
+            ders = h->conn->peerDers;
+        }
+        else if (h->conn->state == DtlsConn::HANDSHAKING)
+        {
+            status = "PENDING";
+        }
+    }
+    return peerCertificatesResult(context, status, ders);
 }
 
 // nAddress(which): "L" ours, "R" the peer's: "OK", address, port.
@@ -9982,6 +10496,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_starttls, socket_starttls),
     REXX_METHOD(socket_starttls_server, socket_starttls_server),
     REXX_METHOD(socket_tlsinfo,  socket_tlsinfo),
+    REXX_METHOD(socket_peer_certificates, socket_peer_certificates),
+    REXX_METHOD(tls_sha256,      tls_sha256),
     REXX_METHOD(server_tls,      server_tls),
     REXX_METHOD(tls_check_identity, tls_check_identity),
     REXX_METHOD(tls_load_certificates, tls_load_certificates),
@@ -10003,6 +10519,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(dtls_send,       dtls_send),
     REXX_METHOD(dtls_receive,    dtls_receive),
     REXX_METHOD(dtls_info,       dtls_info),
+    REXX_METHOD(dtls_peer_certificates, dtls_peer_certificates),
+    REXX_METHOD(dtls_handshake,  dtls_handshake),
     REXX_METHOD(dtls_address,    dtls_address),
     REXX_METHOD(dtls_option,     dtls_option),
     REXX_METHOD(dtls_buffer_size, dtls_buffer_size),

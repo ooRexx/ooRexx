@@ -106,6 +106,7 @@
 ::method nStartTLS private external "LIBRARY oosockets socket_starttls"
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
+::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
 
 /* ---- class methods ------------------------------------------------------ */
 
@@ -144,10 +145,11 @@
     family are tried; with a port, one address at a time (each
     has its quarter of a second, the last one the time left). */
 ::method init
-  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle keepInterval keepCount linger inputShut
+  expose buffer atEnd closed st desc name lineEnd readTimeout writeTimeout peerHost peerPort tls keepIdle keepInterval keepCount linger inputShut peerChain
   signal on halt name halted          -- to the caller: see "halted" below
   self~init:super
   buffer = ""; atEnd = .false; closed = .false; inputShut = .false
+  peerChain = .nil
   keepIdle = .nil; keepInterval = .nil; keepCount = .nil; linger = .nil
   st = "READY"; desc = "READY:"
   lineEnd = "0d0a"x
@@ -813,8 +815,10 @@ bad:
 /** startTLS([host [, options]]): TLS on this connection from now on (what
     SMTP, IMAP or FTP do after STARTTLS). host is the name the server's
     certificate must have; without it, the host this socket was made with.
-    options: a TLSOptions. The handshake waits at most readTimeout. Not
-    making it is a SYNTAX condition, 48.4, and the socket is closed. */
+    options: a TLSOptions (certificates trusted, the client's own
+    certificate for a server that asks for one, pins). The handshake waits
+    at most readTimeout. Not making it is a SYNTAX condition, 48.4, and the
+    socket is closed. */
 ::method startTLS unguarded
   expose peerHost readTimeout
   signal on halt name halted
@@ -848,16 +852,105 @@ halted:
 ::method cipher unguarded
   return self~nTLSInfo[3]
 
+/** peerCertificate: the certificate the other end presented in the TLS
+    handshake, a Certificate: the server's, for a client; the client's, for
+    a server that asked for one (TLSOptions~clientCertificate). .nil
+    without TLS, and when the other end presented none. It has been
+    verified: the handshake fails otherwise. On a socket a TLSServerSocket
+    accepted, whose handshake has not been made yet (it happens on the
+    first read or write), it is made now, waiting at most readTimeout; if
+    it fails, NOTREADY is raised, as a read would, and .nil returned. Still
+    there once the socket is closed. */
+::method peerCertificate unguarded
+  expose name
+  signal on halt name halted
+  chain = self~peerChain
+  if chain == .nil then
+    raise notready description(name) additional(self) return (.nil)
+  if chain~items == 0 then return .nil
+  return chain[1]
+halted:
+  raise propagate
+
+/** peerCertificates: an array of the certificates the other end presented,
+    its own first, then the one that signed it, and so on, as far as it
+    sent them (the root is usually not sent). Empty without TLS and when
+    it presented none. Only the first has been verified for what it is; the
+    others helped. As peerCertificate otherwise. */
+::method peerCertificates unguarded
+  expose name
+  signal on halt name halted
+  chain = self~peerChain
+  if chain == .nil then
+    raise notready description(name) additional(self) return (.array~new)
+  return chain~copy
+halted:
+  raise propagate
+
+-- The peer's certificates, as Certificates (made once); .nil if the
+-- handshake of an accepted socket, made now, failed (the state says how).
+-- The native layer keeps them from the end of the handshake on, also once
+-- the connection has failed or is closed.
+::method peerChain private unguarded
+  expose tls peerChain readTimeout st desc
+  signal on halt name halted
+  if peerChain \== .nil then return peerChain
+  if \tls then return .array~new
+  r = self~nPeerCertificates
+  if r[1] == "PENDING" then do                -- accepted, not yet read or written
+    timeout = readTimeout
+    if timeout == .nil then timeout = -1
+    self~enterRead                           -- the handshake reads and writes
+    do
+      self~enterWrite
+      do
+        r = self~nTLSMore(timeout)
+        loop while r[1] == "AGAIN"
+          r = self~nTLSMore(r[2])
+        end
+      finally
+        self~leaveWrite
+      end
+    finally
+      self~leaveRead
+    end
+    select
+      when r[1] == "OK" then nop
+      when r[1] == "TIMEOUT" then do
+        st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+        return .nil
+      end
+      -- as a read's: "ERROR:TLS handshake failed: ..."
+      when r[6] == "SOCKET" then do
+        self~failed(r)
+        return .nil
+      end
+      when r[2]~abbrev("handshake failed: ") then do
+        st = "ERROR"; desc = "ERROR:TLS" r[2]
+        return .nil
+      end
+      otherwise
+        st = "ERROR"; desc = "ERROR:TLS handshake failed:" r[2]
+        return .nil
+    end
+    r = self~nPeerCertificates
+  end
+  if r[1] \== "OK" then return .array~new
+  peerChain = certificateChain(r[2])
+  return peerChain
+halted:
+  raise propagate
+
 /** startTLSServer(options): the server's side of TLS on this connection,
     from now on (an SMTP server after STARTTLS). options: a TLSOptions with
-    the server's certificate. The handshake is made now, waiting at most
-    readTimeout; not making it is a SYNTAX condition, 48.4, and the
-    socket is closed. */
+    the server's certificate (and clientCertificate, to ask the client for
+    one). The handshake is made now, waiting at most readTimeout; not making
+    it is a SYNTAX condition, 48.4, and the socket is closed. */
 ::method startTLSServer unguarded
   expose tls closed st desc peerHost peerPort readTimeout
   signal on halt name halted
   use strict arg options
-  identity = serverIdentity(options, "TCPSocket~startTLSServer")
+  settings = serverSettings(options, "TCPSocket~startTLSServer")
   where = "(" || peerHost || ", port" peerPort")"
   self~enterRead                             -- the handshake reads and writes
   do
@@ -866,7 +959,7 @@ halted:
       self~beforeHandshake(where)
       timeout = readTimeout
       if timeout == .nil then timeout = -1
-      r = self~nStartTLSServer(identity[1], identity[2], options~minVersion, timeout)
+      r = self~nStartTLSServer(settings, timeout)
       loop while r[1] == "AGAIN"
         r = self~nTLSMore(r[2])
       end
@@ -953,19 +1046,19 @@ halted:
     raise syntax 88.914 array("options", "TLSOptions")
   where = "(" || host || ", port" peerPort")"
   self~beforeHandshake(where)
-  trusted = .array~new; minVersion = "1.2"
-  if options \== .nil then do
-    trusted = options~trusted
-    minVersion = options~minVersion
-  end
+  if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
-  r = self~nStartTLS(host, trusted, minVersion, timeout)
+  r = self~nStartTLS(host, options~settings, timeout)
   loop while r[1] == "AGAIN"
     r = self~nTLSMore(r[2])
   end
   if r[1] == "OK" then do
     tls = .true
-    return
+    -- TLSOptions~pin: verified as ever, the server's certificate must
+    -- also be one of those pinned, before anything is sent or read
+    if options~pinned(self~nPeerCertificates) then return
+    self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
+    raise syntax 48.4 array("certificate is not one of those pinned" where, "", 0, "", "TLS")
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
@@ -1672,7 +1765,12 @@ halted:
 /*   opts = .TLSOptions~new~trust("mySrv.pem")
      s = .TLSSocket~new("localhost", 9999, opts)
 
-   Nothing in it turns verification off.                                */
+   Nothing in it turns verification off. One TLSOptions says the same for
+   whichever end uses it: trust, whose certificates this end takes (the
+   server's, for a client; its clients', for a server that asks for them);
+   certificate, this end's own (a server's always; a client's, for a server
+   that asks for one); clientCertificate, whether a server asks; pin, the
+   server's certificate a client insists on.                            */
 
 ::class TLSOptions public
 
@@ -1690,15 +1788,20 @@ halted:
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 
 ::method init
-  expose trusted minVersion
+  expose trusted minVersion clientCertificate pins
   trusted = .array~new
   minVersion = "1.2"
+  clientCertificate = "none"
+  pins = .array~new
 
 /** trust(file [, password]): trusts the certificates in file (PEM, DER, or
     a PKCS#12 keystore with its password, as Java's keytool makes them),
     and from then on only the certificates trusted so: the system's roots
     no longer count. May be called more than once. Returns the TLSOptions.
-    A file that cannot be used is a SYNTAX condition, 48.4. */
+    A file that cannot be used is a SYNTAX condition, 48.4. For a client,
+    the certificates its server's is checked with; for a server that asks
+    its clients for a certificate (clientCertificate), those theirs are
+    checked with. */
 ::method trust
   expose trusted
   use strict arg file, password = ""
@@ -1711,8 +1814,9 @@ halted:
 /** certificate(file [, password]): this end's certificate and its private
     key, in file: a PKCS#12 keystore with its password (as keytool makes
     them), or PEM with both. What a TLSServerSocket presents to its
-    clients. Returns the TLSOptions. A file that cannot be used is a
-    SYNTAX condition, 48.4. */
+    clients; and what a client (TLSSocket, startTLS, DTLSSocket) presents
+    to a server that asks for one (mutual TLS). Returns the TLSOptions. A
+    file that cannot be used is a SYNTAX condition, 48.4. */
 ::method certificate
   expose identity
   use strict arg file, password = ""
@@ -1735,6 +1839,61 @@ halted:
   expose trusted
   return trusted~copy
 
+/** clientCertificate: whether a server asks its clients for a certificate
+    (mutual TLS): "none" (the default), it does not; "request", it asks,
+    and a client may have none; "require", a client that presents none
+    fails the handshake. A certificate a client presents is verified either
+    way, with the certificates trusted (trust), or the system's roots, and
+    one that is not good fails the handshake; the server reads it with
+    peerCertificate. Nothing to a client. */
+::attribute clientCertificate get
+::attribute clientCertificate set
+  expose clientCertificate
+  use strict arg value
+  mode = value~string~lower
+  if \.array~of("none", "request", "require")~hasItem(mode) then
+    raise syntax 88.916 array("clientCertificate", '"none", "request", "require"', value)
+  clientCertificate = mode
+
+/** pin(fingerprint): a client takes a server only if its certificate has
+    this SHA-256 fingerprint (64 hexadecimal digits, as Certificate's
+    fingerprint; colons and blanks between them are allowed), besides
+    verifying it as ever. May be called more than once: any of those
+    pinned will do. Returns the TLSOptions. A server cannot pin: it trusts
+    its clients' certificates themselves (trust). */
+::method pin
+  expose pins
+  use strict arg fingerprint
+  f = fingerprint~string~changeStr(":", "")~space(0)~upper
+  if f~length \== 64 | \f~dataType("X") then
+    raise syntax 88.917 array("fingerprint", "must be a SHA-256 fingerprint, 64 hexadecimal digits; found" fingerprint)
+  pins~append(f)
+  return self
+
+/** The fingerprints pinned, as an array (a copy). */
+::method pins
+  expose pins
+  return pins~copy
+
+-- Whether a client may go on with the server whose certificates r has (a
+-- result of nPeerCertificates): nothing pinned, or its certificate is.
+::method pinned package
+  expose pins
+  use arg r
+  if pins~items == 0 then return .true
+  if r[1] \== "OK" then return .false
+  if r[2]~items == 0 then return .false
+  return pins~hasItem(.Certificate~fingerprintOf(r[2][1]))
+
+-- What the native layer takes (TlsSettings in oosockets.cpp).
+::method settings package
+  expose trusted minVersion identity clientCertificate
+  file = ""; password = ""
+  if var("identity") then do
+    file = identity[1]; password = identity[2]
+  end
+  return .array~of(trusted~copy, minVersion, file, password, clientCertificate)
+
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3". */
 ::attribute minVersion get
 ::attribute minVersion set
@@ -1744,6 +1903,377 @@ halted:
   if value \== "1.2", value \== "1.3" then
     raise syntax 88.916 array("minVersion", '"1.2", "1.3"', value)
   minVersion = value
+
+/*============================================================================*/
+/* Certificate: an X.509 certificate, read                                    */
+/*============================================================================*/
+
+/* What peerCertificate and peerCertificates return: whom a TLS (or DTLS)
+   connection is with.
+
+     c = s~peerCertificate
+     say c~subject          -- CN=www.example.org,O=Example,C=AT
+     say c~issuer           -- CN=Example CA,O=Example,C=AT
+     say c~notAfter         -- 2027-03-01T12:00:00.000000 (a .DateTime, UTC)
+     say c~names~makeString("L", ", ")   -- www.example.org, example.org
+     say c~fingerprint      -- 64 hexadecimal digits (SHA-256): TLSOptions~pin
+
+   The certificate is read here, in Rexx, from its bytes (DER), so that
+   every field reads the same on every system, whichever TLS made the
+   connection (OpenSSL, Schannel).                                       */
+
+::class Certificate public
+
+::method nSha256 class private external "LIBRARY oosockets tls_sha256"
+
+/** fingerprintOf(der) (class method): the SHA-256 of der, as 64
+    hexadecimal digits. */
+::method fingerprintOf class
+  use strict arg der
+  r = self~nSha256(der~string)
+  if r[1] \== "OK" then
+    raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
+  return r[2]~c2x
+
+/** new(data): the certificate in data, a string: its DER bytes, or PEM
+    (the first certificate of it). What is not a certificate is a SYNTAX
+    condition, 88.917. */
+::method init
+  expose der subject issuer notBefore notAfter names serial fingerprint
+  use strict arg data
+  der = data~string
+  begin = "-----BEGIN CERTIFICATE-----"
+  p = der~pos(begin)
+  if p > 0 then do
+    q = der~pos("-----END CERTIFICATE-----", p)
+    if q == 0 then signal notOne
+    b64 = der~substr(p + begin~length, q - p - begin~length)~space(0)~translate("", "0d0a09"x)~space(0)
+    signal on syntax name notOne             -- not base64
+    der = b64~decodeBase64
+    signal off syntax
+  end
+  subject = ""; issuer = ""; notBefore = .nil; notAfter = .nil; names = .array~new; serial = ""
+  if \self~read then signal notOne
+  fingerprint = self~class~fingerprintOf(der)
+  return
+notOne:
+  raise syntax 88.917 array("data", "must be a certificate (DER or PEM)")
+
+/** The subject, whom the certificate is for, as a distinguished name in
+    RFC 4514's form: "CN=www.example.org,O=Example,C=AT". */
+::attribute subject get
+/** The issuer, who signed it, in the same form. */
+::attribute issuer get
+/** From when and until when it is valid: .DateTime objects, in UTC. */
+::attribute notBefore get
+::attribute notAfter get
+/** Its serial number, in hexadecimal. */
+::attribute serial get
+/** Its SHA-256 fingerprint: 64 hexadecimal digits (TLSOptions~pin). */
+::attribute fingerprint get
+/** The certificate's bytes (DER). */
+::attribute der get
+
+/** The subject's alternative names, an array (a copy): the DNS names and
+    IP addresses the certificate is for (what a client checks the host
+    name against), and its mail addresses and URIs. */
+::method names
+  expose names
+  return names~copy
+
+/** The certificate as PEM: base64 between BEGIN and END CERTIFICATE lines. */
+::method pem
+  expose der
+  nl = "0a"x
+  b64 = der~encodeBase64~translate("", "0d0a"x)~space(0)
+  out = "-----BEGIN CERTIFICATE-----" || nl
+  do i = 1 to b64~length by 64
+    out = out || b64~substr(i, 64)~strip("T") || nl
+  end
+  return out || "-----END CERTIFICATE-----" || nl
+
+/** The subject, so that say c shows whom it is for. */
+::method string
+  expose subject
+  return subject
+
+-- Reads the fields from der (X.509, RFC 5280): .false if it is not one.
+--   Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signature }
+--   TBSCertificate ::= SEQUENCE { [0] version, serialNumber, signature,
+--     issuer, validity, subject, subjectPublicKeyInfo, ..., [3] extensions }
+::method read private
+  expose der subject issuer notBefore notAfter names serial
+  t = derItem(der, 1)
+  if t == .nil then return .false
+  if t~tag \== "30" | t~next \== der~length + 1 then return .false
+  tbs = derItem(der, t~start)
+  if tbs == .nil then return .false
+  if tbs~tag \== "30" then return .false
+  items = derItems(der, tbs~start, tbs~length)
+  if items == .nil then return .false
+  i = 1
+  if items~items >= 1, items[1]~tag == "A0" then i = 2      -- version
+  if items~items < i + 5 then return .false
+  if items[i]~tag \== "02" then return .false
+  serial = items[i]~value(der)~c2x
+  if serial~length > 2, serial~left(2) == "00" then serial = serial~substr(3)   -- the sign's byte
+  issuer = distinguishedName(der, items[i + 2])
+  subject = distinguishedName(der, items[i + 4])
+  if issuer == .nil | subject == .nil then return .false
+  validity = items[i + 3]
+  if validity~tag \== "30" then return .false
+  times = derItems(der, validity~start, validity~length)
+  if times == .nil then return .false
+  if times~items \== 2 then return .false
+  notBefore = derTime(times[1]~tag, times[1]~value(der))
+  notAfter = derTime(times[2]~tag, times[2]~value(der))
+  if notBefore == .nil | notAfter == .nil then return .false
+  do j = i + 6 to items~items
+    if items[j]~tag == "A3" then do                -- extensions
+      list = derItem(der, items[j]~start)
+      if list == .nil then return .false
+      extensions = derItems(der, list~start, list~length)
+      if extensions == .nil then return .false
+      do e over extensions
+        parts = derItems(der, e~start, e~length)
+        if parts == .nil then return .false
+        if parts~items < 2 then iterate
+        if parts[1]~value(der)~c2x \== "551D11" then iterate   -- 2.5.29.17, subjectAltName
+        general = derItem(der, parts~lastItem~start)             -- inside the OCTET STRING
+        if general == .nil then return .false
+        entries = derItems(der, general~start, general~length)
+        if entries == .nil then return .false
+        do n over entries
+          v = n~value(der)
+          select case n~tag
+            when "82", "81", "86" then names~append(v)     -- dNSName, rfc822Name, URI
+            when "87" then do                              -- iPAddress
+              a = addressText(v)
+              if a \== "" then names~append(a)
+            end
+            otherwise nop
+          end
+        end
+      end
+    end
+  end
+  return .true
+
+
+-- One item of DER (tag, length, value) in a string.
+::class DerItem private
+::attribute at             -- where it starts
+::attribute tag            -- its tag, in hexadecimal ("30")
+::attribute start          -- where its value starts
+::attribute length         -- and how long it is
+::attribute next           -- where the next item starts
+::method init
+  expose at tag start length next
+  use arg at, tag, start, length, next
+::method value
+  expose start length
+  use arg d
+  return d~substr(start, length)
+
+-- The item at p of d; .nil if there is none whole.
+::routine derItem
+  use arg d, p
+  if p + 1 > d~length then return .nil
+  at = p
+  tag = d~subchar(p)~c2x
+  if tag~x2d // 32 == 31 then return .nil    -- a tag of several bytes: a certificate has none
+  l = d~subchar(p + 1)~c2d
+  p = p + 2
+  if l >= 128 then do
+    n = l - 128
+    if n == 0 | n > 4 | p + n - 1 > d~length then return .nil
+    l = d~substr(p, n)~c2d
+    p = p + n
+  end
+  if p + l - 1 > d~length then return .nil
+  return .DerItem~new(at, tag, p, l, p + l)
+
+-- The items that fill the length bytes of d from p, as an array; .nil if
+-- they do not fill them exactly.
+::routine derItems
+  use arg d, p, length
+  items = .array~new
+  stop = p + length
+  loop while p < stop
+    t = derItem(d, p)
+    if t == .nil then return .nil
+    if t~next > stop then return .nil
+    items~append(t)
+    p = t~next
+  end
+  return items
+
+-- A Name (RFC 5280), a SEQUENCE of sets of attribute and value, as RFC
+-- 4514 writes it: the last first, "CN=localhost,O=Example"; .nil if it is
+-- not one.
+::routine distinguishedName
+  use arg d, name
+  if name~tag \== "30" then return .nil
+  sets = derItems(d, name~start, name~length)
+  if sets == .nil then return .nil
+  out = .array~new
+  do set over sets
+    if set~tag \== "31" then return .nil
+    pairs = derItems(d, set~start, set~length)
+    if pairs == .nil then return .nil
+    texts = .array~new
+    do pair over pairs
+      av = derItems(d, pair~start, pair~length)
+      if av == .nil then return .nil
+      if av~items \== 2 then return .nil
+      if av[1]~tag \== "06" then return .nil
+      texts~append(attributeName(av[1]~value(d)) || "=" || attributeValue(d, av[2]))
+    end
+    out~append(texts~makeString("L", "+"))
+  end
+  text = ""
+  do i = out~items to 1 by -1
+    text = text || out[i]
+    if i > 1 then text = text","
+  end
+  return text
+
+-- An attribute's name: the short ones of RFC 4514 and a few more that
+-- certificates use; else its object identifier in numbers.
+::routine attributeName
+  use arg oid
+  hex = oid~c2x
+  select case hex
+    when "550403" then return "CN"
+    when "550406" then return "C"
+    when "550407" then return "L"
+    when "550408" then return "ST"
+    when "55040A" then return "O"
+    when "55040B" then return "OU"
+    when "550409" then return "STREET"
+    when "550405" then return "serialNumber"
+    when "550404" then return "SN"
+    when "55042A" then return "GN"
+    when "55040C" then return "title"
+    when "0992268993F22C640119" then return "DC"
+    when "0992268993F22C640101" then return "UID"
+    when "2A864886F70D010901" then return "emailAddress"
+    otherwise nop
+  end
+  -- the first byte is 40 * first + second; then base 128, the last byte of
+  -- each number without the top bit
+  first = oid~subchar(1)~c2d
+  text = min(first % 40, 2)"."first - 40 * min(first % 40, 2)
+  n = 0
+  do i = 2 to oid~length
+    b = oid~subchar(i)~c2d
+    n = n * 128 + b // 128
+    if b < 128 then do
+      text = text"."n
+      n = 0
+    end
+  end
+  return text
+
+-- An attribute's value as RFC 4514 writes it: its text in UTF-8, the
+-- characters with a meaning there escaped; what is not a string, "#" and
+-- its bytes in hexadecimal.
+::routine attributeValue
+  use arg d, item
+  v = item~value(d)
+  select case item~tag
+    when "0C", "13", "16", "12", "1A" then text = v     -- UTF8, Printable, IA5, Numeric, Visible
+    when "14" then text = utf8Of(v, 1)                   -- Teletex: taken as Latin-1
+    when "1E" then text = utf8Of(v, 2)                   -- BMPString
+    when "1C" then text = utf8Of(v, 4)                   -- UniversalString
+    otherwise return "#" || d~substr(item~at, item~next - item~at)~c2x
+  end
+  out = ""
+  do i = 1 to text~length
+    c = text~subchar(i)
+    select
+      when '"+,;<>\'~pos(c) > 0 then out = out"\"c
+      when c == "00"x then out = out"\00"
+      when c == " ", (i == 1 | i == text~length) then out = out"\ "
+      when c == "#", i == 1 then out = out"\#"
+      otherwise out = out || c
+    end
+  end
+  return out
+
+-- The characters of v, each of size bytes (big-endian), as UTF-8.
+::routine utf8Of
+  use arg v, size
+  out = ""
+  do i = 1 to v~length - size + 1 by size
+    n = v~substr(i, size)~c2d
+    select
+      when n < 128 then out = out || n~d2c
+      when n < 2048 then out = out || (192 + n % 64)~d2c || (128 + n // 64)~d2c
+      when n < 65536 then
+        out = out || (224 + n % 4096)~d2c || (128 + n % 64 // 64)~d2c || (128 + n // 64)~d2c
+      otherwise
+        out = out || (240 + n % 262144 // 8)~d2c || (128 + n % 4096 // 64)~d2c || (128 + n % 64 // 64)~d2c || (128 + n // 64)~d2c
+    end
+  end
+  return out
+
+-- UTCTime ("17", YYMMDDHHMMSSZ: 50 to 99 are 19xx) or GeneralizedTime
+-- ("18", YYYYMMDDHHMMSSZ) as a .DateTime in UTC; .nil if it is neither.
+::routine derTime
+  use arg tag, v
+  select
+    when tag == "17", v~length == 13 then do
+      parse var v yy +2 rest
+      if \yy~dataType("W") then return .nil
+      if yy >= 50 then v = "19" || v
+      else v = "20" || v
+    end
+    when tag == "18", v~length == 15 then nop
+    otherwise return .nil
+  end
+  parse var v year +4 month +2 day +2 hours +2 minutes +2 seconds +2 z
+  if z \== "Z" | v~left(14)~verify("0123456789") > 0 then return .nil
+  signal on syntax name notOne               -- the 31st of February
+  return .DateTime~new(year, month, day, hours, minutes, seconds, 0, 0)
+notOne:
+  return .nil
+
+-- An address of a certificate's alternative names, 4 or 16 bytes, as text
+-- ("127.0.0.1", "::1": RFC 5952); "" for any other length.
+::routine addressText
+  use arg v
+  if v~length == 4 then
+    return v~subchar(1)~c2d"."v~subchar(2)~c2d"."v~subchar(3)~c2d"."v~subchar(4)~c2d
+  if v~length \== 16 then return ""
+  groups = .array~new
+  do i = 1 to 15 by 2
+    groups~append(v~substr(i, 2)~c2x~strip("L", "0")~lower)
+    if groups~lastItem == "" then groups[groups~items] = "0"
+  end
+  -- the longest run of two or more zero groups, the first of the longest,
+  -- becomes "::"
+  best = 0; bestLength = 1; run = 0
+  do i = 1 to 8
+    if groups[i] == "0" then do
+      run = run + 1
+      if run > bestLength then do
+        best = i - run + 1; bestLength = run
+      end
+    end
+    else run = 0
+  end
+  if best == 0 then return groups~makeString("L", ":")
+  left = ""; right = ""
+  do i = 1 to best - 1
+    left = left || groups[i]
+    if i < best - 1 then left = left":"
+  end
+  do i = best + bestLength to 8
+    right = right || groups[i]
+    if i < 8 then right = right":"
+  end
+  return left"::"right
 
 
 /*============================================================================*/
@@ -1961,9 +2491,9 @@ halted:
 
 ::method init
   use strict arg port, options, address = "", backlog = 0
-  identity = serverIdentity(options, "TLSServerSocket~new")
+  settings = serverSettings(options, "TLSServerSocket~new")
   self~init:super(port, address, backlog)
-  r = self~nTLS(identity[1], identity[2], options~minVersion)
+  r = self~nTLS(settings)
   if r[1] \== "OK" then do
     self~close
     raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
@@ -2442,6 +2972,8 @@ halted:
 ::method nSend    private unguarded external "LIBRARY oosockets dtls_send"
 ::method nReceive private unguarded external "LIBRARY oosockets dtls_receive"
 ::method nInfo    private unguarded external "LIBRARY oosockets dtls_info"
+::method nPeerCertificates private unguarded external "LIBRARY oosockets dtls_peer_certificates"
+::method nHandshake private unguarded external "LIBRARY oosockets dtls_handshake"
 ::method nAddress private unguarded external "LIBRARY oosockets dtls_address"
 ::method nClose   private unguarded external "LIBRARY oosockets dtls_close"
 ::method nFree    private external "LIBRARY oosockets dtls_free"
@@ -2451,9 +2983,10 @@ halted:
   return "DTLSSocket"
 
 ::method init
-  expose host port closed receiveTimeout accepted
+  expose host port closed receiveTimeout accepted peerDers peerChain
   signal on halt name halted
   closed = .false; receiveTimeout = .nil; accepted = .false
+  peerDers = .nil; peerChain = .nil
   if arg() == 1, arg(1)~isA(.Pointer) then do  -- from DTLSServerSocket~accept
     accepted = .true
     self~nAdopt(arg(1))
@@ -2469,17 +3002,18 @@ halted:
     raise syntax 88.914 array("options", "TLSOptions")
   timeout = checkTimeout(connectTimeout, "DTLSSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
-  trusted = .array~new; minVersion = "1.2"
-  if options \== .nil then do
-    trusted = options~trusted
-    minVersion = options~minVersion
-  end
+  if options == .nil then options = .TLSOptions~new
   where = "(" || host || ", port" port")"
-  r = self~nConnect(host, port, trusted, minVersion, timeout)
+  r = self~nConnect(host, port, options~settings, timeout)
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nMore(r[2])
   end
-  if r[1] == "OK" then return
+  if r[1] == "OK" then do
+    -- TLSOptions~pin, as a TLSSocket's
+    if options~pinned(self~nPeerCertificates) then return
+    self~nClose; closed = .true
+    raise syntax 48.4 array("certificate is not one of those pinned" where, "", 0, "", "TLS")
+  end
   self~nClose; closed = .true
   if r[1] == "TIMEOUT" then
     raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
@@ -2543,6 +3077,7 @@ halted:
 /** close: tells the peer (close_notify) and closes. */
 ::method close unguarded
   expose closed
+  self~keepPeer                 -- peerCertificate still answers once closed
   closed = .true
   self~nClose
   return "READY:"
@@ -2596,6 +3131,60 @@ halted:
 /** The cipher suite in use ("ECDHE-RSA-AES256-GCM-SHA384"). */
 ::method cipher unguarded
   return self~nInfo[3]
+
+/** peerCertificate: the certificate the other end presented in the
+    handshake, a Certificate: the server's, for a client; the client's, for
+    a server that asked for one (TLSOptions~clientCertificate), .nil if it
+    presented none. On a client a DTLSServerSocket accepted, waits for its
+    handshake to end, as its first send would (at most receiveTimeout; a
+    failed handshake is a SYNTAX condition, 48.4). Still there once the
+    socket is closed. */
+::method peerCertificate unguarded
+  signal on halt name halted
+  chain = self~peerChain
+  if chain~items == 0 then return .nil
+  return chain[1]
+halted:
+  raise propagate
+
+/** peerCertificates: an array of the certificates the other end presented,
+    its own first; as a TCPSocket's. */
+::method peerCertificates unguarded
+  signal on halt name halted
+  return self~peerChain~copy
+halted:
+  raise propagate
+
+::method peerChain private unguarded
+  expose peerDers peerChain closed receiveTimeout
+  signal on halt name halted
+  if peerChain \== .nil then return peerChain
+  if peerDers == .nil, \closed then do
+    r = self~nPeerCertificates
+    if r[1] == "PENDING" then do              -- accepted: its handshake ends first
+      timeout = receiveTimeout
+      if timeout == .nil then timeout = -1
+      r = self~nHandshake(timeout)
+      loop while r[1] == "AGAIN"             -- see "HALT" in oosockets.cpp
+        r = self~nHandshake(r[2])
+      end
+      if r[1] == "TIMEOUT" then
+        self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
+      if r[1] \== "OK" then self~raiseError(r)
+    end
+    self~keepPeer
+  end
+  if peerDers == .nil then return .array~new
+  peerChain = certificateChain(peerDers)
+  return peerChain
+halted:
+  raise propagate
+
+::method keepPeer private unguarded
+  expose peerDers closed
+  if closed | peerDers \== .nil then return
+  r = self~nPeerCertificates
+  if r[1] == "OK" then peerDers = r[2]
 
 ::method localAddress unguarded
   r = self~nAddress("L")
@@ -2748,10 +3337,10 @@ halted:
     raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
     raise syntax 88.907 array("port", 0, 65535, port)
-  identity = serverIdentity(options, "DTLSServerSocket~new")
+  settings = serverSettings(options, "DTLSServerSocket~new")
   port = port + 0
   closed = .false; acceptTimeout = .nil
-  r = self~nListen(port, address, identity[1], identity[2], options~minVersion)
+  r = self~nListen(port, address, settings)
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
@@ -3164,16 +3753,43 @@ halted:
 /* Helpers                                                                    */
 /*============================================================================*/
 
--- The certificate file and password of options, a TLSOptions that must
--- have one.
-::routine serverIdentity
+-- What a server's options, a TLSOptions that must have its certificate,
+-- say (TLSOptions~settings). A server cannot pin: said, not ignored.
+::routine serverSettings
   use arg options, who
   if \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
-  identity = options~identity
-  if identity == .nil then
+  if options~identity == .nil then
     raise syntax 88.917 array("options", "must have the server's certificate (TLSOptions~certificate)")
-  return identity
+  if options~pins~items > 0 then
+    raise syntax 88.938 array("TLSOptions~pin", who, "TLSOptions~trust with the clients' certificates")
+  return options~settings
+
+-- The certificates of ders (an array of DER strings, the peer's own first)
+-- as Certificates, in the order of the chain: each followed by the one
+-- that issued it, as far as they go; what is left, as it came.
+::routine certificateChain
+  use arg ders
+  chain = .array~new
+  rest = .array~new
+  do der over ders
+    rest~append(.Certificate~new(der))
+  end
+  if rest~items == 0 then return chain
+  chain~append(rest~delete(1))
+  loop while rest~items > 0
+    last = chain~lastItem
+    next = 0
+    do i = 1 to rest~items while next == 0
+      if rest[i]~subject == last~issuer then next = i
+    end
+    if next == 0 then leave
+    chain~append(rest~delete(next))
+  end
+  do c over rest
+    chain~append(c)
+  end
+  return chain
 
 -- A port: a whole number 0..65535, or a service name ("domain").
 ::routine checkPort
