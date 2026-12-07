@@ -256,6 +256,11 @@ struct Sock : PeerCheck
     // one (see "MulticastSocket"), and the options it is to send with.
     bool shared = false;
     sock_t helper = BAD_SOCKET;
+    // TCPServerSocket on a name (P15): fd listens on the name's first
+    // address, these on the others (see server_listen). Made before the
+    // Sock is in use and never resized; closed, an entry is BAD_SOCKET.
+    std::vector<sock_t> listeners;
+    size_t nextListener = 0;     // where accept looks first (one accept at a time)
     // UDP: the last peek found its datagram on the helper, so the next
     // receive looks there first and returns that datagram (P6)
     bool peekedHelper = false;
@@ -649,6 +654,43 @@ static int waitSlice(sock_t fd, short events, bool hasDeadline, Clock::time_poin
     p[1].events = events;
     p[1].revents = 0;
     int rc = pollsock(p, fd2 != BAD_SOCKET ? 2 : 1, ms);
+    if (rc > 0)
+    {
+        return 1;
+    }
+    if (rc == 0)
+    {
+        return sliced ? 2 : 0;
+    }
+    int e = lastError();
+    if (interrupted(e))
+    {
+        return 2;
+    }
+    *err = e;
+    return -1;
+}
+
+// As waitSlice, for any number of sockets (a TCPServerSocket on a name's
+// several addresses, P15): 1 when one of them is ready.
+static int waitSliceAll(const std::vector<sock_t> &fds, short events, bool hasDeadline, Clock::time_point deadline,
+                        int *err)
+{
+    int ms = msLeft(hasDeadline, deadline);
+    bool sliced = false;
+    if (ms < 0 || ms > SLICE_MS)
+    {
+        ms = SLICE_MS;
+        sliced = true;
+    }
+    std::vector<struct pollfd> p(fds.size());
+    for (size_t i = 0; i < fds.size(); i++)
+    {
+        p[i].fd = fds[i];
+        p[i].events = events;
+        p[i].revents = 0;
+    }
+    int rc = pollsock(p.data(), (unsigned)p.size(), ms);
     if (rc > 0)
     {
         return 1;
@@ -1061,6 +1103,20 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
     {
         closesock(s->helper);
         s->helper = BAD_SOCKET;
+    }
+    for (sock_t &l : s->listeners)
+    {
+        if (l != BAD_SOCKET)
+        {
+            // shutdown first, as below: it wakes an accept on Linux
+#ifdef _WIN32
+            shutdown(l, SD_BOTH);
+#else
+            shutdown(l, SHUT_RDWR);
+#endif
+            closesock(l);
+            l = BAD_SOCKET;
+        }
     }
     if (s->fd != BAD_SOCKET && mode == CLOSE_ABORT)
     {
@@ -5829,6 +5885,14 @@ RexxMethod3(RexxArrayObject, sock_buffer_size, CSELF, cself, CSTRING, which, int
         {
             setsockopt(helper, SOL_SOCKET, option, (const char *)&bytes, sizeof(bytes));
         }
+        // a TCPServerSocket's other addresses (P15), as far as they go
+        for (sock_t l : s->listeners)
+        {
+            if (l != BAD_SOCKET)
+            {
+                setsockopt(l, SOL_SOCKET, option, (const char *)&bytes, sizeof(bytes));
+            }
+        }
         // a TCPServerSocket's: see server_accept
         (option == SO_SNDBUF ? s->sndSize : s->rcvSize) = bytes;
     }
@@ -6350,7 +6414,22 @@ static RexxArrayObject optionOf(RexxMethodContext *context, sock_t fd, CSTRING n
 RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set, int, value)
 {
     Sock *s = (Sock *)cself;
-    return optionOf(context, s == nullptr ? BAD_SOCKET : s->fd, name, set, value);
+    RexxArrayObject r = optionOf(context, s == nullptr ? BAD_SOCKET : s->fd, name, set, value);
+    // A TCPServerSocket on a name's several addresses (P15): what is set on
+    // the first is set on the others, as far as they take it (an option of
+    // IPv6's on a socket of IPv4); the first's answer is the answer.
+    if (set && s != nullptr && s->fd != BAD_SOCKET && !s->listeners.empty()
+        && strcmp(context->ObjectToStringValue(context->ArrayAt(r, 1)), "OK") == 0)
+    {
+        for (sock_t l : s->listeners)
+        {
+            if (l != BAD_SOCKET)
+            {
+                optionOf(context, l, name, set, value);
+            }
+        }
+    }
+    return r;
 }
 
 // nShutdown: no more output (the peer reads end of stream).
@@ -6630,6 +6709,145 @@ static int bindAndListen(sock_t fd, const struct sockaddr *sa, socklen_type len,
     return 0;
 }
 
+// An error that says this machine has no such address, or no such family
+// (no IPv6): a name's address that fails so is left out (P15).
+static bool notOnThisMachine(int err)
+{
+#ifdef _WIN32
+    return err == WSAEADDRNOTAVAIL || err == WSAEAFNOSUPPORT || err == WSAEPROTONOSUPPORT
+           || err == WSAEPFNOSUPPORT;
+#else
+    return err == EADDRNOTAVAIL || err == EAFNOSUPPORT || err == EPROTONOSUPPORT
+  #ifdef EPFNOSUPPORT
+           || err == EPFNOSUPPORT
+  #endif
+           ;
+#endif
+}
+
+// A server on a name listens on every address of the name (P15, Rony's F5:
+// "localhost" is ::1 and 127.0.0.1, and a server on ::1 only refuses every
+// client of IPv4): one socket each, the first in fd, the others in
+// listeners; accept and select wait on all of them. The same address given
+// twice by the resolver is one. An address that is not on this machine, or
+// of a family it does not have, is left out; any other failure (the port in
+// use, not allowed) fails the server, so that it never listens on part of
+// the name without saying so. With port 0 the first socket's port, chosen by
+// the system, is asked for on the others, and if one of them finds it in
+// use, everything is tried again (a few times) for another port. Where the
+// name has IPv4 and IPv6 addresses, the IPv6 sockets take IPv6 only.
+static const int LISTEN_TRIES = 8;
+
+static RexxArrayObject listenOnEvery(RexxMethodContext *context, const std::vector<Found> &found, int portNumber,
+                                     int backlog)
+{
+    std::vector<const Found *> addrs;
+    bool v4 = false, v6 = false;
+    for (const Found &ai : found)
+    {
+        bool seen = false;
+        for (const Found *a : addrs)
+        {
+            if (a->family == ai.family && a->len == ai.len && memcmp(&a->addr, &ai.addr, ai.len) == 0)
+            {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+        {
+            addrs.push_back(&ai);
+            v4 = v4 || ai.family == AF_INET;
+            v6 = v6 || ai.family == AF_INET6;
+        }
+    }
+    int failed = 0;
+    for (int attempt = 1; ; attempt++)
+    {
+        std::vector<sock_t> fds;
+        int chosen = portNumber;
+        int skipped = 0;                 // the last address left out, and why
+        failed = 0;
+        bool again = false;
+        for (const Found *ai : addrs)
+        {
+            struct sockaddr_storage sa;
+            memcpy(&sa, &ai->addr, ai->len);
+            if (!fds.empty() && portNumber == 0)
+            {
+                if (ai->family == AF_INET6)
+                {
+                    ((struct sockaddr_in6 *)&sa)->sin6_port = htons((unsigned short)chosen);
+                }
+                else
+                {
+                    ((struct sockaddr_in *)&sa)->sin_port = htons((unsigned short)chosen);
+                }
+            }
+            sock_t fd = socket(ai->family, ai->socktype, ai->protocol);
+            int err = fd == BAD_SOCKET ? lastError() : 0;
+            if (fd != BAD_SOCKET)
+            {
+                prepareSocket(fd);
+                if (ai->family == AF_INET6 && v4)
+                {
+                    int one = 1;
+                    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&one, sizeof(one));
+                }
+                err = bindAndListen(fd, (const struct sockaddr *)&sa, ai->len, backlog);
+                if (err == 0)
+                {
+                    if (fds.empty() && portNumber == 0)
+                    {
+                        struct sockaddr_storage mine;
+                        socklen_type len = sizeof(mine);
+                        if (getsockname(fd, (struct sockaddr *)&mine, &len) == 0)
+                        {
+                            std::string text;
+                            addressText((struct sockaddr *)&mine, text, chosen);
+                        }
+                    }
+                    fds.push_back(fd);
+                    continue;
+                }
+                closesock(fd);
+            }
+            if (notOnThisMachine(err))
+            {
+                skipped = err;
+                continue;
+            }
+            failed = err;
+            again = portNumber == 0 && !fds.empty() && attempt < LISTEN_TRIES
+#ifdef _WIN32
+                    && (err == WSAEADDRINUSE || err == WSAEACCES);
+#else
+                    && err == EADDRINUSE;
+#endif
+            break;
+        }
+        if (failed == 0 && !fds.empty())
+        {
+            for (sock_t fd : fds)
+            {
+                setBlocking(fd, false);
+            }
+            Sock *s = new Sock(fds[0]);
+            s->listeners.assign(fds.begin() + 1, fds.end());
+            setCself(context, s);
+            return statusResult(context, "OK");
+        }
+        for (sock_t fd : fds)
+        {
+            closesock(fd);
+        }
+        if (!again)
+        {
+            return errorResult(context, failed != 0 ? failed : skipped);
+        }
+    }
+}
+
 // nListen(port, address, backlog): address "" means every address, IPv6
 // and IPv4 on one socket (IPv4 only where there is no IPv6).
 RexxMethod3(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int, backlog)
@@ -6705,27 +6923,7 @@ RexxMethod3(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
     {
         return gaiErrorResult(context, found->rc);
     }
-    int lastErr = 0;
-    for (const Found &ai : found->found)
-    {
-        sock_t fd = socket(ai.family, ai.socktype, ai.protocol);
-        if (fd == BAD_SOCKET)
-        {
-            lastErr = lastError();
-            continue;
-        }
-        prepareSocket(fd);
-        int err = bindAndListen(fd, (const struct sockaddr *)&ai.addr, ai.len, backlog);
-        if (err == 0)
-        {
-            setBlocking(fd, false);
-            setCself(context, new Sock(fd));
-            return statusResult(context, "OK");
-        }
-        lastErr = err;
-        closesock(fd);
-    }
-    return errorResult(context, lastErr);
+    return listenOnEvery(context, found->found, atoi(port), backlog);
 }
 
 // nAccept(timeout): "OK" and a .Pointer for TCPSocket's nAdopt, or
@@ -6746,7 +6944,35 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
         {
             return closedResult(context);
         }
-        sock_t fd = accept(lfd, nullptr, nullptr);
+        // A server on a name's several addresses (P15): each in turn, from
+        // the one after the last that gave a client, so that none is left
+        // waiting while another is busy.
+        std::vector<sock_t> all(1, lfd);
+        for (sock_t l : s->listeners)
+        {
+            if (l != BAD_SOCKET)
+            {
+                all.push_back(l);
+            }
+        }
+        sock_t fd = BAD_SOCKET;
+        int e = 0;
+        size_t first = s->nextListener % all.size();
+        for (size_t k = 0; k < all.size(); k++)
+        {
+            size_t i = (first + k) % all.size();
+            fd = accept(all[i], nullptr, nullptr);
+            if (fd != BAD_SOCKET)
+            {
+                s->nextListener = i + 1;
+                break;
+            }
+            e = lastError();
+            if (!wouldBlock(e) && !interrupted(e))
+            {
+                break;
+            }
+        }
         if (fd != BAD_SOCKET)
         {
             prepareSocket(fd);
@@ -6793,7 +7019,6 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
             }
             return statusResult(context, "OK", context->NewPointer(c));
         }
-        int e = lastError();
         if (interrupted(e))
         {
             continue;
@@ -6803,7 +7028,8 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
             return errorResult(context, e);
         }
         int err = 0;
-        int w = waitSlice(lfd, POLLIN, hasDeadline, deadline, &err);
+        int w = all.size() == 1 ? waitSlice(lfd, POLLIN, hasDeadline, deadline, &err)
+                                : waitSliceAll(all, POLLIN, hasDeadline, deadline, &err);
         if (w == 0)
         {
             return statusResult(context, "TIMEOUT");
@@ -10693,6 +10919,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         DtlsHandle *h = nullptr;
         bool ready = false;
         int p1 = -1, p2 = -1;                    // its sockets in the poll
+        std::vector<int> pl;                     // a TCPServerSocket's other addresses (P15)
     };
     std::vector<Item> items(count);
     std::vector<DtlsEndpoint *> eps;             // the DTLS endpoints, each once
@@ -10805,6 +11032,13 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 it.p2 = add(helper, events);
             }
+            for (sock_t l : it.s->listeners)
+            {
+                if (l != BAD_SOCKET)
+                {
+                    it.pl.push_back(add(l, events));
+                }
+            }
         }
     }
     std::vector<int> epPoll(eps.size(), -1);
@@ -10895,6 +11129,13 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                     }
 #endif
                     it.ready = true;
+                }
+                for (int index : it.pl)
+                {
+                    if ((p[index].revents & any) != 0)
+                    {
+                        it.ready = true;
+                    }
                 }
             }
         }
