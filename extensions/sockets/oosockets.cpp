@@ -75,6 +75,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <random>
 
 #ifdef _WIN32
   // Schannel's SCH_CREDENTIALS and TLS 1.3 are declared for Windows 10 and
@@ -8408,6 +8409,82 @@ RexxMethod0(RexxArrayObject, socket_local_host_name)
     return statusResult(context, "OK", context->String(name));
 }
 
+/*----------------------------------------------------------------------------*/
+/* DNS records (P21's second half)                                            */
+/*                                                                            */
+/* Network~lookup(name, type) asks the name servers itself, in oosockets.cls, */
+/* over a UDPSocket (a TCPSocket when the answer does not fit), and reads the */
+/* answer there: the same code on every system, with the timeouts and HALT of */
+/* those classes, as Java's and Python's DNS clients do. What Rexx cannot     */
+/* get is here: a random question id, and Windows' name servers (on the other */
+/* systems oosockets.cls reads /etc/resolv.conf).                             */
+/*----------------------------------------------------------------------------*/
+
+// nDnsSetup: "OK", an id (0 to 65535, from the system's randomness), and an
+// Array of the name servers' addresses: Windows', those of the interfaces
+// that are up, each once; elsewhere empty.
+RexxMethod0(RexxArrayObject, network_dns_setup)
+{
+    std::random_device rd;
+    unsigned id = (unsigned)rd() & 0xffff;
+    RexxArrayObject servers = context->NewArray(0);
+#ifdef _WIN32
+    ULONG size = 16384;
+    std::vector<char> buf(size);
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_UNICAST;
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+    if (rc == ERROR_BUFFER_OVERFLOW)
+    {
+        buf.resize(size);
+        rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+    }
+    if (rc != NO_ERROR)
+    {
+        return errorResult(context, (int)rc);
+    }
+    std::vector<std::string> seen;
+    for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)buf.data(); a != nullptr; a = a->Next)
+    {
+        if (a->OperStatus != IfOperStatusUp)
+        {
+            continue;
+        }
+        for (IP_ADAPTER_DNS_SERVER_ADDRESS *d = a->FirstDnsServerAddress; d != nullptr; d = d->Next)
+        {
+            const struct sockaddr *sa = d->Address.lpSockaddr;
+            if (sa == nullptr)
+            {
+                continue;
+            }
+            // fec0:0:0:ffff::1 to ::3: what Windows lists where an interface
+            // has no IPv6 name server (the old site-local "well-known" ones)
+            if (sa->sa_family == AF_INET6)
+            {
+                const unsigned char *b = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
+                if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0)
+                {
+                    continue;
+                }
+            }
+            std::string text;
+            int port;
+            addressText(sa, text, port);
+            if (text.empty() || std::find(seen.begin(), seen.end(), text) != seen.end())
+            {
+                continue;
+            }
+            seen.push_back(text);
+            context->ArrayAppendString(servers, text.c_str(), text.size());
+        }
+    }
+#endif
+    RexxArrayObject r = context->NewArray(3);
+    context->ArrayAppendString(r, "OK", 2);
+    context->ArrayAppend(r, context->WholeNumber((wholenumber_t)id));
+    context->ArrayAppend(r, servers);
+    return r;
+}
+
 // The IPv4 outgoing interface, by index (0: the system's choice).
 static int setIf4(sock_t fd, unsigned index)
 {
@@ -11177,6 +11254,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_interfaces, socket_interfaces),
     REXX_METHOD(socket_local_addresses, socket_local_addresses),
     REXX_METHOD(socket_local_host_name, socket_local_host_name),
+    REXX_METHOD(network_dns_setup, network_dns_setup),
     REXX_METHOD(socket_connect_more, socket_connect_more),
     REXX_METHOD(socket_tls_more, socket_tls_more),
     REXX_METHOD(socket_adopt,    socket_adopt),

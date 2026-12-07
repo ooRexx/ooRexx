@@ -3631,6 +3631,93 @@ halted:
 halted:
   raise propagate
 
+::method nDnsSetup class private external "LIBRARY oosockets network_dns_setup"
+
+/** lookup(name, type [, timeout]) (P21): the DNS records of name of a type,
+    "A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV" or "TXT", as an Array of
+    .DNSRecord in the order of the answer; empty when the name has none of
+    that type. For "PTR" the name may be an address (192.0.2.1 asks for
+    1.2.0.192.in-addr.arpa). The name servers are the system's (Unix:
+    /etc/resolv.conf; Windows: those of the interfaces that are up), asked
+    one after the other, over UDP (TCP when the answer does not fit), as
+    often and for as long as resolv.conf's options say (5 seconds and 2
+    rounds by default). A name that does not exist: 48.3 "name not found";
+    when every server fails, the last one's error; timeout as resolve's. */
+::method lookup class
+  signal on halt name halted
+  use strict arg name, type, timeout = .nil
+  name = name~string
+  type = type~string~upper
+  if name == "" then raise syntax 88.908 array("name")
+  code = dnsTypes()[type]
+  if code == .nil then
+    raise syntax 88.916 array("type", '"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"', type)
+  left = lookupTimeout(timeout, "Network~lookup")
+  qname = name
+  if type == "PTR" then do
+    reverse = reverseName(name)
+    if reverse \== .nil then qname = reverse
+  end
+  if qname \== "." then qname = qname~strip("T", ".")
+  encoded = dnsEncode(qname)
+  if encoded == .nil then
+    raise syntax 88.917 array("name", "must be a domain name; found" name)
+  r = self~nDnsSetup
+  if r[1] \== "OK" then self~raiseLookup(r, name)
+  id = r[2]~d2c(2)
+  -- where to ask: the tests' server, Windows' (from the system), or
+  -- resolv.conf's, each "address" or "address port"
+  per = 5; rounds = 2
+  test = value("OOSOCKETS_TEST_DNS", , "ENVIRONMENT")
+  if test \== "" then do                    -- "timeout rounds address port [address port]..."
+    parse var test per rounds test
+    servers = .array~new
+    loop while test \== ""
+      parse var test host port test
+      servers~append(host port)
+    end
+  end
+  else if r[3]~items > 0 then servers = r[3]
+  else do
+    conf = resolvConf()
+    servers = conf[1]; per = conf[2]; rounds = conf[3]
+  end
+  started = .DateTime~new
+  last = .nil                                -- the last server's failure
+  edns = .true
+  do round = 1 to rounds
+    do s = 1 to servers~items
+      parse value servers[s] with host port .
+      if port == "" then port = 53
+      wait = per
+      if left >= 0 then do
+        rest = left - (.DateTime~new - started)~totalSeconds
+        if rest <= 0 then leave round
+        wait = min(per, rest)
+      end
+      a = dnsAsk(host, port, dnsQuery(id, encoded, code, edns), code, wait)
+      if a[1] == "FORMERR", edns then do     -- a server that does not know EDNS
+        edns = .false
+        a = dnsAsk(host, port, dnsQuery(id, encoded, code, edns), code, wait)
+      end
+      select
+        when a[1] == "OK" then return a[2]
+        when a[1] == "NXDOMAIN" then
+          raise syntax 48.3 array("name not found ("name")", "NXDOMAIN", 3, "", "DNS")
+        otherwise last = a
+      end
+    end
+  end
+  if left >= 0, (.DateTime~new - started)~totalSeconds >= left then last = .nil
+  if last == .nil then last = .array~of("TIMEOUT")
+  if last[1] == "TIMEOUT" then
+    raise syntax 48.3 array("timed out ("name")", "ETIMEDOUT", 0, "", "DNS")
+  if last[1] == "ERROR" then                -- the socket's own, which says the server
+    raise syntax 48.3 array(last[2], last[3], last[4], last[5], last[6])
+  raise syntax 48.3 array(dnsErrorText(last[1]) "("name")", last[1], last[2], "", "DNS")
+halted:
+  raise propagate
+
 /** localHostName (P11): this machine's name, as the system has it
     (gethostname). */
 ::method localHostName class
@@ -3828,6 +3915,498 @@ halted:
 ::method makeString
   expose data
   return data
+
+
+/*============================================================================*/
+/* DNSRecord: one record of an answer of the DNS (Network~lookup)             */
+/*============================================================================*/
+
+/* name, type ("MX"), ttl (seconds), data (the record as a zone file writes
+   it, "10 mail.example.com"), and the type's own values, .nil for the
+   others: address (A, AAAA); host (CNAME, NS, PTR: the name; MX: the mail
+   server; SRV: the target); preference (MX); priority, weight, port (SRV);
+   strings (TXT: an Array of its strings) and text (TXT: those strings
+   joined, as SPF and DKIM read them). Names are written without the final
+   dot; the root is ".". string is data. Made by Network~lookup. */
+::class DNSRecord public
+
+::method init
+  expose name type ttl data address host preference priority weight port strings text
+  use strict arg name, type, ttl, data, values
+  address = values~address; host = values~host; preference = values~preference
+  priority = values~priority; weight = values~weight; port = values~port
+  strings = values~strings; text = values~text
+
+::attribute name get
+::attribute type get
+::attribute ttl get
+::attribute data get
+::attribute address get
+::attribute host get
+::attribute preference get
+::attribute priority get
+::attribute weight get
+::attribute port get
+::attribute strings get
+::attribute text get
+
+::method string
+  expose data
+  return data
+
+::method makeString
+  expose data
+  return data
+
+
+/*============================================================================*/
+/* DNS (Network~lookup): the question, the exchange, the answer               */
+/*============================================================================*/
+
+-- The types lookup asks for, and their numbers.
+::routine dnsTypes
+  t = .stringTable~new
+  t["A"] = 1; t["NS"] = 2; t["CNAME"] = 5; t["PTR"] = 12
+  t["MX"] = 15; t["TXT"] = 16; t["AAAA"] = 28; t["SRV"] = 33
+  return t
+
+-- The name of a type number, of dnsTypes.
+::routine dnsTypeName
+  use arg code
+  t = dnsTypes()
+  return t~index(code)
+
+-- What a name server's answer code means.
+::routine dnsErrorText
+  use arg code
+  select case code
+    when "FORMERR" then return "the name server did not understand the question"
+    when "SERVFAIL" then return "the name server failed"
+    when "NOTIMP" then return "the name server does not answer this question"
+    when "REFUSED" then return "the name server refused the question"
+    when "BADANSWER" then return "the name server's answer could not be read"
+    otherwise return "the name server answered with error" code
+  end
+
+-- A name as the DNS writes it: each label after its length, then a zero
+-- byte. .nil if it cannot be one (an empty label, a label of more than 63
+-- bytes, more than 255 in all). "." is the root.
+::routine dnsEncode
+  use arg name
+  out = ""
+  if name \== "." then do
+    rest = name
+    loop while rest \== ""
+      parse var rest label "." rest
+      if label == "" | label~length > 63 then return .nil
+      out ||= label~length~d2c || label
+    end
+  end
+  out ||= "00"x
+  if out~length > 255 then return .nil
+  return out
+
+-- The question: a header (id, recursion desired, one question, and one
+-- additional record if edns), the name, the type, class IN; with edns an
+-- OPT record that says answers of up to 1232 bytes fit (the size DNS Flag
+-- Day 2020 agreed on).
+::routine dnsQuery
+  use arg id, encoded, code, edns
+  q = id || "0100"x || "0001"x || "0000"x || "0000"x
+  if edns then q ||= "0001"x
+  else q ||= "0000"x
+  q ||= encoded || code~d2c(2) || "0001"x
+  if edns then q ||= "00"x || "0029"x || "04D0"x || "00000000"x || "0000"x
+  return q
+
+-- Asks one server: "OK" and the records; "NXDOMAIN"; "TIMEOUT"; "ERROR"
+-- and a socket's 48.3 additional (5 items); or an answer code's name
+-- ("SERVFAIL"...) and its number; "BADANSWER" for an answer that is not one.
+::routine dnsAsk
+  signal on halt name halted          -- to the caller: see "Lookups" in oosockets.cpp
+  use arg host, port, query, code, wait
+  reply = dnsUdp(host, port, query, wait)
+  if reply~isA(.array) then return reply
+  if reply~subchar(3)~bitAnd("02"x) == "02"x then do   -- truncated: by TCP
+    reply = dnsTcp(host, port, query, wait)
+    if reply~isA(.array) then return reply
+    if \dnsMatches(reply, query) then return .array~of("BADANSWER", 0)
+  end
+  rcode = reply~subchar(4)~c2d // 16
+  select
+    when rcode == 0 then do
+      records = dnsRecords(reply, code)
+      if records == .nil then return .array~of("BADANSWER", 0)
+      return .array~of("OK", records)
+    end
+    when rcode == 3 then return .array~of("NXDOMAIN")
+    otherwise
+      names = .array~of("FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED")
+      if rcode <= 5 then return .array~of(names[rcode], rcode)
+      return .array~of("RCODE" rcode, rcode)
+  end
+halted:
+  raise propagate
+
+-- Is reply the answer to query? The same id, an answer (QR), and the same
+-- question (names compared without regard to case).
+::routine dnsMatches
+  use arg reply, query
+  if reply~length < 12 then return .false
+  if reply~left(2) \== query~left(2) then return .false
+  if reply~subchar(3)~bitAnd("80"x) \== "80"x then return .false
+  if reply~substr(5, 2) \== "0001"x then return .false
+  qlen = dnsEncodedLength(query, 13) + 4
+  if reply~length < 12 + qlen then return .false
+  return reply~substr(13, qlen)~caselessEquals(query~substr(13, qlen))
+
+-- The length of an uncompressed name at pos (the question's own).
+::routine dnsEncodedLength
+  use arg msg, pos
+  start = pos
+  loop while pos <= msg~length
+    n = msg~subchar(pos)~c2d
+    if n == 0 then return pos - start + 1
+    pos += n + 1
+  end
+  return 0
+
+-- One exchange over UDP: the answer, .nil when wait runs out first, or
+-- .array~of("ERROR", ...) when the socket fails (connection refused: no
+-- server there; no IPv6 on this machine). A socket on the server's own
+-- family, connected to it, so that only its datagrams are received;
+-- datagrams that are not the answer are dropped.
+::routine dnsUdp
+  signal on halt name halted          -- to the caller: see "Lookups" in oosockets.cpp
+  use arg host, port, query, wait
+  u = .nil
+  do
+    if host~pos(":") > 0 then u = .UDPSocket~new(0, "::")
+    else u = .UDPSocket~new(0, "0.0.0.0")
+    u~connect(host, port)
+    u~send(query)
+    started = .DateTime~new
+    loop
+      rest = wait - (.DateTime~new - started)~totalSeconds
+      if rest <= 0 then return .array~of("TIMEOUT")
+      u~receiveTimeout = rest
+      d = u~receive
+      if d == .nil then return .array~of("TIMEOUT")
+      if dnsMatches(d~data, query) then return d~data
+    end
+  catch c = syntax
+    if c~code \== 48.3 then raise propagate
+    a = .array~of("ERROR"); a~appendAll(c~additional)
+    return a
+  finally
+    if u \== .nil then u~close
+  end
+halted:
+  raise propagate
+
+-- The same over TCP (RFC 1035 4.2.2: each message after its length, two
+-- bytes), for an answer that did not fit in a datagram.
+::routine dnsTcp
+  signal on halt name halted          -- to the caller: see "Lookups" in oosockets.cpp
+  use arg host, port, query, wait
+  s = .nil
+  do
+    s = .TCPSocket~new(host, port, wait)
+    s~readTimeout = wait; s~writeTimeout = wait
+    s~charOut(query~length~d2c(2) || query)
+    n = s~charIn(, 2)
+    if n~length < 2 then return .array~of("TIMEOUT")
+    reply = s~charIn(, n~c2d)
+    if reply~length < n~c2d then return .array~of("TIMEOUT")
+    return reply
+  catch c = syntax
+    if c~code \== 48.3 then raise propagate
+    if c~additional[2] == "ETIMEDOUT" then return .array~of("TIMEOUT")
+    a = .array~of("ERROR"); a~appendAll(c~additional)
+    return a
+  finally
+    if s \== .nil then s~close
+  end
+halted:
+  raise propagate
+
+-- A name at pos of msg, following pointers (compression): .array~of(name,
+-- where what follows it begins), or .nil if it is not one.
+::routine dnsName
+  use arg msg, pos
+  labels = .array~new
+  next = 0; jumps = 0; size = 0
+  loop
+    if pos > msg~length then return .nil
+    n = msg~subchar(pos)~c2d
+    select
+      when n == 0 then do
+        if next == 0 then next = pos + 1
+        leave
+      end
+      when n >= 192 then do
+        if pos + 1 > msg~length then return .nil
+        if next == 0 then next = pos + 2
+        jumps += 1
+        if jumps > 127 then return .nil
+        pos = msg~substr(pos, 2)~c2d - 49152 + 1
+      end
+      when n >= 64 then return .nil
+      otherwise
+        if pos + n > msg~length then return .nil
+        labels~append(msg~substr(pos + 1, n))
+        size += n + 1
+        if size > 255 then return .nil
+        pos += n + 1
+    end
+  end
+  if labels~items == 0 then return .array~of(".", next)
+  return .array~of(labels~makeString("L", "."), next)
+
+-- The records of the answer of type code (class IN), as .DNSRecord; .nil
+-- if the answer cannot be read.
+::routine dnsRecords
+  use arg msg, code
+  numeric digits 12                          -- a TTL has 32 bits
+  if msg~length < 12 then return .nil
+  questions = msg~substr(5, 2)~c2d
+  answers = msg~substr(7, 2)~c2d
+  pos = 13
+  do questions
+    n = dnsName(msg, pos)
+    if n == .nil then return .nil
+    pos = n[2] + 4
+  end
+  records = .array~new
+  do answers
+    n = dnsName(msg, pos)
+    if n == .nil then return .nil
+    pos = n[2]
+    if pos + 9 > msg~length then return .nil
+    type = msg~substr(pos, 2)~c2d
+    class = msg~substr(pos + 2, 2)~c2d
+    ttl = msg~substr(pos + 4, 4)~c2d
+    size = msg~substr(pos + 8, 2)~c2d
+    at = pos + 10
+    if at + size - 1 > msg~length then return .nil
+    if type == code, class == 1 then do
+      record = dnsRecord(n[1], type, ttl, msg, at, size)
+      if record == .nil then return .nil
+      records~append(record)
+    end
+    pos = at + size
+  end
+  return records
+
+-- One record's data (at, size bytes of msg), as a .DNSRecord; .nil if it
+-- is not one of its type.
+::routine dnsRecord
+  use arg name, code, ttl, msg, at, size
+  v = .directory~new
+  rdata = msg~substr(at, size)
+  type = dnsTypeName(code)
+  select case type
+    when "A" then do
+      if size \== 4 then return .nil
+      v~address = rdata~subchar(1)~c2d"."rdata~subchar(2)~c2d"."rdata~subchar(3)~c2d"."rdata~subchar(4)~c2d
+      data = v~address
+    end
+    when "AAAA" then do
+      if size \== 16 then return .nil
+      v~address = ipv6Text(rdata)
+      data = v~address
+    end
+    when "CNAME", "NS", "PTR" then do
+      n = dnsName(msg, at)
+      if n == .nil then return .nil
+      if n[2] > at + size then return .nil
+      v~host = n[1]
+      data = v~host
+    end
+    when "MX" then do
+      if size < 3 then return .nil
+      v~preference = rdata~left(2)~c2d
+      n = dnsName(msg, at + 2)
+      if n == .nil then return .nil
+      if n[2] > at + size then return .nil
+      v~host = n[1]
+      data = v~preference v~host
+    end
+    when "SRV" then do
+      if size < 7 then return .nil
+      v~priority = rdata~substr(1, 2)~c2d
+      v~weight = rdata~substr(3, 2)~c2d
+      v~port = rdata~substr(5, 2)~c2d
+      n = dnsName(msg, at + 6)
+      if n == .nil then return .nil
+      if n[2] > at + size then return .nil
+      v~host = n[1]
+      data = v~priority v~weight v~port v~host
+    end
+    when "TXT" then do
+      v~strings = .array~new
+      v~text = ""
+      data = ""
+      p = 1
+      loop while p <= size
+        n = rdata~subchar(p)~c2d
+        if p + n > size then return .nil
+        piece = rdata~substr(p + 1, n)
+        v~strings~append(piece)
+        v~text ||= piece
+        data ||= " "'"'piece~changeStr("\", "\\")~changeStr('"', '\"')'"'
+        p += n + 1
+      end
+      data = data~strip("L")
+    end
+    otherwise return .nil
+  end
+  return .DNSRecord~new(name, type, ttl, data, v)
+
+-- 16 bytes of an IPv6 address as text (RFC 5952: lower case, no leading
+-- zeros, the longest run of two or more zero groups as "::").
+::routine ipv6Text
+  use arg bytes
+  groups = .array~new
+  do i = 1 to 15 by 2
+    groups~append(bytes~substr(i, 2)~c2x~strip("L", "0")~lower)
+  end
+  best = 0; bestLen = 0; i = 1
+  loop while i <= 8
+    if groups[i] == "" then do
+      j = i
+      loop while j <= 8
+        if groups[j] \== "" then leave
+        j += 1
+      end
+      if j - i > bestLen then do
+        best = i; bestLen = j - i
+      end
+      i = j
+    end
+    else i += 1
+  end
+  do i = 1 to 8
+    if groups[i] == "" then groups[i] = "0"
+  end
+  if bestLen < 2 then return groups~makeString("L", ":")
+  head = ""; tail = ""
+  do i = 1 to best - 1
+    head ||= groups[i]":"
+  end
+  do i = best + bestLen to 8
+    tail ||= ":"groups[i]
+  end
+  return head~strip("T", ":") || "::" || tail~strip("L", ":")
+
+-- The name a reverse lookup asks for: 192.0.2.1 is 1.2.0.192.in-addr.arpa,
+-- an IPv6 address its 32 nibbles backwards in ip6.arpa; .nil for what is
+-- not an address.
+::routine reverseName
+  use arg text
+  v4 = ipv4Bytes(text)
+  if v4 \== .nil then
+    return v4~subchar(4)~c2d"."v4~subchar(3)~c2d"."v4~subchar(2)~c2d"."v4~subchar(1)~c2d".in-addr.arpa"
+  v6 = ipv6Bytes(text)
+  if v6 == .nil then return .nil
+  hex = v6~c2x~lower~reverse
+  out = ""
+  do i = 1 to 32
+    out ||= hex~subchar(i)"."
+  end
+  return out"ip6.arpa"
+
+-- An IPv4 address's 4 bytes, or .nil.
+::routine ipv4Bytes
+  use arg text
+  if text~countStr(".") \== 3 then return .nil
+  out = ""
+  rest = text
+  do 4
+    parse var rest part "." rest
+    if part == "" | part~length > 3 | part~verify("0123456789") > 0 then return .nil
+    if part > 255 then return .nil
+    out ||= part~d2c
+  end
+  return out
+
+-- An IPv6 address's 16 bytes, or .nil; a zone ("%eth0") is dropped, and
+-- the last 32 bits may be written as IPv4 ("::ffff:192.0.2.1").
+::routine ipv6Bytes
+  use arg text
+  if text~pos(":") == 0 then return .nil
+  if text~pos("%") > 0 then text = text~left(text~pos("%") - 1)
+  if text~countStr("::") > 1 then return .nil
+  tail4 = ""
+  last = text~substr(text~lastPos(":") + 1)
+  if last~pos(".") > 0 then do
+    tail4 = ipv4Bytes(last)
+    if tail4 == .nil then return .nil
+    text = text~left(text~lastPos(":"))
+    if text~right(2) \== "::" then text = text~left(text~length - 1)   -- "a:b:1.2.3.4": the colon before it
+  end
+  want = 8 - tail4~length / 2
+  if text~pos("::") > 0 then do
+    parse var text front "::" back
+    f = hexGroups(front); b = hexGroups(back)
+    if f == .nil | b == .nil then return .nil
+    if f~items + b~items > want - 1 then return .nil
+    groups = f
+    do want - f~items - b~items
+      groups~append("0")
+    end
+    groups~appendAll(b)
+  end
+  else do
+    groups = hexGroups(text)
+    if groups == .nil then return .nil
+    if groups~items \== want then return .nil
+  end
+  out = ""
+  do g over groups
+    out ||= g~x2c~right(2, "00"x)
+  end
+  return out || tail4
+
+-- "a:b:c" as an Array of its groups (1 to 4 hexadecimal digits each); an
+-- empty string is none; .nil if any is not a group.
+::routine hexGroups
+  use arg text
+  groups = .array~new
+  if text == "" then return groups
+  rest = text || ":"
+  loop while rest \== ""
+    parse var rest g ":" rest
+    if g == "" | g~length > 4 | \g~dataType("X") then return .nil
+    groups~append(g)
+  end
+  return groups
+
+-- resolv.conf's name servers, timeout and attempts (5 and 2 if not said);
+-- without any name server, this machine (127.0.0.1 and ::1), as the C
+-- library does.
+::routine resolvConf
+  servers = .array~new; per = 5; rounds = 2
+  f = .stream~new("/etc/resolv.conf")
+  if f~open("READ SHARED") == "READY:" then do
+    do while f~lines > 0
+      line = f~lineIn~translate(" ", "09"x)
+      parse var line word rest
+      select
+        when word == "nameserver" then if rest~word(1) \== "" then servers~append(rest~word(1))
+        when word == "options" then do i = 1 to rest~words
+          parse value rest~word(i) with option ":" n
+          if \n~dataType("W") then iterate
+          if option == "timeout", n >= 1 then per = min(n, 30)
+          if option == "attempts", n >= 1 then rounds = min(n, 5)
+        end
+        otherwise nop
+      end
+    end
+    f~close
+  end
+  if servers~items == 0 then servers = .array~of("127.0.0.1", "::1")
+  return .array~of(servers, per, rounds)
 
 
 /*============================================================================*/
