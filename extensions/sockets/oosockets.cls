@@ -3014,6 +3014,7 @@ halted:
 ::method nAdopt   private external "LIBRARY oosockets dtls_adopt"
 ::method nSend    private unguarded external "LIBRARY oosockets dtls_send"
 ::method nReceive private unguarded external "LIBRARY oosockets dtls_receive"
+::method nPeek    private unguarded external "LIBRARY oosockets dtls_peek"
 ::method nInfo    private unguarded external "LIBRARY oosockets dtls_info"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets dtls_peer_certificates"
 ::method nHandshake private unguarded external "LIBRARY oosockets dtls_handshake"
@@ -3098,16 +3099,37 @@ halted:
 /** receive: waits for the next datagram and returns it as a .Datagram.
     With a receiveTimeout that expires, returns .nil. */
 ::method receive unguarded
+  signal on halt name halted
+  return self~take(.false)
+halted:
+  raise propagate
+
+/** peek: as receive, but the datagram stays: the next receive (or peek)
+    returns it again. Waits as receive does; .nil when receiveTimeout
+    expires. On a client a DTLSServerSocket accepted, the first peek makes
+    the handshake, as the first receive does; once the peer has closed the
+    connection, peek raises what receive raises. */
+::method peek unguarded
+  signal on halt name halted
+  return self~take(.true)
+halted:
+  raise propagate
+
+-- receive and peek (peek .true): nReceive or nPeek, which wait in slices.
+::method take private unguarded
   expose receiveTimeout
   signal on halt name halted
+  use arg peek
   self~checkOpen
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   self~enterRead(.false)                     -- see ReadGate
   do
-    r = self~nReceive(timeout)
+    if peek then r = self~nPeek(timeout)
+    else r = self~nReceive(timeout)
     loop while r[1] == "AGAIN"               -- see "HALT" in oosockets.cpp
-      r = self~nReceive(r[2])
+      if peek then r = self~nPeek(r[2])
+      else r = self~nReceive(r[2])
     end
   finally
     self~leaveRead

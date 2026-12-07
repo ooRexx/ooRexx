@@ -213,12 +213,32 @@ static void osslClose(OsslHandle h)
 #else
 
 #include <dlfcn.h>
+#include <unistd.h>
 
 typedef void *OsslHandle;
 
+// A libssl by its path (OOSOCKETS_OPENSSL; macOS' directories) comes with
+// the libcrypto of the same directory, loaded first by its path: libssl
+// names libcrypto by its soname only, which the system looks for in its
+// own directories, not in libssl's (an OpenSSL built with its defaults has
+// no RUNPATH), and a library loaded already with that soname is taken. So
+// an OpenSSL outside the system's directories is found whole, and never
+// its libssl with the system's libcrypto (Rony, 6/12/2026).
 static OsslHandle osslOpen(const std::string &path)
 {
-    return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void *crypto = nullptr;
+    size_t slash = path.rfind('/');
+    if (slash != std::string::npos && path.compare(slash + 1, 6, "libssl") == 0)
+    {
+        std::string c = path.substr(0, slash + 1) + "libcrypto" + path.substr(slash + 7);
+        crypto = dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
+    void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (crypto != nullptr)
+    {
+        dlclose(crypto);                    // libssl keeps it, if it loaded
+    }
+    return h;
 }
 
 // libssl's handle finds libcrypto's functions too: the libcrypto that this
@@ -351,6 +371,14 @@ static bool osslLoad(std::string &why)
 #endif
             if (h == nullptr)
             {
+#ifndef _WIN32
+                // There, but it does not load: say why (OOSOCKETS_OPENSSL).
+                const char *err = dlerror();
+                if (own && rejected.empty() && err != nullptr && access(c.path.c_str(), F_OK) == 0)
+                {
+                    rejected = "a " + c.path.substr(c.path.rfind('/') + 1) + " that does not load (" + err + ")";
+                }
+#endif
                 continue;
             }
             OsslTable t;
