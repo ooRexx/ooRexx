@@ -398,6 +398,35 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
             // have we exhausted the buffer data?
             if (bufferPosition >= bufferedInput)
             {
+                // a request at least as large as the buffer: read it straight
+                // into the caller's buffer, as write() does, rather than in
+                // bufferSize pieces (one system call per 4K defeats read-ahead
+                // on Windows on files that are not in the cache)
+                if (len >= bufferSize)
+                {
+                    unsigned int request = len > 0x40000000 ? 0x40000000 : (unsigned int)len;
+                    int blockRead = ::read(fileHandle, buf, request);
+                    if (blockRead <= 0)
+                    {
+                        // not get anything?
+                        if (blockRead == 0)
+                        {
+                            fileeof = true;
+                            return bytesRead > 0 ? true : false;
+                        }
+                        else
+                        {
+                            // had an error, so raise it
+                            errInfo = errno;
+                            return false;
+                        }
+                    }
+                    filePointer += blockRead;
+                    buf += blockRead;
+                    len -= blockRead;
+                    bytesRead += blockRead;
+                    continue;
+                }
                 // read another chunk of data.
                 int blockRead = ::read(fileHandle, buffer, (unsigned int)bufferSize);
                 if (blockRead <= 0)
