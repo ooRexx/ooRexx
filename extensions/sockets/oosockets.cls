@@ -204,8 +204,10 @@
 
   name = hostAndPort(host, port)
   peerHost = host; peerPort = port
-  if addresses == .nil then r = self~nConnect(host, port, timeout, 0, localAddress, localPort)
-  else r = self~nConnect(addresses~makeString("L", " "), port, timeout, 1, localAddress, localPort)
+  -- without a connectTimeout, the lookups have Network~lookupTimeout
+  looking = .Network~lookupLeft
+  if addresses == .nil then r = self~nConnect(host, port, timeout, 0, localAddress, localPort, looking)
+  else r = self~nConnect(addresses~makeString("L", " "), port, timeout, 1, localAddress, localPort, looking)
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nConnectMore(r[2])
   end
@@ -2363,13 +2365,15 @@ notOne:
     raise syntax 88.904 array("backlog", backlog)
   port = port + 0
   closed = .false; acceptTimeout = .nil
-  r = self~nListen(port, address, backlog)
+  r = self~nListen(port, address, backlog, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nListen(port, address, backlog)
+    r = self~nListen(port, address, backlog, r[2])
   end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
+    if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
+      raise syntax (errorCode(self)) array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
     raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
@@ -2442,6 +2446,15 @@ halted:
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+
+/** localAddresses (P15): an Array of the addresses the server listens on,
+    localAddress's first: one, unless the server was made with a name that
+    has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
+::method localAddresses unguarded
+  use strict arg
+  r = self~nAddress("A")
+  if r[1] == "OK" then return r[2]
+  return .array~new
 
 /** Seconds accept may wait; .nil, the default: as long as it takes. */
 ::attribute acceptTimeout get unguarded
@@ -2615,13 +2628,15 @@ halted:
     raise syntax 88.907 array("port", 0, 65535, port)
   port = port + 0
   closed = .false; peer = .nil; receiveTimeout = .nil
-  r = self~nOpen(port, address, self~sharesPort)
+  r = self~nOpen(port, address, self~sharesPort, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nOpen(port, address, self~sharesPort)
+    r = self~nOpen(port, address, self~sharesPort, r[2])
   end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
+    if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
+      raise syntax 48.3 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
     raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
@@ -2652,9 +2667,10 @@ halted:
   end
   self~checkOpen
   data = data~string
-  r = self~nSend(data, host, port)
+  if host == "" then r = self~nSend(data, host, port, -1)
+  else r = self~nSend(data, host, port, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nSend(data, host, port)
+    r = self~nSend(data, host, port, r[2])
   end
   if r[1] == "OK" then return
   self~raiseError(r, host, port)
@@ -2718,9 +2734,9 @@ halted:
     raise syntax 88.908 array("host")
   port = checkPort(port, "UDPSocket~connect")
   self~checkOpen
-  r = self~nConnect(host, port)
+  r = self~nConnect(host, port, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nConnect(host, port)
+    r = self~nConnect(host, port, r[2])
   end
   if r[1] \== "OK" then self~raiseError(r, host, port)
   peer = .array~of(host, port)
@@ -2922,6 +2938,8 @@ halted:
     when peer \== .nil then where = peer[1] || ", port" peer[2]
     otherwise where = "port" port
   end
+  if r[1] == "TIMEOUT" then                 -- a name's lookup: Network~lookupTimeout
+    raise syntax 48.3 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
   raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
 
 
@@ -3023,9 +3041,9 @@ halted:
   if group == "" then
     raise syntax 88.908 array("group")
   self~checkOpen
-  r = self~nGroup(group, interface, join)
+  r = self~nGroup(group, interface, join, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nGroup(group, interface, join)
+    r = self~nGroup(group, interface, join, r[2])
   end
   if r[1] \== "OK" then self~raiseError(r, group, self~localPort)
   return
@@ -3105,9 +3123,19 @@ halted:
   if options == .nil then options = .TLSOptions~new
   where = "(" || host || ", port" port")"
   settings = options~settings
-  r = self~nConnect(host, port, settings, timeout)
-  loop while r[1] == "LOOKUP"                -- the host's lookup, within the timeout:
-    r = self~nConnect(host, port, settings, r[2])  -- see "Lookups" in oosockets.cpp
+  -- The host's lookup, within the timeout, or, without one, within
+  -- Network~lookupTimeout: see "Lookups" in oosockets.cpp
+  if timeout >= 0 then do
+    r = self~nConnect(host, port, settings, timeout, -1)
+    loop while r[1] == "LOOKUP"
+      r = self~nConnect(host, port, settings, r[2], -1)
+    end
+  end
+  else do
+    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft)
+    loop while r[1] == "LOOKUP"
+      r = self~nConnect(host, port, settings, -1, r[2])
+    end
   end
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nMore(r[2])
@@ -3494,13 +3522,15 @@ halted:
   settings = serverSettings(options, "DTLSServerSocket~new")
   port = port + 0
   closed = .false; acceptTimeout = .nil
-  r = self~nListen(port, address, settings)
+  r = self~nListen(port, address, settings, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nListen(port, address, settings)
+    r = self~nListen(port, address, settings, r[2])
   end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
+    if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
+      raise syntax 48.4 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
     raise syntax 48.4 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
@@ -3668,22 +3698,55 @@ halted:
 /* sockets of any of the classes                                              */
 /*============================================================================*/
 
-/* Only class methods. A failure is SYNTAX 48.3 ("Socket error: ...").     */
+/* Only class methods. A failure is SYNTAX 48.3 ("Socket error: ...").
+   All of them unguarded: a lookup, or a select, that waits in one activity
+   must not make another activity wait (nor a socket's method, which asks
+   for lookupTimeout).                                                      */
 ::class Network public
 
-::method nResolve  class private external "LIBRARY oosockets socket_resolve"
-::method nHostName class private external "LIBRARY oosockets socket_hostname"
-::method nCanonicalName class private external "LIBRARY oosockets socket_canonname"
-::method nInterfaces class private external "LIBRARY oosockets socket_interfaces"
-::method nLocalAddresses class private external "LIBRARY oosockets socket_local_addresses"
-::method nLocalHostName class private external "LIBRARY oosockets socket_local_host_name"
+::method nResolve  class private unguarded external "LIBRARY oosockets socket_resolve"
+::method nHostName class private unguarded external "LIBRARY oosockets socket_hostname"
+::method nCanonicalName class private unguarded external "LIBRARY oosockets socket_canonname"
+::method nInterfaces class private unguarded external "LIBRARY oosockets socket_interfaces"
+::method nLocalAddresses class private unguarded external "LIBRARY oosockets socket_local_addresses"
+::method nLocalHostName class private unguarded external "LIBRARY oosockets socket_local_host_name"
+
+-- The class's own state: the limit of the lookups without a timeout of
+-- their own, and the name servers lookup asks, .nil the system's.
+::method activate class
+  expose limit servers
+  limit = .nil; servers = .nil
+
+/** lookupTimeout (P21): the seconds a lookup of a name may take when it has
+    no timeout of its own; .nil, the default: as long as the system's
+    resolver takes. It is the limit of resolve, hostName, canonicalName and
+    lookup called without a timeout, of the lookup of a TCPSocket's or a
+    DTLSSocket's host made without a connectTimeout (with one, that covers
+    the lookup), and of the names every other method takes: a server's or a
+    UDP socket's address, UDPSocket's send and connect, a multicast group.
+    When it runs out: 48.3 (48.4 from a TLS or DTLS class) "timed out". */
+::attribute lookupTimeout get class unguarded
+  expose limit
+  return limit
+
+::attribute lookupTimeout set class unguarded
+  expose limit
+  use strict arg value
+  limit = checkTimeout(value, "Network~lookupTimeout=", "value")
+
+-- lookupTimeout for the native methods: the seconds, -1 for none.
+::method lookupLeft class package unguarded
+  expose limit
+  if limit == .nil then return -1
+  return limit
 
 /** resolve(host [, timeout]): the addresses of a host, as strings, IPv6
     and IPv4. A name that does not resolve is a SYNTAX condition, 48.3.
-    timeout (P21): the seconds the lookup may take (.nil, the default: as
-    long as the system's resolver takes); when they run out, 48.3 "timed
-    out". A HALT ends the wait at once, as any other of the package's. */
-::method resolve class
+    timeout (P21): the seconds the lookup may take (.nil, the default:
+    lookupTimeout's, and without it as long as the system's resolver
+    takes); when they run out, 48.3 "timed out". A HALT ends the wait at
+    once, as any other of the package's. */
+::method resolve class unguarded
   signal on halt name halted
   use strict arg host, timeout = .nil
   host = host~string
@@ -3701,7 +3764,7 @@ halted:
     reverse lookup (8.8.8.8: dns.google); the address itself if it has
     none, as Java's getCanonicalHostName. Not an IP address: 88.917. A
     lookup that fails otherwise: 48.3, as resolve; timeout as resolve's. */
-::method hostName class
+::method hostName class unguarded
   signal on halt name halted
   use strict arg address, timeout = .nil
   address = address~string
@@ -3722,7 +3785,7 @@ halted:
     the system's resolver gives it (the name a CNAME points to; for a name
     in the hosts file, the first name of its line). A name that does not
     resolve: 48.3, as resolve; timeout as resolve's. */
-::method canonicalName class
+::method canonicalName class unguarded
   signal on halt name halted
   use strict arg host, timeout = .nil
   host = host~string
@@ -3737,57 +3800,124 @@ halted:
 halted:
   raise propagate
 
-::method nDnsSetup class private external "LIBRARY oosockets network_dns_setup"
+::method nDnsSetup class private unguarded external "LIBRARY oosockets network_dns_setup"
+
+/** nameServers: an Array of the name servers lookup asks, in the order it
+    asks them, each "address", or "address port" when the port is not 53:
+    those set here or, when none are, the system's (Unix: /etc/resolv.conf;
+    Windows: those of the interfaces that are up). Set to an Array (any
+    collection) of such items, lookup asks those instead, as dig @server
+    does: the server of a VPN, 1.1.1.1; set to .nil, the system's again.
+    Only lookup uses them: resolve, hostName and canonicalName ask the
+    system's resolver. */
+::attribute nameServers get class unguarded
+  expose servers
+  use strict arg
+  if servers \== .nil then return servers~copy
+  return self~dnsSetup("the name servers")[1]
+
+::attribute nameServers set class unguarded
+  expose servers
+  use strict arg value
+  if value == .nil then do
+    servers = .nil
+    return
+  end
+  if \value~isA(.Collection) then
+    raise syntax 88.917 array("nameServers", "must be .nil or an Array of name servers; found" value)
+  list = .array~new
+  items = value~makeArray
+  if items~items == 0 then
+    raise syntax 88.917 array("nameServers", "must not be an empty collection")
+  do i = 1 to items~items
+    item = items[i]
+    if \item~isA(.String) then
+      raise syntax 88.917 array("nameServers", "item" i 'must be "address" or "address port"; found' item)
+    parse var item address port rest
+    good = rest == "" & (ipv4Bytes(address) \== .nil | ipv6Bytes(address) \== .nil)
+    if good, port \== "" then do
+      good = port~verify("0123456789") == 0 & port~length <= 5
+      if good then good = port >= 1 & port <= 65535
+    end
+    if \good then
+      raise syntax 88.917 array("nameServers", "item" i 'must be "address" or "address port"; found' item)
+    if port == "" | port == 53 then list~append(address)
+    else list~append(address (port + 0))
+  end
+  servers = list
+
+-- Where lookup asks, and how: .array~of(servers, seconds for each try,
+-- rounds, the question's id). The servers: nameServers', if set; else the
+-- tests' (OOSOCKETS_TEST_DNS: "timeout rounds address port [address
+-- port]...", whose timeout and rounds count for nameServers' too);
+-- Windows' (from the system); or resolv.conf's, with its options.
+::method dnsSetup class private unguarded
+  expose servers
+  use arg name
+  r = self~nDnsSetup
+  if r[1] \== "OK" then self~raiseLookup(r, name)
+  id = r[2]~d2c(2)
+  per = 5; rounds = 2
+  found = .nil
+  test = value("OOSOCKETS_TEST_DNS", , "ENVIRONMENT")
+  if test \== "" then do
+    parse var test per rounds test
+    found = .array~new
+    loop while test \== ""
+      parse var test host port test
+      found~append(host port)
+    end
+  end
+  else if r[3]~items > 0 then found = r[3]
+  else do
+    conf = resolvConf()
+    found = conf[1]; per = conf[2]; rounds = conf[3]
+  end
+  if servers \== .nil then found = servers~copy
+  return .array~of(found, per, rounds, id)
 
 /** lookup(name, type [, timeout]) (P21): the DNS records of name of a type,
     "A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV" or "TXT", as an Array of
     .DNSRecord in the order of the answer; empty when the name has none of
-    that type. For "PTR" the name may be an address (192.0.2.1 asks for
-    1.2.0.192.in-addr.arpa). The name servers are the system's (Unix:
-    /etc/resolv.conf; Windows: those of the interfaces that are up), asked
-    one after the other, over UDP (TCP when the answer does not fit), as
-    often and for as long as resolv.conf's options say (5 seconds and 2
-    rounds by default). A name that does not exist: 48.3 "name not found";
-    when every server fails, the last one's error; timeout as resolve's. */
-::method lookup class
+    that type. The type may also be its number, 1 to 65535 (not 41, 251,
+    252 or 255, which are not records to ask for): one of the eight is as
+    its name, and any other ("SOA" is 6, "CAA" 257) gives records whose
+    type is "TYPE" and the number and whose data is RFC 3597's generic
+    form, "\# 4 C0000201", with the bytes in rdata. For "PTR" the name may
+    be an address (192.0.2.1 asks for 1.2.0.192.in-addr.arpa). The name
+    servers are nameServers', asked one after the other, over UDP (TCP when
+    the answer does not fit), as often and for as long as resolv.conf's
+    options say (5 seconds and 2 rounds by default). A name that does not
+    exist: 48.3 "name not found"; when every server fails, the last one's
+    error; timeout as resolve's. */
+::method lookup class unguarded
   signal on halt name halted
   use strict arg name, type, timeout = .nil
   name = name~string
   type = type~string~upper
   if name == "" then raise syntax 88.908 array("name")
   code = dnsTypes()[type]
-  if code == .nil then
-    raise syntax 88.916 array("type", '"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"', type)
+  if code == .nil then do
+    if type == "" | type~verify("0123456789") > 0 then
+      raise syntax 88.916 array("type", '"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT" or the number of a type', type)
+    if type~length > 5 then raise syntax 88.907 array("type", 1, 65535, type)
+    if type < 1 | type > 65535 then raise syntax 88.907 array("type", 1, 65535, type)
+    code = type + 0
+    if code == 41 | code == 251 | code == 252 | code == 255 then
+      raise syntax 88.917 array("type", "must not be 41 (OPT), 251 (IXFR), 252 (AXFR) or 255 (ANY); found" type)
+    type = dnsTypeName(code)
+  end
   left = lookupTimeout(timeout, "Network~lookup")
   qname = name
   if type == "PTR" then do
     reverse = reverseName(name)
     if reverse \== .nil then qname = reverse
   end
-  if qname \== "." then qname = qname~strip("T", ".")
   encoded = dnsEncode(qname)
   if encoded == .nil then
     raise syntax 88.917 array("name", "must be a domain name; found" name)
-  r = self~nDnsSetup
-  if r[1] \== "OK" then self~raiseLookup(r, name)
-  id = r[2]~d2c(2)
-  -- where to ask: the tests' server, Windows' (from the system), or
-  -- resolv.conf's, each "address" or "address port"
-  per = 5; rounds = 2
-  test = value("OOSOCKETS_TEST_DNS", , "ENVIRONMENT")
-  if test \== "" then do                    -- "timeout rounds address port [address port]..."
-    parse var test per rounds test
-    servers = .array~new
-    loop while test \== ""
-      parse var test host port test
-      servers~append(host port)
-    end
-  end
-  else if r[3]~items > 0 then servers = r[3]
-  else do
-    conf = resolvConf()
-    servers = conf[1]; per = conf[2]; rounds = conf[3]
-  end
+  setup = self~dnsSetup(name)
+  servers = setup[1]; per = setup[2]; rounds = setup[3]; id = setup[4]
   started = .DateTime~new
   last = .nil                                -- the last server's failure
   edns = .true
@@ -3826,7 +3956,7 @@ halted:
 
 /** localHostName (P11): this machine's name, as the system has it
     (gethostname). */
-::method localHostName class
+::method localHostName class unguarded
   use strict arg
   r = self~nLocalHostName
   if r[1] == "OK" then return r[2]
@@ -3835,7 +3965,7 @@ halted:
 /** localAddresses (P11): an Array of the addresses of this machine's
     interfaces that are up, IPv4 and IPv6, those of loopback interfaces
     last; an IPv6 link-local address with its zone ("fe80::1%eth0"). */
-::method localAddresses class
+::method localAddresses class unguarded
   use strict arg
   r = self~nLocalAddresses
   if r[1] == "OK" then return r[2]
@@ -3843,7 +3973,7 @@ halted:
 
 /** interfaces (P11): an Array of this machine's network interfaces, in
     the system's order, each a .NetworkInterface. */
-::method interfaces class
+::method interfaces class unguarded
   use strict arg
   r = self~nInterfaces
   if r[1] \== "OK" then self~raiseLookup(r, "this machine's interfaces")
@@ -3854,13 +3984,13 @@ halted:
   return list
 
 -- A lookup's error, as resolve raises it; "TIMEOUT": its timeout ran out.
-::method raiseLookup class private
+::method raiseLookup class private unguarded
   use arg r, what
   if r[1] == "TIMEOUT" then
     raise syntax 48.3 array("timed out ("what")", "ETIMEDOUT", 0, "", "SOCKET")
   raise syntax 48.3 array(r[2] "("what")", r[3], r[4], r[5], r[6])
 
-::method nPoll class private external "LIBRARY oosockets sockets_poll"
+::method nPoll class private unguarded external "LIBRARY oosockets sockets_poll"
 
 /** select(sockets [, timeout [, mode]]): waits until one of the sockets
     is ready, and returns a new array with those that are, in the order
@@ -3874,7 +4004,7 @@ halted:
       "L"            as "R", but a TCPSocket needs a whole line (or its end);
       "W"            a connected socket takes more data without waiting.
     The collection itself is not changed. */
-::method select class
+::method select class unguarded
   signal on halt name halted
   use strict arg sockets, timeout = .nil, mode = "R"
   return self~selectFor(sockets, timeout, mode, "Network~select")
@@ -3882,7 +4012,7 @@ halted:
   raise propagate
 
 -- select, for who (select itself, or a socket's readable).
-::method selectFor class package
+::method selectFor class package unguarded
   signal on halt name halted
   use arg sockets, timeout, mode, who
   if \sockets~isA(.Collection) then
@@ -4032,13 +4162,22 @@ halted:
    others: address (A, AAAA); host (CNAME, NS, PTR: the name; MX: the mail
    server; SRV: the target); preference (MX); priority, weight, port (SRV);
    strings (TXT: an Array of its strings) and text (TXT: those strings
-   joined, as SPF and DKIM read them). Names are written without the final
-   dot; the root is ".". string is data. Made by Network~lookup. */
+   joined, as SPF and DKIM read them); rdata, the record's data as it came,
+   its bytes (a name in them may be compressed: it points into the answer).
+   A type asked for by its number, not one of the eight: type is "TYPE" and
+   the number ("TYPE257"), data RFC 3597's generic form ("\# 4 C0000201":
+   the length and the bytes in hexadecimal), and the bytes are rdata.
+   Names are written without the final dot; the root is "."; a dot or a
+   backslash that is part of a label is written "\." and "\\", and a byte
+   that is not a visible ASCII character as "\DDD", its decimal value (as
+   zone files do; lookup takes a name written so). string is data. Made by
+   Network~lookup. */
 ::class DNSRecord public
 
 ::method init
-  expose name type ttl data address host preference priority weight port strings text
+  expose name type ttl data address host preference priority weight port strings text rdata
   use strict arg name, type, ttl, data, values
+  rdata = values~rdata
   address = values~address; host = values~host; preference = values~preference
   priority = values~priority; weight = values~weight; port = values~port
   strings = values~strings; text = values~text
@@ -4055,6 +4194,7 @@ halted:
 ::attribute port get
 ::attribute strings get
 ::attribute text get
+::attribute rdata get
 
 ::method string
   expose data
@@ -4076,11 +4216,13 @@ halted:
   t["MX"] = 15; t["TXT"] = 16; t["AAAA"] = 28; t["SRV"] = 33
   return t
 
--- The name of a type number, of dnsTypes.
+-- The name of a type number: dnsTypes', or RFC 3597's "TYPE" and the number.
 ::routine dnsTypeName
   use arg code
   t = dnsTypes()
-  return t~index(code)
+  name = t~index(code)
+  if name == .nil then return "TYPE"code
+  return name
 
 -- What a name server's answer code means.
 ::routine dnsErrorText
@@ -4096,20 +4238,65 @@ halted:
 
 -- A name as the DNS writes it: each label after its length, then a zero
 -- byte. .nil if it cannot be one (an empty label, a label of more than 63
--- bytes, more than 255 in all). "." is the root.
+-- bytes, more than 255 in all). "." is the root, and a name may end with
+-- the root's dot. In a label, "\." is a dot, "\\" a backslash and "\DDD" the
+-- byte of that decimal value, as zone files write them (and dnsName).
 ::routine dnsEncode
   use arg name
   out = ""
   if name \== "." then do
-    rest = name
-    loop while rest \== ""
-      parse var rest label "." rest
+    label = ""
+    ended = .false                       -- by the root's dot
+    i = 1
+    n = name~length
+    loop while i <= n
+      c = name~subchar(i)
+      select
+        when c == "." then do
+          if label == "" | label~length > 63 then return .nil
+          out ||= label~length~d2c || label
+          label = ""
+          ended = i == n
+        end
+        when c == "\" then do
+          d = name~substr(i + 1, 3)
+          if d~length == 3, d~verify("0123456789") == 0 then do
+            if d > 255 then return .nil
+            label ||= d~d2c
+            i += 3
+          end
+          else do
+            if i == n then return .nil
+            label ||= name~subchar(i + 1)
+            i += 1
+          end
+        end
+        otherwise label ||= c
+      end
+      i += 1
+    end
+    if \ended then do
       if label == "" | label~length > 63 then return .nil
       out ||= label~length~d2c || label
     end
   end
   out ||= "00"x
   if out~length > 255 then return .nil
+  return out
+
+-- A label as text: see dnsEncode.
+::routine dnsLabel
+  use arg label
+  if label~verify("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == 0 then return label
+  out = ""
+  do i = 1 to label~length
+    c = label~subchar(i)
+    select
+      when c == "." | c == "\" then out ||= "\"c
+      when c <<= " " | c >>= "7f"x then out ||= "\"c~c2d~right(3, "0")
+      otherwise out ||= c
+    end
+  end
   return out
 
 -- The question: a header (id, recursion desired, one question, and one
@@ -4260,7 +4447,7 @@ halted:
       when n >= 64 then return .nil
       otherwise
         if pos + n > msg~length then return .nil
-        labels~append(msg~substr(pos + 1, n))
+        labels~append(dnsLabel(msg~substr(pos + 1, n)))
         size += n + 1
         if size > 255 then return .nil
         pos += n + 1
@@ -4310,6 +4497,7 @@ halted:
   use arg name, code, ttl, msg, at, size
   v = .directory~new
   rdata = msg~substr(at, size)
+  v~rdata = rdata
   type = dnsTypeName(code)
   select case type
     when "A" then do
@@ -4365,7 +4553,9 @@ halted:
       end
       data = data~strip("L")
     end
-    otherwise return .nil
+    otherwise                                -- RFC 3597, 5: the generic form
+      data = "\#" size
+      if size > 0 then data = data rdata~c2x
   end
   return .DNSRecord~new(name, type, ttl, data, v)
 
@@ -4588,12 +4778,13 @@ halted:
     raise syntax 88.907 array("port", 0, 65535, port)
   return port + 0
 
--- .nil, or a non-negative number of seconds.
 -- A lookup's timeout for the native methods: the seconds, -1 for none.
+-- value: .nil, or a non-negative number of seconds; .nil is
+-- Network~lookupTimeout's, the limit of the lookups without one of their own.
 ::routine lookupTimeout
   use arg value, who
   value = checkTimeout(value, who, "timeout")
-  if value == .nil then return -1
+  if value == .nil then return .Network~lookupLeft
   return value
 
 ::routine checkTimeout
