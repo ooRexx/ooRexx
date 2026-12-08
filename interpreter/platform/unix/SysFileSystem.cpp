@@ -618,7 +618,6 @@ bool SysFileSystem::normalizePathName(const char *name, FileNameBuffer &resolved
 
     // we copy caracter-by-character
     size_t dest = 0;
-    size_t previousSlash = dest;
     resolvedName.at(dest) = '/';
 
     // For each character in the path name, decide whether, and where, to copy.
@@ -626,11 +625,6 @@ bool SysFileSystem::normalizePathName(const char *name, FileNameBuffer &resolved
     {
         if (*p == '/')
         {
-            // Only adjust previousSlash if we don't have a "." coming up next.
-            if (*(p + 1) != '.')
-            {
-                previousSlash = dest;
-            }
             if (resolvedName.at(dest) == '/')
             {
                 // Remove double "/"
@@ -659,15 +653,15 @@ bool SysFileSystem::normalizePathName(const char *name, FileNameBuffer &resolved
                     if (next == '\0' || next == '/')
                     {
                         p++;
-                        dest = previousSlash;
-
-                        // Now we probably have to push prevSl back, unless we
-                        // are at the root of the file system.
-                        while (previousSlash > 0)
+                        // Drop the last name copied: go back to the slash
+                        // before it, unless we are at the root of the file
+                        // system.
+                        if (dest > 0)
                         {
-                            if (resolvedName.at(--previousSlash) == '/')
+                            dest--;
+                            while (dest > 0 && resolvedName.at(dest) != '/')
                             {
-                                break;
+                                dest--;
                             }
                         }
                         continue;
