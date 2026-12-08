@@ -107,6 +107,7 @@
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
+::method nAcceptedIssuers private unguarded external "LIBRARY oosockets socket_accepted_issuers"
 
 /* ---- class methods ------------------------------------------------------ */
 
@@ -844,13 +845,42 @@ halted:
   expose tls
   return tls
 
-/** The TLS protocol in use ("TLSv1.3", "TLSv1.2"); "" without TLS. */
+/** The TLS protocol in use ("TLSv1.3", "TLSv1.2"); "" without TLS. On a
+    socket a TLSServerSocket accepted, whose handshake has not been made
+    yet, it is made now, as peerCertificate makes it: waiting at most
+    readTimeout, and if it fails NOTREADY is raised and "" returned. */
 ::method protocol unguarded
+  expose name
+  signal on halt name halted
+  if \self~handshakeMade then
+    raise notready description(name) additional(self) return ("")
   return self~nTLSInfo[2]
+halted:
+  raise propagate
 
-/** The TLS cipher suite in use ("TLS_AES_256_GCM_SHA384"); "" without TLS. */
+/** The TLS cipher suite in use ("TLS_AES_256_GCM_SHA384"); "" without TLS.
+    As protocol on an accepted socket whose handshake has not been made. */
 ::method cipher unguarded
+  expose name
+  signal on halt name halted
+  if \self~handshakeMade then
+    raise notready description(name) additional(self) return ("")
   return self~nTLSInfo[3]
+halted:
+  raise propagate
+
+/** acceptedIssuers: the authorities a server named when it asked this
+    client for a certificate (a server with TLSOptions~clientCertificate
+    names the certificates it trusts), an array of names in the form of
+    Certificate's subject, in the server's order: which of its certificates
+    a client could present. Empty when the server did not ask, or named
+    none; on a server's socket; and without TLS. (Windows' own TLS decides
+    the list a server sends, and gives a client only a TLS 1.2 server's:
+    see the chapter.) */
+::method acceptedIssuers unguarded
+  expose tls
+  if \tls then return .array~new
+  return issuerNames(self~nAcceptedIssuers)
 
 /** peerCertificate: the certificate the other end presented in the TLS
     handshake, a Certificate: the server's, for a client; the client's, for
@@ -892,52 +922,58 @@ halted:
 -- The native layer keeps them from the end of the handshake on, also once
 -- the connection has failed or is closed.
 ::method peerChain private unguarded
-  expose tls peerChain readTimeout st desc
+  expose tls peerChain
   signal on halt name halted
   if peerChain \== .nil then return peerChain
   if \tls then return .array~new
+  if \self~handshakeMade then return .nil
   r = self~nPeerCertificates
-  if r[1] == "PENDING" then do                -- accepted, not yet read or written
-    timeout = readTimeout
-    if timeout == .nil then timeout = -1
-    self~enterRead                           -- the handshake reads and writes
-    do
-      self~enterWrite
-      do
-        r = self~nTLSMore(timeout)
-        loop while r[1] == "AGAIN"
-          r = self~nTLSMore(r[2])
-        end
-      finally
-        self~leaveWrite
-      end
-    finally
-      self~leaveRead
-    end
-    select
-      when r[1] == "OK" then nop
-      when r[1] == "TIMEOUT" then do
-        st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
-        return .nil
-      end
-      -- as a read's: "ERROR:TLS handshake failed: ..."
-      when r[6] == "SOCKET" then do
-        self~failed(r)
-        return .nil
-      end
-      when r[2]~abbrev("handshake failed: ") then do
-        st = "ERROR"; desc = "ERROR:TLS" r[2]
-        return .nil
-      end
-      otherwise
-        st = "ERROR"; desc = "ERROR:TLS handshake failed:" r[2]
-        return .nil
-    end
-    r = self~nPeerCertificates
-  end
   if r[1] \== "OK" then return .array~new
   peerChain = certificateChain(r[2])
   return peerChain
+halted:
+  raise propagate
+
+-- Makes the handshake of a socket a TLSServerSocket accepted, if it has not
+-- been made yet (it happens on the first read or write, or here: for
+-- peerCertificate, protocol and cipher), waiting at most readTimeout.
+-- .false if it failed: the state says how, as after a read.
+::method handshakeMade private unguarded
+  expose tls readTimeout st desc
+  signal on halt name halted
+  if \tls then return .true
+  r = self~nPeerCertificates
+  if r[1] \== "PENDING" then return .true      -- made, or no TLS any more
+  timeout = readTimeout
+  if timeout == .nil then timeout = -1
+  self~enterRead                             -- the handshake reads and writes
+  do
+    self~enterWrite
+    do
+      r = self~nTLSMore(timeout)
+      loop while r[1] == "AGAIN"
+        r = self~nTLSMore(r[2])
+      end
+    finally
+      self~leaveWrite
+    end
+  finally
+    self~leaveRead
+  end
+  select
+    when r[1] == "OK" then return .true
+    when r[1] == "TIMEOUT" then do
+      st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+    end
+    -- as a read's: "ERROR:TLS handshake failed: ..."
+    when r[6] == "SOCKET" then self~failed(r)
+    when r[2]~abbrev("handshake failed: ") then do
+      st = "ERROR"; desc = "ERROR:TLS" r[2]
+    end
+    otherwise
+      st = "ERROR"; desc = "ERROR:TLS handshake failed:" r[2]
+  end
+  return .false
 halted:
   raise propagate
 
@@ -1843,9 +1879,12 @@ halted:
     (mutual TLS): "none" (the default), it does not; "request", it asks,
     and a client may have none; "require", a client that presents none
     fails the handshake. A certificate a client presents is verified either
-    way, with the certificates trusted (trust), or the system's roots, and
-    one that is not good fails the handshake; the server reads it with
-    peerCertificate. Nothing to a client. */
+    way, with the certificates trusted (trust), and one that is not good
+    fails the handshake; the server reads it with peerCertificate. A server
+    that asks must say whose certificates it takes (trust: the clients'
+    own, or their CA's): without, making the server is a SYNTAX condition,
+    88.938. It names them to its clients (acceptedIssuers). Nothing to a
+    client. */
 ::attribute clientCertificate get
 ::attribute clientCertificate set
   expose clientCertificate
@@ -2127,7 +2166,12 @@ notOne:
       if av == .nil then return .nil
       if av~items \== 2 then return .nil
       if av[1]~tag \== "06" then return .nil
-      texts~append(attributeName(av[1]~value(d)) || "=" || attributeValue(d, av[2]))
+      type = attributeName(av[1]~value(d))
+      -- a type without a name: its value is "#" and the hexadecimal of its
+      -- DER, whatever it is (RFC 4514, 2.4)
+      if type~verify("0123456789.") == 0 then
+        texts~append(type"=#" || d~substr(av[2]~at, av[2]~next - av[2]~at)~c2x)
+      else texts~append(type"="attributeValue(d, av[2]))
     end
     out~append(texts~makeString("L", "+"))
   end
@@ -2138,8 +2182,8 @@ notOne:
   end
   return text
 
--- An attribute's name: the short ones of RFC 4514 and a few more that
--- certificates use; else its object identifier in numbers.
+-- An attribute's name: the short ones of RFC 4514 and, for the other types
+-- certificates use, OpenSSL's; else its object identifier in numbers.
 ::routine attributeName
   use arg oid
   hex = oid~c2x
@@ -2158,6 +2202,14 @@ notOne:
     when "0992268993F22C640119" then return "DC"
     when "0992268993F22C640101" then return "UID"
     when "2A864886F70D010901" then return "emailAddress"
+    when "550411" then return "postalCode"
+    when "55040F" then return "businessCategory"
+    when "550441" then return "pseudonym"
+    when "55042B" then return "initials"
+    when "550461" then return "organizationIdentifier"
+    when "2B0601040182373C020103" then return "jurisdictionC"
+    when "2B0601040182373C020102" then return "jurisdictionST"
+    when "2B0601040182373C020101" then return "jurisdictionL"
     otherwise nop
   end
   -- the first byte is 40 * first + second; then base 128, the last byte of
@@ -2176,8 +2228,9 @@ notOne:
   return text
 
 -- An attribute's value as RFC 4514 writes it: its text in UTF-8, the
--- characters with a meaning there escaped; what is not a string, "#" and
--- its bytes in hexadecimal.
+-- characters with a meaning there escaped, and the control characters
+-- (below 32, and 127) as "\" and two hexadecimal digits, so that a name is
+-- always one line; what is not a string, "#" and its bytes in hexadecimal.
 ::routine attributeValue
   use arg d, item
   v = item~value(d)
@@ -2193,7 +2246,7 @@ notOne:
     c = text~subchar(i)
     select
       when '"+,;<>\'~pos(c) > 0 then out = out"\"c
-      when c == "00"x then out = out"\00"
+      when c << " " | c == "7F"x then out = out"\"c~c2x
       when c == " ", (i == 1 | i == text~length) then out = out"\ "
       when c == "#", i == 1 then out = out"\#"
       otherwise out = out || c
@@ -2246,6 +2299,8 @@ notOne:
   if v~length == 4 then
     return v~subchar(1)~c2d"."v~subchar(2)~c2d"."v~subchar(3)~c2d"."v~subchar(4)~c2d
   if v~length \== 16 then return ""
+  -- an IPv4 address mapped into IPv6: "::ffff:192.0.2.1" (RFC 5952, 5)
+  if v~left(12) == "00000000000000000000FFFF"x then return "::ffff:"addressText(v~right(4))
   groups = .array~new
   do i = 1 to 15 by 2
     groups~append(v~substr(i, 2)~c2x~strip("L", "0")~lower)
@@ -3017,6 +3072,7 @@ halted:
 ::method nPeek    private unguarded external "LIBRARY oosockets dtls_peek"
 ::method nInfo    private unguarded external "LIBRARY oosockets dtls_info"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets dtls_peer_certificates"
+::method nAcceptedIssuers private unguarded external "LIBRARY oosockets dtls_accepted_issuers"
 ::method nHandshake private unguarded external "LIBRARY oosockets dtls_handshake"
 ::method nAddress private unguarded external "LIBRARY oosockets dtls_address"
 ::method nClose   private unguarded external "LIBRARY oosockets dtls_close"
@@ -3193,13 +3249,30 @@ halted:
 ::method secure unguarded
   return .true
 
-/** The protocol in use ("DTLSv1.2"). */
+/** The protocol in use ("DTLSv1.2"). On a client a DTLSServerSocket
+    accepted, waits for its handshake to end, as peerCertificate does (at
+    most receiveTimeout; a failed handshake is a SYNTAX condition, 48.4). */
 ::method protocol unguarded
+  signal on halt name halted
+  self~handshakeMade
   return self~nInfo[2]
+halted:
+  raise propagate
 
-/** The cipher suite in use ("ECDHE-RSA-AES256-GCM-SHA384"). */
+/** The cipher suite in use ("ECDHE-RSA-AES256-GCM-SHA384"); as protocol. */
 ::method cipher unguarded
+  signal on halt name halted
+  self~handshakeMade
   return self~nInfo[3]
+halted:
+  raise propagate
+
+/** acceptedIssuers: the authorities the server named when it asked this
+    client for a certificate, an array of names in the form of
+    Certificate's subject; as a TCPSocket's. Empty on a client a
+    DTLSServerSocket accepted. */
+::method acceptedIssuers unguarded
+  return issuerNames(self~nAcceptedIssuers)
 
 /** peerCertificate: the certificate the other end presented in the
     handshake, a Certificate: the server's, for a client; the client's, for
@@ -3229,23 +3302,34 @@ halted:
   signal on halt name halted
   if peerChain \== .nil then return peerChain
   if peerDers == .nil, \closed then do
-    r = self~nPeerCertificates
-    if r[1] == "PENDING" then do              -- accepted: its handshake ends first
-      timeout = receiveTimeout
-      if timeout == .nil then timeout = -1
-      r = self~nHandshake(timeout)
-      loop while r[1] == "AGAIN"             -- see "HALT" in oosockets.cpp
-        r = self~nHandshake(r[2])
-      end
-      if r[1] == "TIMEOUT" then
-        self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
-      if r[1] \== "OK" then self~raiseError(r)
-    end
+    self~handshakeMade
     self~keepPeer
   end
   if peerDers == .nil then return .array~new
   peerChain = certificateChain(peerDers)
   return peerChain
+halted:
+  raise propagate
+
+-- Waits for the handshake of a client a DTLSServerSocket accepted to end,
+-- if it has not yet (for peerCertificate, protocol and cipher), at most
+-- receiveTimeout; a failed handshake is a SYNTAX condition, as a send's.
+::method handshakeMade private unguarded
+  expose closed receiveTimeout
+  signal on halt name halted
+  if closed then return
+  r = self~nPeerCertificates
+  if r[1] \== "PENDING" then return
+  timeout = receiveTimeout
+  if timeout == .nil then timeout = -1
+  r = self~nHandshake(timeout)
+  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
+    r = self~nHandshake(r[2])
+  end
+  if r[1] == "TIMEOUT" then
+    self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
+  if r[1] \== "OK" then self~raiseError(r)
+  return
 halted:
   raise propagate
 
@@ -4445,7 +4529,28 @@ halted:
     raise syntax 88.917 array("options", "must have the server's certificate (TLSOptions~certificate)")
   if options~pins~items > 0 then
     raise syntax 88.938 array("TLSOptions~pin", who, "TLSOptions~trust with the clients' certificates")
+  -- A server that asks its clients for a certificate says whose it takes:
+  -- the system's trusted certificates are another set on every system, and
+  -- the public authorities' (Rony, 7/12/2026).
+  if options~clientCertificate \== "none", options~trusted~items == 0 then
+    raise syntax 88.938 array('TLSOptions~clientCertificate "'options~clientCertificate'"', "the system's trusted certificates", "TLSOptions~trust with the clients' certificates or their CA")
   return options~settings
+
+-- The names a server sent with its request for a client's certificate (r:
+-- "OK" and an array of names, each as DER), as Certificate's subject is
+-- written; what is not a name is left out.
+::routine issuerNames
+  use arg r
+  names = .array~new
+  if r[1] \== "OK" then return names
+  do d over r[2]
+    item = derItem(d, 1)
+    if item == .nil then iterate
+    if item~next \== d~length + 1 then iterate
+    text = distinguishedName(d, item)
+    if text \== .nil then names~append(text)
+  end
+  return names
 
 -- The certificates of ders (an array of DER strings, the peer's own first)
 -- as Certificates, in the order of the chain: each followed by the one

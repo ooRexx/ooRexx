@@ -95,10 +95,10 @@
     X(SSL_CTX_set_cert_verify_callback) X(SSL_CTX_set_cookie_generate_cb) \
     X(SSL_CTX_set_cookie_verify_cb) X(SSL_CTX_set_default_verify_paths) \
     X(SSL_CTX_set_num_tickets) X(SSL_CTX_set_options) \
-    X(SSL_CTX_set_session_id_context) X(SSL_CTX_set_verify) \
+    X(SSL_CTX_add_client_CA) X(SSL_CTX_set_session_id_context) X(SSL_CTX_set_verify) \
     X(SSL_CTX_up_ref) X(SSL_CTX_use_PrivateKey) X(SSL_CTX_use_certificate) \
     X(SSL_ctrl) X(SSL_do_handshake) X(SSL_free) X(SSL_get0_param) \
-    X(SSL_get1_peer_certificate) X(SSL_get_peer_cert_chain) \
+    X(SSL_get1_peer_certificate) X(SSL_get_peer_cert_chain) X(SSL_get_client_CA_list) \
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
     X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_peek_ex) X(SSL_read_ex) \
@@ -109,7 +109,8 @@
     X(X509_STORE_CTX_get_ex_data) X(X509_STORE_CTX_set_error) \
     X(X509_STORE_add_cert) X(X509_STORE_set_flags) \
     X(X509_VERIFY_PARAM_set1_ip_asc) X(X509_cmp) X(X509_free) \
-    X(X509_verify_cert_error_string) X(d2i_PKCS12) X(d2i_X509) X(i2d_X509)
+    X(X509_verify_cert_error_string) X(d2i_PKCS12) X(d2i_X509) X(i2d_X509) \
+    X(i2d_X509_NAME)
 
 struct OsslTable
 {
@@ -500,6 +501,7 @@ static bool osslLoad(std::string &why)
 #define SSL_CTX_set_num_tickets (ossl.SSL_CTX_set_num_tickets)
 #define SSL_CTX_set_options (ossl.SSL_CTX_set_options)
 #define SSL_CTX_set_session_id_context (ossl.SSL_CTX_set_session_id_context)
+#define SSL_CTX_add_client_CA (ossl.SSL_CTX_add_client_CA)
 #define SSL_CTX_set_verify (ossl.SSL_CTX_set_verify)
 #define SSL_CTX_up_ref (ossl.SSL_CTX_up_ref)
 #define SSL_CTX_use_PrivateKey (ossl.SSL_CTX_use_PrivateKey)
@@ -510,6 +512,7 @@ static bool osslLoad(std::string &why)
 #define SSL_get0_param (ossl.SSL_get0_param)
 #define SSL_get1_peer_certificate (ossl.SSL_get1_peer_certificate)
 #define SSL_get_peer_cert_chain (ossl.SSL_get_peer_cert_chain)
+#define SSL_get_client_CA_list (ossl.SSL_get_client_CA_list)
 #define SSL_get_current_cipher (ossl.SSL_get_current_cipher)
 #define SSL_get_error (ossl.SSL_get_error)
 #define SSL_get_ex_data (ossl.SSL_get_ex_data)
@@ -542,5 +545,6 @@ static bool osslLoad(std::string &why)
 #define d2i_PKCS12 (ossl.d2i_PKCS12)
 #define d2i_X509 (ossl.d2i_X509)
 #define i2d_X509 (ossl.i2d_X509)
+#define i2d_X509_NAME (ossl.i2d_X509_NAME)
 
 #endif // OOSOCKETS_OSSL_H

@@ -142,6 +142,7 @@ int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
 int SSL_CTX_set_num_tickets(SSL_CTX *ctx, size_t num_tickets);
 uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
 int SSL_CTX_set_session_id_context(SSL_CTX *ctx, const unsigned char *sid_ctx, unsigned int sid_ctx_len);
+int SSL_CTX_add_client_CA(SSL_CTX *ctx, X509 *cacert);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_up_ref(SSL_CTX *ctx);
 int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *pkey);
@@ -152,6 +153,7 @@ void SSL_free(SSL *ssl);
 X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
 X509 *SSL_get1_peer_certificate(const SSL *s);
 struct stack_st_X509 *SSL_get_peer_cert_chain(const SSL *s);
+struct stack_st_X509_NAME *SSL_get_client_CA_list(const SSL *s);
 const SSL_CIPHER *SSL_get_current_cipher(const SSL *s);
 int SSL_get_error(const SSL *s, int ret_code);
 void *SSL_get_ex_data(const SSL *ssl, int idx);
@@ -184,6 +186,9 @@ const char *X509_verify_cert_error_string(long n);
 PKCS12 *d2i_PKCS12(PKCS12 **a, const unsigned char **in, long len);
 X509 *d2i_X509(X509 **a, const unsigned char **in, long len);
 int i2d_X509(const X509 *a, unsigned char **out);
+// (X509_NAME is struct X509_name_st; said so, since Windows' wincrypt.h has
+// a macro of that name)
+int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
 
 } // extern "C"
 
