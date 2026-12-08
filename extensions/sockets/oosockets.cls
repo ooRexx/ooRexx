@@ -2616,7 +2616,10 @@ halted:
 
 /** new([port [, address]]): a UDP socket on port (without it, or 0, one
     the system chooses: see localPort). Without an address, on every
-    address, IPv6 and IPv4. */
+    address, IPv6 and IPv4. With a name, on every address of the name
+    ("localhost": ::1 and 127.0.0.1; see localAddresses), as a
+    TCPServerSocket: receive takes what comes to any of them, and an answer
+    to a datagram leaves from the address the datagram came to. */
 ::method init
   expose port closed peer receiveTimeout
   signal on halt name halted
@@ -2714,7 +2717,7 @@ halted:
     self~leaveRead
   end
   select
-    when r[1] == "OK" then return .Datagram~new(r[2], r[3], r[4])
+    when r[1] == "OK" then return .Datagram~new(r[2], r[3], r[4], r[5])
     when r[1] == "TIMEOUT" then return .nil
     otherwise self~raiseError(r, "", "")
   end
@@ -2836,6 +2839,15 @@ halted:
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+
+/** localAddresses: an Array of the addresses the socket is on,
+    localAddress's first: one, unless the socket was made with a name that
+    has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
+::method localAddresses unguarded
+  use strict arg
+  r = self~nAddress("A")
+  if r[1] == "OK" then return r[2]
+  return .array~new
 
 /** The connected peer's address and port ("" and 0 if not connected). */
 ::method remoteAddress unguarded
@@ -3219,7 +3231,7 @@ halted:
     self~leaveRead
   end
   select
-    when r[1] == "OK" then return .Datagram~new(r[2], r[3], r[4])
+    when r[1] == "OK" then return .Datagram~new(r[2], r[3], r[4], self~localAddress)
     when r[1] == "TIMEOUT" then return .nil
     otherwise self~raiseError(r)
   end
@@ -3602,6 +3614,15 @@ halted:
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+
+/** localAddresses: an Array of the addresses the server receives on,
+    localAddress's first: one, unless the server was made with a name that
+    has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
+::method localAddresses unguarded
+  use strict arg
+  r = self~nAddress("A")
+  if r[1] == "OK" then return r[2]
+  return .array~new
 
 /** Seconds accept may wait; .nil, the default: as long as it takes. */
 ::attribute acceptTimeout get unguarded
@@ -4132,16 +4153,20 @@ halted:
 
 ::class Datagram public
 
-/** new(data, address, port) */
+/** new(data, address, port [, localAddress]) */
 ::method init
-  expose data address port
-  use strict arg data, address, port
+  expose data address port localAddress
+  use strict arg data, address, port, localAddress = ""
 
 /** The bytes received. */
 ::attribute data get
 /** Who sent them: an address (IPv4 as "127.0.0.1", IPv6 as "::1") and a port. */
 ::attribute address get
 ::attribute port get
+/** Where they came to: the address of the socket that received them, one
+    of its localAddresses (of a socket on every address, "::" or "0.0.0.0",
+    as its localAddress). "" for a Datagram a program made without it. */
+::attribute localAddress get
 
 /** The data, so that say d shows it. */
 ::method string
@@ -4162,8 +4187,8 @@ halted:
    others: address (A, AAAA); host (CNAME, NS, PTR: the name; MX: the mail
    server; SRV: the target); preference (MX); priority, weight, port (SRV);
    strings (TXT: an Array of its strings) and text (TXT: those strings
-   joined, as SPF and DKIM read them); rdata, the record's data as it came,
-   its bytes (a name in them may be compressed: it points into the answer).
+   joined, as SPF and DKIM read them); rdata, the record's data, its bytes
+   (a name in them in full, not compressed, whatever way it came).
    A type asked for by its number, not one of the eight: type is "TYPE" and
    the number ("TYPE257"), data RFC 3597's generic form ("\# 4 C0000201":
    the length and the bytes in hexadecimal), and the bytes are rdata.
@@ -4492,7 +4517,9 @@ halted:
   return records
 
 -- One record's data (at, size bytes of msg), as a .DNSRecord; .nil if it
--- is not one of its type.
+-- is not one of its type. rdata is the record's own bytes: a name in them
+-- is written out in full, whatever way the server compressed it (a pointer
+-- means nothing outside its answer; RFC 3597, 4; Rony, 8/12/2026).
 ::routine dnsRecord
   use arg name, code, ttl, msg, at, size
   v = .directory~new
@@ -4516,6 +4543,8 @@ halted:
       if n[2] > at + size then return .nil
       v~host = n[1]
       data = v~host
+      v~rdata = dnsEncode(v~host)
+      if v~rdata == .nil then return .nil
     end
     when "MX" then do
       if size < 3 then return .nil
@@ -4525,6 +4554,9 @@ halted:
       if n[2] > at + size then return .nil
       v~host = n[1]
       data = v~preference v~host
+      full = dnsEncode(v~host)
+      if full == .nil then return .nil
+      v~rdata = rdata~left(2) || full
     end
     when "SRV" then do
       if size < 7 then return .nil
@@ -4536,6 +4568,9 @@ halted:
       if n[2] > at + size then return .nil
       v~host = n[1]
       data = v~priority v~weight v~port v~host
+      full = dnsEncode(v~host)
+      if full == .nil then return .nil
+      v~rdata = rdata~left(6) || full
     end
     when "TXT" then do
       v~strings = .array~new
