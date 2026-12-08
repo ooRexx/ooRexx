@@ -60,6 +60,12 @@
  * The OS handle lives in a heap Sock, reached through CSELF.
  */
 
+// macOS declares RFC 3542's IPV6_RECVPKTINFO and IPV6_PKTINFO (P26) only
+// when asked, before its headers.
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_3542)
+  #define __APPLE_USE_RFC_3542 1
+#endif
+
 #include <string>
 #include <algorithm>
 #include <vector>
@@ -100,6 +106,7 @@
   #include <sspi.h>
   #include <ncrypt.h>
   #include <mstcpip.h>
+  #include <mswsock.h>                     // WSARecvMsg (P26)
   #ifndef SIO_UDP_CONNRESET
     #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
   #endif
@@ -234,6 +241,26 @@ struct Lookup
     std::chrono::steady_clock::time_point doneAt;
 };
 
+// Where a datagram was sent to, as the system says (P26: see "Where a
+// datagram was sent to"): its destination address (port 0) and the index
+// of the interface it came in on.
+struct Dest
+{
+    bool known = false;
+    struct sockaddr_storage addr;
+    unsigned ifindex = 0;
+    Dest() { memset(&addr, 0, sizeof(addr)); }
+};
+
+// A UDPSocket's memory of a peer (cameTo): the index of its socket its last
+// datagram came to (on a name), and where that datagram was sent to (on
+// every address: P26).
+struct Arrival
+{
+    size_t index = 0;
+    Dest dest;
+};
+
 struct Sock : PeerCheck
 {
     sock_t fd;
@@ -275,9 +302,13 @@ struct Sock : PeerCheck
     // each peer's last datagram came to (its index, by peerKey), so that an
     // answer leaves from the address the question was sent to, for the last
     // REPLY_PEERS peers, under mu.
+    // A UDPSocket (or MulticastSocket) on every address the same, by where
+    // the datagram was sent to (P26: wantDest, see "Where a datagram was
+    // sent to").
     size_t connIndex = 0;
-    std::map<std::string, size_t> cameTo;
+    std::map<std::string, Arrival> cameTo;
     std::deque<std::string> cameOrder;
+    bool wantDest = false;
     // UDP: the last peek found its datagram on the helper, so the next
     // receive looks there first and returns that datagram (P6)
     bool peekedHelper = false;
@@ -6486,12 +6517,15 @@ RexxMethod2(RexxObjectPtr, socket_options, CSTRING, kind, CSTRING, first)
         }
     }
     // A socket made without an address takes IPv6 and IPv4 (server_listen,
-    // openDatagram), except a MulticastSocket's split in two (MCAST_SPLIT).
+    // openDatagram), except where a datagram socket on every address is split
+    // in two (MCAST_SPLIT: a MulticastSocket, and since P26 a UDPSocket and a
+    // DTLSServerSocket).
     if (six && scratch[0] != BAD_SOCKET)
     {
         int only6 = 0;
 #ifdef MCAST_SPLIT
-        only6 = multicast ? 1 : 0;
+        only6 = type == SOCK_DGRAM ? 1 : 0;
+        (void)multicast;
 #else
         (void)multicast;
 #endif
@@ -7568,6 +7602,58 @@ static int openDatagram(const char *port, bool shared, bool v6only, sock_t &out)
     return 0;
 }
 
+#ifdef MCAST_SPLIT
+// NetBSD (MCAST_SPLIT): a socket of IPv6 that takes IPv4 is not told where
+// an IPv4 datagram was sent to, so a DTLSServerSocket on every address is
+// two sockets, IPv6's and IPv4's, on one port (P26): fds. Without IPv6, one.
+static int openDatagramPair(const char *port, std::vector<sock_t> &fds)
+{
+    for (int attempt = 0;; attempt++)
+    {
+        sock_t six;
+        int err = openDatagram(port, false, true, six);
+        if (err != 0)
+        {
+            return err;
+        }
+        fds.assign(1, six);
+        struct sockaddr_storage me;
+        socklen_type meLen = sizeof(me);
+        if (getsockname(six, (struct sockaddr *)&me, &meLen) != 0 || me.ss_family != AF_INET6)
+        {
+            return 0;
+        }
+        sock_t four = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (four == BAD_SOCKET)
+        {
+            int e = lastError();
+            closesock(six);
+            return e;
+        }
+        prepareSocket(four);
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        a.sin_port = ((struct sockaddr_in6 *)&me)->sin6_port;
+        int e = bindDatagram(four, (struct sockaddr *)&a, sizeof(a), false);
+        if (e == 0)
+        {
+            fds.push_back(four);
+            return 0;
+        }
+        closesock(four);
+        closesock(six);
+        // A port the system chose for IPv6 may be somebody's over IPv4.
+        if (e == EADDRINUSE && atoi(port) == 0 && attempt < 16)
+        {
+            continue;
+        }
+        return e;
+    }
+}
+#endif
+
 // Linux delivers to a socket bound to every address the datagrams of any
 // group another socket on the machine joined (IP_MULTICAST_ALL, on by
 // default); macOS and Windows only those of the groups it joined itself
@@ -7590,25 +7676,397 @@ static int viaHelper(Sock *s, struct sockaddr_storage &to, socklen_type &toLen, 
 static int ensureHelper(Sock *s);
 #endif
 
-#ifdef MCAST_FILTER
-// Asks the system for the destination of every datagram the socket gets.
+/*----------------------------------------------------------------------------*/
+/* Where a datagram was sent to (P26)                                         */
+/*                                                                            */
+/* A UDPSocket, a MulticastSocket or a DTLSServerSocket made without an       */
+/* address is one socket on every address of the machine, and the system     */
+/* sends from it with the source address its routes choose. A peer that sent  */
+/* to another of the machine's addresses (127.0.0.2; a second network; a      */
+/* VPN) would get the answer from an address it did not send to, and a peer   */
+/* that is connected (as most UDP clients are) drops it without a word. So    */
+/* such a socket asks the system for every datagram's destination (wantDest:  */
+/* IP_PKTINFO or IP_RECVDSTADDR, IPV6_PKTINFO; on Windows, WSARecvMsg), which */
+/* is Datagram~localAddress, and an answer to a peer leaves from the address  */
+/* the peer's last datagram was sent to (sendFrom: IP_PKTINFO or              */
+/* IP_SENDSRCADDR, IPV6_PKTINFO; on Windows, WSASendMsg). Not when that was a */
+/* group's or a broadcast's address: then the system chooses, as before (and */
+/* when the system refuses the address, sendFrom sends as before too).       */
+/*----------------------------------------------------------------------------*/
+
+// The BSDs: IPv4's destination as IP_RECVDSTADDR, its source as
+// IP_SENDSRCADDR; the others (Linux, macOS, Solaris, Windows): IP_PKTINFO.
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+  #define DEST_BY_DSTADDR 1
+#endif
+
+static int socketFamily(sock_t fd);
+
+// Asks the system for the destination of every datagram fd gets: a socket
+// of IPv6 for IPv6's, and for IPv4's if it takes IPv4 (where the system
+// tells it so); a socket of IPv4 for IPv4's.
 static void wantDestination(sock_t fd)
 {
     int one = 1;
     if (socketFamily(fd) == AF_INET6)
     {
+#ifdef _WIN32
+        setsockopt(fd, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&one, sizeof(one));
+#else
         setsockopt(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, (const char *)&one, sizeof(one));
+#endif
+    }
+    // On a socket of IPv6, refused by some systems: their IPV6_PKTINFO tells
+    // IPv4's destination too, as ::ffff:a.b.c.d.
+#if defined(DEST_BY_DSTADDR)
+    setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&one, sizeof(one));
+#elif defined(IP_RECVPKTINFO)
+    setsockopt(fd, IPPROTO_IP, IP_RECVPKTINFO, (const char *)&one, sizeof(one));
+#else
+    setsockopt(fd, IPPROTO_IP, IP_PKTINFO, (const char *)&one, sizeof(one));
+#endif
+}
+
+// An address is one a datagram can be sent from: not a group's, not a
+// broadcast's, not the unspecified one (IPv4 also as ::ffff:a.b.c.d).
+static bool unicastSource(const struct sockaddr_storage &a)
+{
+    const unsigned char *b = nullptr;
+    if (a.ss_family == AF_INET6)
+    {
+        const struct in6_addr &x = ((const struct sockaddr_in6 *)&a)->sin6_addr;
+        if (!IN6_IS_ADDR_V4MAPPED(&x))
+        {
+            return !IN6_IS_ADDR_MULTICAST(&x) && !IN6_IS_ADDR_UNSPECIFIED(&x);
+        }
+        b = (const unsigned char *)&x + 12;
+    }
+    else if (a.ss_family == AF_INET)
+    {
+        b = (const unsigned char *)&((const struct sockaddr_in *)&a)->sin_addr;
     }
     else
     {
-  #ifdef IP_RECVDSTADDR
-        setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&one, sizeof(one));
-  #else
-        setsockopt(fd, IPPROTO_IP, IP_PKTINFO, (const char *)&one, sizeof(one));
-  #endif
+        return false;
     }
+    bool any = b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0;
+    bool all = b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255;
+    return !any && !all && !(b[0] >= 224 && b[0] <= 239);
 }
 
+// The destination an IPv4 control message tells (4 bytes), or IPv6's.
+static void destFour(Dest &d, const void *a4, unsigned ifindex)
+{
+    memset(&d.addr, 0, sizeof(d.addr));
+    struct sockaddr_in *s4 = (struct sockaddr_in *)&d.addr;
+    s4->sin_family = AF_INET;
+    memcpy(&s4->sin_addr, a4, 4);
+    d.ifindex = ifindex;
+    d.known = true;
+}
+
+static void destSix(Dest &d, const void *a6, unsigned ifindex)
+{
+    memset(&d.addr, 0, sizeof(d.addr));
+    struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&d.addr;
+    s6->sin6_family = AF_INET6;
+    memcpy(&s6->sin6_addr, a6, 16);
+    d.ifindex = ifindex;
+    d.known = true;
+}
+
+#ifdef _WIN32
+// WSARecvMsg is reached through a pointer the provider gives (the same for
+// every socket of it).
+static LPFN_WSARECVMSG recvMsgFunction(sock_t fd)
+{
+    static std::atomic<LPFN_WSARECVMSG> fn{nullptr};
+    LPFN_WSARECVMSG f = fn.load();
+    if (f == nullptr)
+    {
+        GUID guid = WSAID_WSARECVMSG;
+        DWORD bytes = 0;
+        if (WSAIoctl(fd, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid, sizeof(guid), &f, sizeof(f), &bytes, nullptr,
+                     nullptr) != 0)
+        {
+            return nullptr;
+        }
+        fn.store(f);
+    }
+    return f;
+}
+#endif
+
+// One datagram from fd, as recvfrom, and where it was sent to (dest.known:
+// the system said so).
+static long receiveWithDest(sock_t fd, char *buf, size_t size, int flags, struct sockaddr_storage &from,
+                            socklen_type &fromLen, Dest &dest)
+{
+    dest = Dest();
+    // the control messages' room, aligned for them
+    union
+    {
+        char bytes[512];
+        double align;
+    } control;
+#ifdef _WIN32
+    LPFN_WSARECVMSG recvMsg = recvMsgFunction(fd);
+    if (recvMsg == nullptr)
+    {
+        return (long)recvfrom(fd, buf, (int)size, flags, (struct sockaddr *)&from, &fromLen);
+    }
+    WSABUF wb;
+    wb.buf = buf;
+    wb.len = (ULONG)size;
+    WSAMSG m;
+    memset(&m, 0, sizeof(m));
+    m.name = (struct sockaddr *)&from;
+    m.namelen = fromLen;
+    m.lpBuffers = &wb;
+    m.dwBufferCount = 1;
+    m.Control.buf = control.bytes;
+    m.Control.len = sizeof(control.bytes);
+    m.dwFlags = (DWORD)flags;
+    DWORD n = 0;
+    if (recvMsg(fd, &m, &n, nullptr, nullptr) != 0)
+    {
+        return -1;
+    }
+    fromLen = m.namelen;
+    for (WSACMSGHDR *c = WSA_CMSG_FIRSTHDR(&m); c != nullptr; c = WSA_CMSG_NXTHDR(&m, c))
+    {
+        if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO)
+        {
+            IN_PKTINFO info;
+            memcpy(&info, WSA_CMSG_DATA(c), sizeof(info));
+            destFour(dest, &info.ipi_addr, info.ipi_ifindex);
+        }
+        else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO)
+        {
+            IN6_PKTINFO info;
+            memcpy(&info, WSA_CMSG_DATA(c), sizeof(info));
+            destSix(dest, &info.ipi6_addr, info.ipi6_ifindex);
+        }
+    }
+    return (long)n;
+#else
+    struct iovec iov;
+    iov.iov_base = buf;
+    iov.iov_len = size;
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_name = &from;
+    m.msg_namelen = fromLen;
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control.bytes;
+    m.msg_controllen = sizeof(control.bytes);
+    long n = (long)recvmsg(fd, &m, flags);
+    if (n < 0)
+    {
+        return n;
+    }
+    fromLen = m.msg_namelen;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+    {
+        if (c->cmsg_level == IPPROTO_IP)
+        {
+  #ifdef DEST_BY_DSTADDR
+            if (c->cmsg_type == IP_RECVDSTADDR)
+            {
+                destFour(dest, CMSG_DATA(c), 0);
+            }
+  #else
+            if (c->cmsg_type == IP_PKTINFO)
+            {
+                struct in_pktinfo info;
+                memcpy(&info, CMSG_DATA(c), sizeof(info));
+                destFour(dest, &info.ipi_addr, (unsigned)info.ipi_ifindex);
+            }
+  #endif
+        }
+        else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO)
+        {
+            struct in6_pktinfo info;
+            memcpy(&info, CMSG_DATA(c), sizeof(info));
+            destSix(dest, &info.ipi6_addr, (unsigned)info.ipi6_ifindex);
+        }
+    }
+    return n;
+#endif
+}
+
+// One datagram to `to`, as sendto, from the address src (if it is one a
+// datagram can be sent from: unicastSource), in the form of to's family
+// (IPv4 as ::ffff:a.b.c.d on a socket of IPv6). If the system refuses to
+// send from it, as sendto: the answer goes out all the same, as before.
+static long sendFrom(sock_t fd, const char *data, size_t size, int flags, const struct sockaddr *to,
+                     socklen_type toLen, const Dest *src)
+{
+    if (src == nullptr || !src->known || !unicastSource(src->addr))
+    {
+        return (long)sendto(fd, data, (int)size, flags, to, toLen);
+    }
+    // the source as 4 bytes (IPv4) or 16 (IPv6, or IPv4 mapped)
+    unsigned char a[16];
+    memset(a, 0, sizeof(a));
+    bool four = src->addr.ss_family == AF_INET;
+    if (four)
+    {
+        memcpy(a, &((const struct sockaddr_in *)&src->addr)->sin_addr, 4);
+    }
+    else
+    {
+        memcpy(a, &((const struct sockaddr_in6 *)&src->addr)->sin6_addr, 16);
+        if (to->sa_family == AF_INET && IN6_IS_ADDR_V4MAPPED((const struct in6_addr *)a))
+        {
+            memmove(a, a + 12, 4);
+            four = true;
+        }
+    }
+    // To IPv4 (as ::ffff:a.b.c.d on a socket of IPv6): the source is IPv4's.
+    // Windows takes it so, as IP_PKTINFO (WSASendMsg's documentation); the
+    // others as IPV6_PKTINFO, mapped.
+    bool toFour = to->sa_family == AF_INET ||
+                  (to->sa_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)to)->sin6_addr));
+    if (four != toFour)
+    {
+        return (long)sendto(fd, data, (int)size, flags, to, toLen);
+    }
+#ifndef _WIN32
+    if (to->sa_family == AF_INET6 && four)
+    {
+        memmove(a + 12, a, 4);               // ::ffff:a.b.c.d
+        memset(a, 0, 10);
+        a[10] = 0xff;
+        a[11] = 0xff;
+        four = false;
+    }
+#endif
+    // an IPv6 address of a link (fe80::/10) is the interface's alone
+    bool linkLocal = !four && a[0] == 0xfe && (a[1] & 0xc0) == 0x80;
+    unsigned ifindex = linkLocal ? src->ifindex : 0;
+    union
+    {
+        char bytes[128];
+        double align;
+    } control;
+    memset(&control, 0, sizeof(control));
+    long n;
+#ifdef _WIN32
+    WSABUF wb;
+    wb.buf = (char *)data;
+    wb.len = (ULONG)size;
+    WSAMSG m;
+    memset(&m, 0, sizeof(m));
+    m.name = (struct sockaddr *)to;
+    m.namelen = toLen;
+    m.lpBuffers = &wb;
+    m.dwBufferCount = 1;
+    m.Control.buf = control.bytes;
+    WSACMSGHDR *c = (WSACMSGHDR *)control.bytes;
+    if (four)
+    {
+        IN_PKTINFO info;
+        memset(&info, 0, sizeof(info));
+        memcpy(&info.ipi_addr, a, 4);
+        c->cmsg_level = IPPROTO_IP;
+        c->cmsg_type = IP_PKTINFO;
+        c->cmsg_len = WSA_CMSG_LEN(sizeof(info));
+        memcpy(WSA_CMSG_DATA(c), &info, sizeof(info));
+        m.Control.len = (ULONG)WSA_CMSG_SPACE(sizeof(info));
+    }
+    else
+    {
+        IN6_PKTINFO info;
+        memset(&info, 0, sizeof(info));
+        memcpy(&info.ipi6_addr, a, 16);
+        info.ipi6_ifindex = ifindex;
+        c->cmsg_level = IPPROTO_IPV6;
+        c->cmsg_type = IPV6_PKTINFO;
+        c->cmsg_len = WSA_CMSG_LEN(sizeof(info));
+        memcpy(WSA_CMSG_DATA(c), &info, sizeof(info));
+        m.Control.len = (ULONG)WSA_CMSG_SPACE(sizeof(info));
+    }
+    DWORD sent = 0;
+    n = WSASendMsg(fd, &m, (DWORD)flags, &sent, nullptr, nullptr) == 0 ? (long)sent : -1;
+#else
+    struct iovec iov;
+    iov.iov_base = (void *)data;
+    iov.iov_len = size;
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_name = (void *)to;
+    m.msg_namelen = toLen;
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control.bytes;
+    struct cmsghdr *c = (struct cmsghdr *)control.bytes;
+    if (four)
+    {
+  #ifdef DEST_BY_DSTADDR
+        c->cmsg_level = IPPROTO_IP;
+        c->cmsg_type = IP_SENDSRCADDR;
+        c->cmsg_len = CMSG_LEN(4);
+        memcpy(CMSG_DATA(c), a, 4);
+        m.msg_controllen = CMSG_SPACE(4);
+  #else
+        struct in_pktinfo info;
+        memset(&info, 0, sizeof(info));
+        memcpy(&info.ipi_spec_dst, a, 4);    // the source; ipi_ifindex 0: any interface
+        c->cmsg_level = IPPROTO_IP;
+        c->cmsg_type = IP_PKTINFO;
+        c->cmsg_len = CMSG_LEN(sizeof(info));
+        memcpy(CMSG_DATA(c), &info, sizeof(info));
+        m.msg_controllen = CMSG_SPACE(sizeof(info));
+  #endif
+    }
+    else
+    {
+        struct in6_pktinfo info;
+        memset(&info, 0, sizeof(info));
+        memcpy(&info.ipi6_addr, a, 16);
+        info.ipi6_ifindex = ifindex;
+        c->cmsg_level = IPPROTO_IPV6;
+        c->cmsg_type = IPV6_PKTINFO;
+        c->cmsg_len = CMSG_LEN(sizeof(info));
+        memcpy(CMSG_DATA(c), &info, sizeof(info));
+        m.msg_controllen = CMSG_SPACE(sizeof(info));
+    }
+    n = (long)sendmsg(fd, &m, flags);
+#endif
+    if (n >= 0)
+    {
+        return n;
+    }
+    int e = lastError();
+    if (wouldBlock(e) || interrupted(e))
+    {
+        return n;
+    }
+    // Not from this address (a broadcast of a network of the machine's,
+    // say): as before, from the system's choice.
+    return (long)sendto(fd, data, (int)size, flags, to, toLen);
+}
+
+// The key a peer is remembered by (cameTo): its address and port, IPv4 as
+// IPv4 also when it came as ::ffff:a.b.c.d (a socket of IPv6 that takes
+// IPv4), so that the answer finds it whichever socket it leaves by.
+static std::string arrivalKey(const struct sockaddr *sa)
+{
+    if (sa->sa_family == AF_INET6)
+    {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)sa;
+        if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr))
+        {
+            return std::string("4", 1) + std::string((const char *)&s6->sin6_addr + 12, 4) +
+                   std::string((const char *)&s6->sin6_port, 2);
+        }
+    }
+    return peerKey(sa);
+}
+
+#ifdef MCAST_FILTER
 // A group as it is kept in Sock::groups: 4 bytes for IPv4 (also when it
 // comes as ::ffff:a.b.c.d), 16 for IPv6.
 static std::string groupKey(const struct in6_addr &a)
@@ -7617,76 +8075,36 @@ static std::string groupKey(const struct in6_addr &a)
     return IN6_IS_ADDR_V4MAPPED(&a) ? std::string(b + 12, 4) : std::string(b, 16);
 }
 
-// recvfrom, and dropped: the datagram was sent to a group that was not
-// joined on this MulticastSocket (another socket on the port joined it).
-static long receiveFiltered(Sock *s, sock_t fd, char *buf, size_t size, struct sockaddr_storage &from,
-                            socklen_type &fromLen, bool &dropped, int flags = 0)
+// dropped: the datagram was sent to a group that was not joined on this
+// MulticastSocket (another socket on the port joined it).
+static bool notJoined(Sock *s, const Dest &dest)
 {
-    dropped = false;
-    struct iovec iov;
-    iov.iov_base = buf;
-    iov.iov_len = size;
-    char control[512];
-    struct msghdr m;
-    memset(&m, 0, sizeof(m));
-    m.msg_name = &from;
-    m.msg_namelen = sizeof(from);
-    m.msg_iov = &iov;
-    m.msg_iovlen = 1;
-    m.msg_control = control;
-    m.msg_controllen = sizeof(control);
-    long n = (long)recvmsg(fd, &m, flags);
-    if (n < 0)
-    {
-        return n;
-    }
-    fromLen = m.msg_namelen;
     std::string group;
-    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+    if (dest.known && dest.addr.ss_family == AF_INET)
     {
-        if (c->cmsg_level == IPPROTO_IP)
+        const unsigned char *b = (const unsigned char *)&((const struct sockaddr_in *)&dest.addr)->sin_addr;
+        if (b[0] >= 224 && b[0] <= 239)
         {
-            struct in_addr a;
-            bool have = false;
-  #ifdef IP_RECVDSTADDR
-            if (c->cmsg_type == IP_RECVDSTADDR)
-            {
-                memcpy(&a, CMSG_DATA(c), sizeof(a));
-                have = true;
-            }
-  #else
-            if (c->cmsg_type == IP_PKTINFO)
-            {
-                struct in_pktinfo info;
-                memcpy(&info, CMSG_DATA(c), sizeof(info));
-                a = info.ipi_addr;
-                have = true;
-            }
-  #endif
-            if (have && IN_MULTICAST(ntohl(a.s_addr)))
-            {
-                group.assign((const char *)&a, 4);
-            }
-        }
-        else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO)
-        {
-            struct in6_pktinfo info;
-            memcpy(&info, CMSG_DATA(c), sizeof(info));
-            std::string key = groupKey(info.ipi6_addr);
-            bool multicast = key.size() == 4 ? (unsigned char)key[0] >= 224 && (unsigned char)key[0] <= 239
-                                             : IN6_IS_ADDR_MULTICAST(&info.ipi6_addr) != 0;
-            if (multicast)
-            {
-                group = key;
-            }
+            group.assign((const char *)b, 4);
         }
     }
-    if (!group.empty())
+    else if (dest.known && dest.addr.ss_family == AF_INET6)
     {
-        std::lock_guard<std::mutex> guard(s->mu);
-        dropped = std::find(s->groups.begin(), s->groups.end(), group) == s->groups.end();
+        const struct in6_addr &a = ((const struct sockaddr_in6 *)&dest.addr)->sin6_addr;
+        std::string key = groupKey(a);
+        bool multicast = key.size() == 4 ? (unsigned char)key[0] >= 224 && (unsigned char)key[0] <= 239
+                                         : IN6_IS_ADDR_MULTICAST(&a) != 0;
+        if (multicast)
+        {
+            group = key;
+        }
     }
-    return n;
+    if (group.empty())
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    return std::find(s->groups.begin(), s->groups.end(), group) == s->groups.end();
 }
 #endif
 
@@ -7759,7 +8177,9 @@ RexxMethod4(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
         s->listeners.assign(fds.begin() + 1, fds.end());
     }
 #ifdef MCAST_SPLIT
-    bool split = shared != 0 && address[0] == '\0';
+    // A UDPSocket on every address too: a socket of IPv6 that takes IPv4 is
+    // not told where an IPv4 datagram was sent to (P26).
+    bool split = address[0] == '\0';
 #else
     bool split = false;
 #endif
@@ -7794,15 +8214,20 @@ RexxMethod4(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
         }
 #endif
     }
+    // On every address: where each datagram was sent to (P26)
+    s->wantDest = address[0] == '\0';
     for (sock_t fd : allSockets(s))
     {
 #ifdef MCAST_FILTER
         if (shared)
         {
             s->filter = true;
-            wantDestination(fd);
         }
 #endif
+        if (s->wantDest || s->filter)
+        {
+            wantDestination(fd);
+        }
         datagramBuffers(fd);
         connReset(fd, false);
         setBlocking(fd, false);
@@ -7881,11 +8306,11 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
             std::lock_guard<std::mutex> guard(s->mu);
             for (const Found &ai : list->found)
             {
-                auto it = s->cameTo.find(peerKey((const struct sockaddr *)&ai.addr));
-                if (it != s->cameTo.end() && it->second < all.size() && all[it->second] != BAD_SOCKET)
+                auto it = s->cameTo.find(arrivalKey((const struct sockaddr *)&ai.addr));
+                if (it != s->cameTo.end() && it->second.index < all.size() && all[it->second.index] != BAD_SOCKET)
                 {
                     pick = &ai;
-                    index = it->second;
+                    index = it->second.index;
                     break;
                 }
             }
@@ -8269,10 +8694,22 @@ RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
         return errorResult(context, EMSGSIZE);
 #endif
     }
+    // On every address (P26): to a peer that sent here, from the address it
+    // sent to.
+    Dest from;
+    if (s->wantDest && host[0] != '\0')
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        auto it = s->cameTo.find(arrivalKey((const struct sockaddr *)&to));
+        if (it != s->cameTo.end())
+        {
+            from = it->second.dest;
+        }
+    }
     for (;;)
     {
         long n = host[0] != '\0'
-                 ? (long)sendto(out, p, (int)size, SEND_FLAGS, (struct sockaddr *)&to, toLen)
+                 ? sendFrom(out, p, size, SEND_FLAGS, (struct sockaddr *)&to, toLen, &from)
                  : (long)send(out, p, (int)size, SEND_FLAGS);
         if (n >= 0)
         {
@@ -8297,34 +8734,38 @@ RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
     }
 }
 
-// One datagram from fd, as recvfrom; dropped: see receiveFiltered.
+// One datagram from fd, as recvfrom, and where it was sent to when the
+// socket asks (wantDest, filter); dropped: see notJoined.
 static long receiveOne(Sock *s, sock_t fd, std::vector<char> &buf, struct sockaddr_storage &from,
-                       socklen_type &fromLen, bool &dropped, int flags = 0)
+                       socklen_type &fromLen, bool &dropped, Dest &dest, int flags = 0)
 {
     dropped = false;
-#ifdef MCAST_FILTER
-    if (s->filter)
+    dest = Dest();
+    if (!s->wantDest && !s->filter)
     {
-        long n = receiveFiltered(s, fd, buf.data(), buf.size(), from, fromLen, dropped, flags);
-        if (n >= 0 && dropped && (flags & MSG_PEEK) != 0)
+        return (long)recvfrom(fd, buf.data(), (int)buf.size(), flags, (struct sockaddr *)&from, &fromLen);
+    }
+    long n = receiveWithDest(fd, buf.data(), buf.size(), flags, from, fromLen, dest);
+#ifdef MCAST_FILTER
+    if (n >= 0 && s->filter)
+    {
+        dropped = notJoined(s, dest);
+        if (dropped && (flags & MSG_PEEK) != 0)
         {
             // not for this socket: a peek must not see it again, so it goes
             struct sockaddr_storage other;
             socklen_type otherLen = sizeof(other);
             recvfrom(fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&other, &otherLen);
         }
-        return n;
     }
-#else
-    (void)s;
 #endif
-    return (long)recvfrom(fd, buf.data(), (int)buf.size(), flags, (struct sockaddr *)&from, &fromLen);
+    return n;
 }
 
-// nReceive(timeout): "OK", data, address, port and the address of this
-// socket the datagram came to (the one it is bound to: "::" or "0.0.0.0"
-// for a socket on every address); or "TIMEOUT"; or "AGAIN" and the seconds
-// left; or an error.
+// nReceive(timeout): "OK", data, address, port and the address the
+// datagram came to (on every address, as the system says: P26; where it
+// does not, the socket's own, "::" or "0.0.0.0"); or "TIMEOUT"; or "AGAIN"
+// and the seconds left; or an error.
 // timeout < 0: as long as it takes. nPeek(timeout): the same, but the
 // datagram stays, and is what the next receive returns (P6).
 static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double timeout, bool peek)
@@ -8347,6 +8788,7 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
         struct sockaddr_storage from;
         socklen_type fromLen = sizeof(from);
         bool dropped = false;
+        Dest dest;
         int flags = peek ? MSG_PEEK : 0;
         long n = -1;
         size_t at = 0;
@@ -8357,7 +8799,7 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
             fromLen = sizeof(from);
             memset(&from, 0, sizeof(from));
             at = k;
-            n = receiveOne(s, order[k], buf, from, fromLen, dropped, flags);
+            n = receiveOne(s, order[k], buf, from, fromLen, dropped, dest, flags);
             if (n >= 0 || !wouldBlock(lastError()))
             {
                 break;
@@ -8370,15 +8812,27 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
             {
                 // On a name: after a receive, the next socket first; after
                 // a peek, this one again (the datagram peeked is the one
-                // received). And where this peer's datagrams come to: its
-                // answer leaves from there (see datagramTarget).
+                // received).
                 s->nextListener = (size_t)index[at] + (peek ? 0 : 1);
-                std::string key = peerKey((const struct sockaddr *)&from);
+            }
+            else
+            {
+                s->peekedHelper = peek && index[at] < 0;
+            }
+            if (!s->listeners.empty() || s->wantDest)
+            {
+                // Where this peer's datagrams come to (on a name: the
+                // socket; on every address: the address, P26): its answer
+                // leaves from there (see datagramTarget, udp_send).
+                std::string key = arrivalKey((const struct sockaddr *)&from);
+                Arrival arrival;
+                arrival.index = index[at] < 0 ? 0 : (size_t)index[at];
+                arrival.dest = dest;
                 std::lock_guard<std::mutex> guard(s->mu);
                 auto it = s->cameTo.find(key);
                 if (it != s->cameTo.end())
                 {
-                    it->second = (size_t)index[at];
+                    it->second = arrival;
                 }
                 else
                 {
@@ -8387,13 +8841,9 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
                         s->cameTo.erase(s->cameOrder.front());
                         s->cameOrder.pop_front();
                     }
-                    s->cameTo[key] = (size_t)index[at];
+                    s->cameTo[key] = arrival;
                     s->cameOrder.push_back(key);
                 }
-            }
-            else
-            {
-                s->peekedHelper = peek && index[at] < 0;
             }
         }
         // close in another activity wakes the wait (Linux: as an empty
@@ -8421,12 +8871,18 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
             std::string host;
             int port = 0;
             addressText((struct sockaddr *)&from, host, port);
+            // Where it was sent to (P26: a socket on every address asks the
+            // system), else the address of the socket it came to.
             std::string local;
+            int localPort = 0;
             struct sockaddr_storage me;
             socklen_type meLen = sizeof(me);
-            if (getsockname(order[at], (struct sockaddr *)&me, &meLen) == 0)
+            if (dest.known)
             {
-                int localPort = 0;
+                addressText((struct sockaddr *)&dest.addr, local, localPort);
+            }
+            else if (getsockname(order[at], (struct sockaddr *)&me, &meLen) == 0)
+            {
                 addressText((struct sockaddr *)&me, local, localPort);
             }
             RexxArrayObject r = context->NewArray(5);
@@ -9056,7 +9512,7 @@ static int ensureHelper(Sock *s)
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_ANY);
         a.sin_port = ((struct sockaddr_in6 *)&me)->sin6_port;
-        int e = bindDatagram(h, (struct sockaddr *)&a, sizeof(a), true);
+        int e = bindDatagram(h, (struct sockaddr *)&a, sizeof(a), s->shared);
         if (e != 0)
         {
             closesock(h);
@@ -9067,9 +9523,7 @@ static int ensureHelper(Sock *s)
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&s->mcTtl, sizeof(s->mcTtl));
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&s->mcLoop, sizeof(s->mcLoop));
         setIf4(h, s->mcIf);
-#ifdef MCAST_FILTER
-        wantDestination(h);
-#endif
+        wantDestination(h);           // made before wantDest and filter are set
         s->helper = h;
     }
     return 0;
@@ -9520,6 +9974,7 @@ struct DtlsConn : PeerCheck
     int ioError = 0;                     // the last socket error the BIO met
     bool accepted = false;               // a DTLSSocket has it (server)
     size_t at = 0;                       // server on a name: the socket its client came to (epSocket)
+    Dest src;                            // server on every address: where its client sent to (P26)
     bool restarted = false;              // PEER_CLOSED: the peer began anew
 #ifdef _WIN32
     Sch *sch = nullptr;                  // the client's DTLS by Schannel, instead of ssl
@@ -9536,6 +9991,7 @@ struct DtlsEndpoint
     // (closeEndpointNow), so that fd alone says whether the endpoint is open.
     std::vector<sock_t> more;
     bool server = false;
+    bool wantDest = false;               // a server on every address (P26)
     std::mutex mu;
     std::condition_variable cv;
     bool reading = false;                // a waiter is polling the socket
@@ -9664,8 +10120,9 @@ static int dtlsBioWrite(BIO *b, const char *data, int len)
     }
     for (;;)
     {
+        // on every address, from the address the client sent to (P26)
         long n = c->ep->server
-                 ? (long)sendto(fd, data, len, 0, (struct sockaddr *)&c->peer, c->peerLen)
+                 ? sendFrom(fd, data, (size_t)len, 0, (struct sockaddr *)&c->peer, c->peerLen, &c->src)
                  : (long)send(fd, data, len, 0);
         if (n >= 0)
         {
@@ -10465,7 +10922,7 @@ static bool isClientHello(const char *d, size_t n)
 // answers with a cookie, or (when the datagram carries the right cookie)
 // accepts it. The connection, or nullptr.
 static DtlsConn *listenFor(DtlsEndpoint *ep, const char *d, size_t n, const struct sockaddr_storage &from,
-                           socklen_type fromLen, const std::string &key, size_t at)
+                           socklen_type fromLen, const std::string &key, size_t at, const Dest &dest)
 {
     if (!isClientHello(d, n))
     {
@@ -10483,6 +10940,7 @@ static DtlsConn *listenFor(DtlsEndpoint *ep, const char *d, size_t n, const stru
     DtlsConn *c = newConn(ep, from, fromLen);
     c->key = key;
     c->at = at;
+    c->src = dest;                // the cookie, too, from where the client sent to
     c->wire.push_back(std::string(d, n));
     BIO_ADDR *client = BIO_ADDR_new();
     ERR_clear_error();
@@ -10502,7 +10960,7 @@ static DtlsConn *listenFor(DtlsEndpoint *ep, const char *d, size_t n, const stru
 // its clients apart by that too: the same address and port talking to two
 // of the name's addresses are two connections.
 static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct sockaddr_storage &from,
-                     socklen_type fromLen, size_t at)
+                     socklen_type fromLen, size_t at, const Dest &dest)
 {
     if (!ep->server)
     {
@@ -10518,6 +10976,13 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
     {
         key += std::string(1, (char)at) + "@";
     }
+    // On every address, the same: by the address it was sent to (P26).
+    if (dest.known)
+    {
+        Dest d = dest;
+        d.ifindex = 0;
+        key += "@" + arrivalKey((const struct sockaddr *)&d.addr);
+    }
     auto it = ep->conns.find(key);
     if (it != ep->conns.end())
     {
@@ -10526,7 +10991,7 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
         {
             // The peer begins anew (it was restarted, say): once it has the
             // cookie, the old connection is over.
-            DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at);
+            DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at, dest);
             if (fresh == nullptr)
             {
                 return;
@@ -10556,7 +11021,7 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
         }
         return;
     }
-    DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at);
+    DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at, dest);
     if (fresh != nullptr)
     {
         ep->conns[key] = fresh;
@@ -10578,8 +11043,11 @@ static void pump(DtlsEndpoint *ep)
             struct sockaddr_storage from;
             socklen_type fromLen = sizeof(from);
             memset(&from, 0, sizeof(from));
-            long n = (long)recvfrom(epSocket(ep, at), buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from,
-                                    &fromLen);
+            Dest dest;                   // on every address in two (NetBSD): P26
+            long n = ep->wantDest
+                     ? receiveWithDest(epSocket(ep, at), buf.data(), buf.size(), 0, from, fromLen, dest)
+                     : (long)recvfrom(epSocket(ep, at), buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from,
+                                      &fromLen);
             if (n < 0)
             {
                 if (interrupted(lastError()))
@@ -10588,7 +11056,7 @@ static void pump(DtlsEndpoint *ep)
                 }
                 break;
             }
-            dispatch(ep, buf.data(), (size_t)n, from, fromLen, at);
+            dispatch(ep, buf.data(), (size_t)n, from, fromLen, at, dest);
         }
     }
     for (int i = 0; i < 256 && ep->fd != BAD_SOCKET; i++)
@@ -10596,7 +11064,10 @@ static void pump(DtlsEndpoint *ep)
         struct sockaddr_storage from;
         socklen_type fromLen = sizeof(from);
         memset(&from, 0, sizeof(from));
-        long n = (long)recvfrom(ep->fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from, &fromLen);
+        Dest dest;
+        long n = ep->wantDest ? receiveWithDest(ep->fd, buf.data(), buf.size(), 0, from, fromLen, dest)
+                              : (long)recvfrom(ep->fd, buf.data(), (int)buf.size(), 0, (struct sockaddr *)&from,
+                                               &fromLen);
         if (n < 0)
         {
             int e = lastError();
@@ -10627,7 +11098,7 @@ static void pump(DtlsEndpoint *ep)
             }
             return;
         }
-        dispatch(ep, buf.data(), (size_t)n, from, fromLen, 0);
+        dispatch(ep, buf.data(), (size_t)n, from, fromLen, 0, dest);
     }
 }
 
@@ -11163,8 +11634,13 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     // "UDPSocket on a name"); the cookie exchange is made on all of them,
     // and each connection uses the socket its client came to.
     std::vector<sock_t> fds(1, BAD_SOCKET);
+#ifdef MCAST_SPLIT
+    int err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
+                                 : openDatagramPair(port, fds);
+#else
     int err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
                                  : openDatagram(port, false, false, fds[0]);
+#endif
     if (err != 0)
     {
         SSL_CTX_free(ctx);
@@ -11177,9 +11653,14 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         datagramBuffers(fd);
         connReset(fd, false);
         setBlocking(fd, false);
+        if (address[0] == '\0')
+        {
+            wantDestination(fd);             // on every address (P26)
+        }
     }
     DtlsHandle *h = new DtlsHandle();
     h->ep = std::make_shared<DtlsEndpoint>();
+    h->ep->wantDest = address[0] == '\0';
     h->ep->fd = fds[0];
     h->ep->more.assign(fds.begin() + 1, fds.end());
     h->ep->server = true;
@@ -11541,10 +12022,18 @@ RexxMethod2(RexxArrayObject, dtls_address, CSELF, cself, CSTRING, which)
         {
             fds.assign(1, epSocket(h->ep.get(), h->conn->at));
         }
+        else if (h->ep->wantDest && fds.size() > 1)
+        {
+            fds.resize(1);                   // on every address in two (NetBSD): "::"
+        }
         for (sock_t fd : fds)
         {
             socklen_type len = sizeof(ss);
-            if (getsockname(fd, (struct sockaddr *)&ss, &len) == 0)
+            if (h->conn != nullptr && h->conn->src.known)
+            {
+                memcpy(&ss, &h->conn->src.addr, sizeof(ss));     // where its client sent to (P26)
+            }
+            else if (getsockname(fd, (struct sockaddr *)&ss, &len) == 0)
             {
                 std::string host;
                 int port = 0;
@@ -11557,11 +12046,24 @@ RexxMethod2(RexxArrayObject, dtls_address, CSELF, cself, CSTRING, which)
     else
     {
         // ours: an accepted connection's is the address its client came to
+        // (on every address, the one it sent to: P26)
         socklen_type len = sizeof(ss);
         sock_t fd = epSocket(h->ep.get(), h->conn != nullptr ? h->conn->at : 0);
         if (fd == BAD_SOCKET || getsockname(fd, (struct sockaddr *)&ss, &len) != 0)
         {
             return closedResult(context);
+        }
+        if (h->conn != nullptr && h->conn->src.known)
+        {
+            std::string host;
+            int port = 0, ignored = 0;
+            addressText((struct sockaddr *)&ss, host, port);
+            addressText((struct sockaddr *)&h->conn->src.addr, host, ignored);
+            RexxArrayObject r = context->NewArray(3);
+            context->ArrayAppendString(r, "OK", 2);
+            context->ArrayAppendString(r, host.c_str(), host.size());
+            context->ArrayAppend(r, context->WholeNumber(port));
+            return r;
         }
     }
     std::string host;
@@ -11765,7 +12267,7 @@ RexxMethod1(RexxObjectPtr, dtls_free, CSELF, cself)
 
 #ifdef MCAST_FILTER
 // A MulticastSocket's socket has a datagram: is it one receive would give
-// back? Those it would drop (see receiveFiltered) are taken away here.
+// back? Those it would drop (see notJoined) are taken away here.
 static bool keepsNext(Sock *s, sock_t fd)
 {
     for (int i = 0; i < 64; i++)
@@ -11773,13 +12275,13 @@ static bool keepsNext(Sock *s, sock_t fd)
         struct sockaddr_storage from;
         socklen_type fromLen = sizeof(from);
         char byte;
-        bool dropped = false;
-        long n = receiveFiltered(s, fd, &byte, 1, from, fromLen, dropped, MSG_PEEK);
+        Dest dest;
+        long n = receiveWithDest(fd, &byte, 1, MSG_PEEK, from, fromLen, dest);
         if (n < 0)
         {
             return !wouldBlock(lastError());     // an error: receive reports it
         }
-        if (!dropped)
+        if (!notJoined(s, dest))
         {
             return true;
         }

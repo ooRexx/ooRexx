@@ -2618,8 +2618,9 @@ halted:
     the system chooses: see localPort). Without an address, on every
     address, IPv6 and IPv4. With a name, on every address of the name
     ("localhost": ::1 and 127.0.0.1; see localAddresses), as a
-    TCPServerSocket: receive takes what comes to any of them, and an answer
-    to a datagram leaves from the address the datagram came to. */
+    TCPServerSocket: receive takes what comes to any of them. Either way, an
+    answer to a datagram leaves from the address the datagram came to (on
+    every address, the system says which that was: P26). */
 ::method init
   expose port closed peer receiveTimeout
   signal on halt name halted
@@ -4163,9 +4164,11 @@ halted:
 /** Who sent them: an address (IPv4 as "127.0.0.1", IPv6 as "::1") and a port. */
 ::attribute address get
 ::attribute port get
-/** Where they came to: the address of the socket that received them, one
-    of its localAddresses (of a socket on every address, "::" or "0.0.0.0",
-    as its localAddress). "" for a Datagram a program made without it. */
+/** Where they came to: one of the localAddresses of the socket that
+    received them; of a socket on every address, the machine's address they
+    were sent to, as the system says (P26: a group's, for a group's
+    datagram), or where it does not say, "::" or "0.0.0.0", as its
+    localAddress. "" for a Datagram a program made without it. */
 ::attribute localAddress get
 
 /** The data, so that say d shows it. */
