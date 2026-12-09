@@ -64,6 +64,7 @@ extern "C" {
 typedef struct bio_st BIO;
 typedef struct bio_method_st BIO_METHOD;
 typedef union bio_addr_st BIO_ADDR;
+typedef struct crypto_ex_data_st CRYPTO_EX_DATA;
 typedef struct engine_st ENGINE;
 typedef struct evp_md_st EVP_MD;
 typedef struct evp_pkey_st EVP_PKEY;
@@ -80,6 +81,12 @@ typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
 struct stack_st_X509;                           // STACK_OF(X509)
 typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
 typedef int (*SSL_verify_cb)(int preverify_ok, X509_STORE_CTX *x509_ctx);
+typedef void CRYPTO_EX_new(void *parent, void *ptr, CRYPTO_EX_DATA *ad, int idx, long argl, void *argp);
+typedef void CRYPTO_EX_free(void *parent, void *ptr, CRYPTO_EX_DATA *ad, int idx, long argl, void *argp);
+typedef int CRYPTO_EX_dup(CRYPTO_EX_DATA *to, const CRYPTO_EX_DATA *from, void **from_d, int idx, long argl,
+                          void *argp);
+typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                                           const unsigned char *in, unsigned int inlen, void *arg);
 
 // The functions: the names of OSSL_FUNCTIONS in ossl.h, one for one.
 void BIO_ADDR_free(BIO_ADDR *);
@@ -101,6 +108,8 @@ void BIO_set_flags(BIO *b, int flags);
 void BIO_set_init(BIO *a, int init);
 int BIO_test_flags(const BIO *b, int flags);
 void CRYPTO_free(void *ptr, const char *file, int line);
+int CRYPTO_get_ex_new_index(int class_index, long argl, void *argp, CRYPTO_EX_new *new_func,
+                            CRYPTO_EX_dup *dup_func, CRYPTO_EX_free *free_func);
 int CRYPTO_memcmp(const void *in_a, const void *in_b, size_t len);
 const SSL_METHOD *DTLS_client_method(void);
 const SSL_METHOD *DTLS_server_method(void);
@@ -128,17 +137,22 @@ void PKCS12_free(PKCS12 *a);
 int PKCS12_parse(PKCS12 *p12, const char *pass, EVP_PKEY **pkey, X509 **cert, struct stack_st_X509 **ca);
 int RAND_bytes(unsigned char *buf, int num);
 const char *SSL_CIPHER_get_name(const SSL_CIPHER *c);
+long SSL_CTX_callback_ctrl(SSL_CTX *, int, void (*)(void));
 int SSL_CTX_check_private_key(const SSL_CTX *ctx);
 long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
 void SSL_CTX_free(SSL_CTX *);
 X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *);
+void *SSL_CTX_get_ex_data(const SSL_CTX *ssl, int idx);
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *meth);
+int SSL_CTX_set_alpn_protos(SSL_CTX *ctx, const unsigned char *protos, unsigned int protos_len);
+void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx, SSL_CTX_alpn_select_cb_func cb, void *arg);
 void SSL_CTX_set_cert_verify_callback(SSL_CTX *ctx, int (*cb)(X509_STORE_CTX *, void *), void *arg);
 void SSL_CTX_set_cookie_generate_cb(SSL_CTX *ctx,
          int (*app_gen_cookie_cb)(SSL *ssl, unsigned char *cookie, unsigned int *cookie_len));
 void SSL_CTX_set_cookie_verify_cb(SSL_CTX *ctx,
          int (*app_verify_cookie_cb)(SSL *ssl, const unsigned char *cookie, unsigned int cookie_len));
 int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+int SSL_CTX_set_ex_data(SSL_CTX *ssl, int idx, void *data);
 int SSL_CTX_set_num_tickets(SSL_CTX *ctx, size_t num_tickets);
 uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t op);
 int SSL_CTX_set_session_id_context(SSL_CTX *ctx, const unsigned char *sid_ctx, unsigned int sid_ctx_len);
@@ -151,6 +165,7 @@ long SSL_ctrl(SSL *ssl, int cmd, long larg, void *parg);
 int SSL_do_handshake(SSL *s);
 void SSL_free(SSL *ssl);
 X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
+void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *len);
 X509 *SSL_get1_peer_certificate(const SSL *s);
 struct stack_st_X509 *SSL_get_peer_cert_chain(const SSL *s);
 struct stack_st_X509_NAME *SSL_get_client_CA_list(const SSL *s);
@@ -159,12 +174,14 @@ int SSL_get_error(const SSL *s, int ret_code);
 void *SSL_get_ex_data(const SSL *ssl, int idx);
 int SSL_get_ex_data_X509_STORE_CTX_idx(void);
 long SSL_get_verify_result(const SSL *ssl);
+const char *SSL_get_servername(const SSL *s, const int type);
 const char *SSL_get_version(const SSL *s);
 int SSL_is_init_finished(const SSL *s);
 SSL *SSL_new(SSL_CTX *ctx);
 int SSL_peek_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_read_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_set1_host(SSL *s, const char *hostname);
+SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx);
 void SSL_set_accept_state(SSL *s);
 void SSL_set_bio(SSL *s, BIO *rbio, BIO *wbio);
 void SSL_set_connect_state(SSL *s);
@@ -234,14 +251,23 @@ int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
 #define SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER          2
 #define SSL_VERIFY_PEER                              1
 #define SSL_VERIFY_FAIL_IF_NO_PEER_CERT              2
+#define SSL_R_NO_APPLICATION_PROTOCOL                235
 #define SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE      199
+#define SSL_AD_REASON_OFFSET                         1000
+#define TLS1_AD_NO_APPLICATION_PROTOCOL              120
 #define DTLS_CTRL_GET_TIMEOUT                        73
 #define DTLS_CTRL_HANDLE_TIMEOUT                     74
 #define SSL_CTRL_EXTRA_CHAIN_CERT                    14
 #define SSL_CTRL_MODE                                33
+#define SSL_CTRL_SET_TLSEXT_SERVERNAME_CB            53
+#define SSL_CTRL_SET_TLSEXT_SERVERNAME_ARG           54
 #define SSL_CTRL_SET_TLSEXT_HOSTNAME                 55
 #define SSL_CTRL_SET_MIN_PROTO_VERSION               123
 #define TLSEXT_NAMETYPE_host_name                    0
+#define SSL_TLSEXT_ERR_OK                            0
+#define SSL_TLSEXT_ERR_ALERT_FATAL                   2
+#define SSL_TLSEXT_ERR_NOACK                         3
+#define CRYPTO_EX_INDEX_SSL_CTX                      1
 // The options are 64 bits wide (SSL_CTX_set_options).
 #define SSL_OP_IGNORE_UNEXPECTED_EOF                 ((uint64_t)1 << 7)
 #define SSL_OP_COOKIE_EXCHANGE                       ((uint64_t)1 << 13)
@@ -285,6 +311,10 @@ int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
     SSL_CTX_ctrl((ctx), SSL_CTRL_EXTRA_CHAIN_CERT, 0, (char *)(x509))
 #define SSL_set_tlsext_host_name(s, name) \
     SSL_ctrl((s), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, (void *)(name))
+#define SSL_CTX_set_tlsext_servername_callback(ctx, cb) \
+    SSL_CTX_callback_ctrl((ctx), SSL_CTRL_SET_TLSEXT_SERVERNAME_CB, (void (*)(void))(cb))
+#define SSL_CTX_set_tlsext_servername_arg(ctx, arg) \
+    SSL_CTX_ctrl((ctx), SSL_CTRL_SET_TLSEXT_SERVERNAME_ARG, 0, (arg))
 #define DTLSv1_get_timeout(ssl, arg) SSL_ctrl((ssl), DTLS_CTRL_GET_TIMEOUT, 0, (void *)(arg))
 #define DTLSv1_handle_timeout(ssl)   SSL_ctrl((ssl), DTLS_CTRL_HANDLE_TIMEOUT, 0, NULL)
 #define SSL_set_app_data(s, arg)   SSL_set_ex_data((s), 0, (char *)(arg))

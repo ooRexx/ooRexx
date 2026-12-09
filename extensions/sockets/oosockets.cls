@@ -877,6 +877,35 @@ halted:
 halted:
   raise propagate
 
+/** The application protocol chosen in the TLS handshake (ALPN,
+    TLSOptions~protocols): "h2", "http/1.1", ...; "" when none was (one end
+    offered none), and without TLS. As protocol on an accepted socket
+    whose handshake has not been made. */
+::method applicationProtocol unguarded
+  expose name
+  signal on halt name halted
+  if \self~handshakeMade then
+    raise notready description(name) additional(self) return ("")
+  return self~nTLSInfo[5]
+halted:
+  raise propagate
+
+/** The name the client asked for in the TLS handshake (SNI): on a socket a
+    TLSServerSocket accepted (or after startTLSServer), the one its
+    certificate was chosen for (TLSOptions~certificate); on a client's,
+    the one it sent (none for an address). "" when there was none, and
+    without TLS. As protocol on an accepted socket whose handshake has not
+    been made, but if it fails, NOTREADY returns the name asked for: whom
+    the client wanted. */
+::method serverName unguarded
+  expose name
+  signal on halt name halted
+  if \self~handshakeMade then
+    raise notready description(name) additional(self) return (self~nTLSInfo[6])
+  return self~nTLSInfo[6]
+halted:
+  raise propagate
+
 /** acceptedIssuers: the authorities a server named when it asked this
     client for a certificate (a server with TLSOptions~clientCertificate
     names the certificates it trusts), an array of names in the form of
@@ -1092,6 +1121,7 @@ halted:
   if peerPort == "" then where = "(" || host || ")"   -- a UnixSocket (P16)
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
+  call clientSettings options, who
   if timeout == .nil then timeout = -1
   r = self~nStartTLS(host, options~settings, timeout)
   loop while r[1] == "AGAIN"
@@ -1796,6 +1826,7 @@ badValue:
   use strict arg host, port, options = .nil, connectTimeout = .nil, localAddress = "", localPort = 0
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
+  if options \== .nil then call clientSettings options, "TLSSocket~new"
   if host~isA(.Collection) then
     raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "TCPSocket~new, then startTLS with the name the server's certificate has")
   timeout = checkTimeout(connectTimeout, "TLSSocket~new", "connectTimeout")
@@ -1839,11 +1870,13 @@ halted:
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 
 ::method init
-  expose trusted minVersion clientCertificate pins
+  expose trusted minVersion clientCertificate pins identities protocols
   trusted = .array~new
   minVersion = "1.2"
   clientCertificate = "none"
   pins = .array~new
+  identities = .array~new
+  protocols = .array~new
 
 /** trust(file [, password]): trusts the certificates in file (PEM, DER, or
     a PKCS#12 keystore with its password, as Java's keytool makes them),
@@ -1862,28 +1895,67 @@ halted:
   trusted~appendAll(r[2])
   return self
 
-/** certificate(file [, password]): this end's certificate and its private
-    key, in file: a PKCS#12 keystore with its password (as keytool makes
-    them), or PEM with both. What a TLSServerSocket presents to its
-    clients; and what a client (TLSSocket, startTLS, DTLSSocket) presents
-    to a server that asks for one (mutual TLS). Returns the TLSOptions. A
-    file that cannot be used is a SYNTAX condition, 48.4. */
+/** certificate(file [, password [, names]]): this end's certificate and
+    its private key, in file: a PKCS#12 keystore with its password (as
+    keytool makes them), or PEM with both. What a TLSServerSocket presents
+    to its clients; and what a client (TLSSocket, startTLS, DTLSSocket)
+    presents to a server that asks for one (mutual TLS). Returns the
+    TLSOptions. A file that cannot be used is a SYNTAX condition, 48.4.
+    A server may be given several, each for the names in names (a string,
+    or an array of them; "*.example.org" is any one label before
+    example.org); without names, the DNS names among the certificate's own
+    alternative names. To each client it presents the one for the name the
+    client asked for (SNI, serverName), the first given when the client
+    asked for none, or for a name none of them has. A client has one. */
 ::method certificate
-  expose identity
-  use strict arg file, password = ""
+  expose identities
+  use strict arg file, password = "", names = .nil
   file = file~string; password = password~string
   r = self~nCheckIdentity(file, password)
   if r[1] \== "OK" then
     raise syntax 48.4 array("cannot use" file":" r[2], r[3], r[4], r[5], r[6])
-  identity = .array~of(file, password)
+  if names == .nil then
+    names = dnsNames(.Certificate~new(r[2])~names)
+  else
+    names = sniNames(names, "names")
+  identities~append(.array~of(file, password, names))
   return self
 
-/** The certificate's file and password, as an array, or .nil if none was
-    given (for TLSServerSocket and startTLSServer). */
+/** The first certificate's file and password, as an array, or .nil if
+    none was given (for TLSServerSocket and startTLSServer). */
 ::method identity package
-  expose identity
-  if var("identity") == 0 then return .nil
-  return identity~copy
+  expose identities
+  if identities~items == 0 then return .nil
+  return .array~of(identities[1][1], identities[1][2])
+
+/** How many certificates were given (certificate). */
+::method identityCount package
+  expose identities
+  return identities~items
+
+/** protocols: the application protocols this end speaks over TLS (ALPN,
+    RFC 7301), an array of names, the preferred first ("h2", "http/1.1");
+    empty (the default), none. A client offers them, and a server chooses
+    the first of its own that the client offers (applicationProtocol); a
+    client that offers some, none of them the server's, fails the
+    handshake (no_application_protocol), as RFC 7301 wants. A client that
+    offers none gets none, from any server. Each name is 1 to 255 bytes. */
+::attribute protocols get
+  expose protocols
+  return protocols~copy
+::attribute protocols set
+  expose protocols
+  use strict arg value
+  if \value~isA(.Array) then
+    raise syntax 88.914 array("protocols", "Array")
+  list = .array~new
+  do item over value~allItems
+    name = item~string
+    if name~length < 1 | name~length > 255 then
+      raise syntax 88.917 array("protocols", "must be names of 1 to 255 bytes; found" '"'name'"')
+    list~append(name)
+  end
+  protocols = list
 
 /** The certificates trusted, as an array of DER strings (a copy). */
 ::method trusted
@@ -1941,12 +2013,16 @@ halted:
 
 -- What the native layer takes (TlsSettings in oosockets.cpp).
 ::method settings package
-  expose trusted minVersion identity clientCertificate
+  expose trusted minVersion identities clientCertificate protocols
   file = ""; password = ""
-  if var("identity") then do
-    file = identity[1]; password = identity[2]
+  if identities~items > 0 then do
+    file = identities[1][1]; password = identities[1][2]
   end
-  return .array~of(trusted~copy, minVersion, file, password, clientCertificate)
+  ids = .array~new
+  do id over identities
+    ids~append(.array~of(id[1], id[2], id[3]~copy))
+  end
+  return .array~of(trusted~copy, minVersion, file, password, clientCertificate, protocols~copy, ids)
 
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3". */
 ::attribute minVersion get
@@ -3349,6 +3425,8 @@ halted:
   timeout = checkTimeout(connectTimeout, "DTLSSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
   if options == .nil then options = .TLSOptions~new
+  call clientSettings options, "DTLSSocket~new"
+  call noProtocols options, "DTLSSocket~new"
   where = "(" || host || ", port" port")"
   settings = options~settings
   -- The host's lookup, within the timeout, or, without one, within
@@ -3747,6 +3825,7 @@ halted:
     raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
     raise syntax 88.907 array("port", 0, 65535, port)
+  call noProtocols options, "DTLSServerSocket~new"
   settings = serverSettings(options, "DTLSServerSocket~new")
   port = port + 0
   closed = .false; acceptTimeout = .nil
@@ -4961,6 +5040,60 @@ halted:
 /*============================================================================*/
 /* Helpers                                                                    */
 /*============================================================================*/
+
+-- What a client's options may not say: a client presents one certificate
+-- (the server has asked for it; which of several would be a guess).
+::routine clientSettings
+  use arg options, who
+  if options~identityCount > 1 then
+    raise syntax 88.938 array("Several certificates (TLSOptions~certificate)", who, "one")
+  return
+
+-- What DTLS cannot take yet: ALPN (TLSOptions~protocols) is TLS's here.
+::routine noProtocols
+  use arg options, who
+  if options == .nil then return
+  if \options~isA(.TLSOptions) then return
+  if options~protocols~items > 0 then
+    raise syntax 88.938 array("TLSOptions~protocols", who, "a TLSSocket or a TLSServerSocket")
+  return
+
+-- The names a certificate is for that a client can ask for (SNI: DNS
+-- names, not addresses), from Certificate's names, lowercase.
+::routine dnsNames
+  use arg all
+  names = .array~new
+  do n over all
+    n = n~string
+    if n~pos("@") > 0 | n~pos(":") > 0 | n~pos("/") > 0 then iterate
+    if n~verify("0123456789.") == 0 then iterate    -- an IPv4 address
+    names~append(n~lower)
+  end
+  return names
+
+-- certificate's names: a string or an array of them, each a DNS name,
+-- "*." and a name for any one label before it; lowercase, without a dot
+-- at the end.
+::routine sniNames
+  use arg value, what
+  if value~isA(.Array) then items = value~allItems
+  else items = .array~of(value)
+  names = .array~new
+  do item over items
+    n = item~string~lower~strip("T", ".")
+    ok = n \== "" & n~length <= 253
+    if ok then do
+      rest = n
+      if rest~left(2) == "*." then rest = rest~substr(3)
+      ok = rest \== "" & rest~verify("abcdefghijklmnopqrstuvwxyz0123456789-.") == 0 & rest~pos("..") == 0 & rest~left(1) \== "."
+    end
+    if \ok then
+      raise syntax 88.917 array(what, "must be DNS names (a leading ""*."" for any one label); found" '"'item~string'"')
+    names~append(n)
+  end
+  if names~items == 0 then
+    raise syntax 88.917 array(what, "must have at least one name")
+  return names
 
 -- What a server's options, a TLSOptions that must have its certificate,
 -- say (TLSOptions~settings). A server cannot pin: said, not ignored.

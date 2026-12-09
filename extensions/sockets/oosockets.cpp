@@ -1461,7 +1461,16 @@ struct TlsOutcome
 // an array of [1] the certificates trusted, each as DER (none: the system
 // decides), [2] minVersion, [3] the file with this end's certificate and
 // key ("": none), [4] its password, [5] clientCertificate ("none",
-// "request", "require": a server's).
+// "request", "require": a server's), [6] the application protocols (ALPN),
+// [7] every certificate given, each an array of its file, its password and
+// the names it is for (SNI: a server's; [3] and [4] are the first's).
+struct TlsIdentity
+{
+    std::string file;
+    std::string password;
+    std::vector<std::string> names;    // lowercase; "*.example.org" for any one label
+};
+
 struct TlsSettings
 {
     RexxArrayObject trusted = NULLOBJECT;
@@ -1469,7 +1478,31 @@ struct TlsSettings
     std::string file;
     std::string password;
     int clientCert = 0;           // 0 none, 1 request, 2 require
+    std::vector<std::string> protocols;
+    std::vector<TlsIdentity> ids;
 };
+
+// The strings of a Rexx array (none for anything else).
+static std::vector<std::string> stringsOf(RexxMethodContext *context, RexxObjectPtr o)
+{
+    std::vector<std::string> v;
+    if (o == NULLOBJECT || !context->IsArray(o))
+    {
+        return v;
+    }
+    RexxArrayObject a = (RexxArrayObject)o;
+    size_t count = context->ArrayItems(a);
+    for (size_t i = 1; i <= count; i++)
+    {
+        RexxObjectPtr item = context->ArrayAt(a, i);
+        if (item != NULLOBJECT)
+        {
+            RexxStringObject str = context->ObjectToString(item);
+            v.push_back(std::string(context->StringData(str), context->StringLength(str)));
+        }
+    }
+    return v;
+}
 
 static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
 {
@@ -1491,7 +1524,269 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
     t.password = text(4);
     std::string mode = text(5);
     t.clientCert = mode == "require" ? 2 : mode == "request" ? 1 : 0;
+    t.protocols = stringsOf(context, context->ArrayAt(a, 6));
+    RexxObjectPtr ids = context->ArrayAt(a, 7);
+    if (ids != NULLOBJECT && context->IsArray(ids))
+    {
+        size_t count = context->ArrayItems((RexxArrayObject)ids);
+        for (size_t i = 1; i <= count; i++)
+        {
+            RexxObjectPtr one = context->ArrayAt((RexxArrayObject)ids, i);
+            if (one == NULLOBJECT || !context->IsArray(one))
+            {
+                continue;
+            }
+            std::vector<std::string> parts = stringsOf(context, one);
+            TlsIdentity id;
+            id.file = parts.size() > 0 ? parts[0] : "";
+            id.password = parts.size() > 1 ? parts[1] : "";
+            id.names = stringsOf(context, context->ArrayAt((RexxArrayObject)one, 3));
+            t.ids.push_back(id);
+        }
+    }
+    if (t.ids.empty() && !t.file.empty())
+    {
+        TlsIdentity id;
+        id.file = t.file;
+        id.password = t.password;
+        t.ids.push_back(id);
+    }
     return t;
+}
+
+// The application protocols as ALPN sends them (RFC 7301): each name after
+// its length in a byte. Names of 1 to 255 bytes (TLSOptions~protocols).
+static std::string alpnWire(const std::vector<std::string> &protocols)
+{
+    std::string w;
+    for (const std::string &p : protocols)
+    {
+        if (!p.empty() && p.size() <= 255)
+        {
+            w += (char)p.size();
+            w += p;
+        }
+    }
+    return w;
+}
+
+// The names in an ALPN list (wire form, as alpnWire makes it); false if it
+// is not well formed.
+static bool alpnNames(const unsigned char *p, size_t n, std::vector<std::string> &names)
+{
+    size_t i = 0;
+    while (i < n)
+    {
+        size_t len = p[i];
+        if (len == 0 || i + 1 + len > n)
+        {
+            return false;
+        }
+        names.push_back(std::string((const char *)p + i + 1, len));
+        i += 1 + len;
+    }
+    return true;
+}
+
+// The protocol a server chooses (ALPN): the first of its own (ours, in
+// its order) that the client offers (theirs). "" if none.
+static std::string alpnChoose(const std::vector<std::string> &ours, const std::vector<std::string> &theirs)
+{
+    for (const std::string &p : ours)
+    {
+        if (std::find(theirs.begin(), theirs.end(), p) != theirs.end())
+        {
+            return p;
+        }
+    }
+    return "";
+}
+
+// A host name as SNI sends it and a certificate has it: without the dot
+// a fully qualified name may end with ("www.example.org."), which RFC 6066
+// (3) leaves out of SNI and certificates never have.
+static std::string sniName(const std::string &h)
+{
+    std::string n = h;
+    while (n.size() > 1 && n.back() == '.')
+    {
+        n.pop_back();
+    }
+    return n;
+}
+
+// Whether a certificate's name (lowercase; "*.example.org" for any one
+// label) is for host, the name a client asked for (SNI).
+static bool sniMatches(const std::string &pattern, const std::string &host)
+{
+    std::string h;
+    for (char ch : host)
+    {
+        h += (char)tolower((unsigned char)ch);
+    }
+    while (!h.empty() && h.back() == '.')
+    {
+        h.pop_back();
+    }
+    if (pattern.size() > 2 && pattern.compare(0, 2, "*.") == 0)
+    {
+        size_t dot = h.find('.');
+        return dot != std::string::npos && dot > 0 && h.compare(dot + 1, std::string::npos, pattern, 2,
+                                                                std::string::npos) == 0;
+    }
+    return h == pattern;
+}
+
+#ifdef _WIN32
+// HELLO-PARSER-BEGIN
+// What a client's first flight says that a Schannel server must know before
+// Schannel reads it (P20): the name it asks for (SNI) and the application
+// protocols it offers (ALPN). in: what has arrived, from its first byte.
+// 1 when the ClientHello is all there and has been read; 0 when more must
+// arrive; -1 when it is not one (Schannel says why).
+static int readClientHello(const std::string &in, std::string &serverName, bool &offersAlpn,
+                           std::vector<std::string> &alpn)
+{
+    serverName.clear();
+    offersAlpn = false;
+    alpn.clear();
+    // The handshake message, from the records it may span (type 22 each).
+    std::string hs;
+    size_t pos = 0;
+    size_t need = 0;                   // the message's length, once known
+    for (;;)
+    {
+        if (need > 0 && hs.size() >= need)
+        {
+            break;
+        }
+        if (in.size() < pos + 5)
+        {
+            return 0;
+        }
+        const unsigned char *r = (const unsigned char *)in.data() + pos;
+        if (r[0] != 22 || r[1] != 3)
+        {
+            return -1;
+        }
+        size_t len = ((size_t)r[3] << 8) | r[4];
+        if (len == 0 || len > 16384 + 2048)
+        {
+            return -1;
+        }
+        if (in.size() < pos + 5 + len)
+        {
+            return 0;
+        }
+        hs.append(in, pos + 5, len);
+        pos += 5 + len;
+        if (need == 0 && hs.size() >= 4)
+        {
+            const unsigned char *h = (const unsigned char *)hs.data();
+            if (h[0] != 1)             // client_hello
+            {
+                return -1;
+            }
+            need = 4 + (((size_t)h[1] << 16) | ((size_t)h[2] << 8) | h[3]);
+            if (need > 65536)
+            {
+                return -1;
+            }
+        }
+    }
+    const unsigned char *p = (const unsigned char *)hs.data();
+    size_t end = need, i = 4;
+    auto skip8 = [&](void) { if (i + 1 > end) return false; size_t n = p[i]; i += 1 + n; return i <= end; };
+    auto skip16 = [&](void) { if (i + 2 > end) return false; size_t n = ((size_t)p[i] << 8) | p[i + 1]; i += 2 + n; return i <= end; };
+    i += 2 + 32;                       // client_version, random
+    if (i > end || !skip8() || !skip16() || !skip8())   // session_id, cipher_suites, compression_methods
+    {
+        return -1;
+    }
+    if (i == end)
+    {
+        return 1;                      // no extensions
+    }
+    if (i + 2 > end)
+    {
+        return -1;
+    }
+    size_t extEnd = i + 2 + (((size_t)p[i] << 8) | p[i + 1]);
+    i += 2;
+    if (extEnd > end)
+    {
+        return -1;
+    }
+    while (i + 4 <= extEnd)
+    {
+        unsigned type = ((unsigned)p[i] << 8) | p[i + 1];
+        size_t len = ((size_t)p[i + 2] << 8) | p[i + 3];
+        size_t d = i + 4;
+        if (d + len > extEnd)
+        {
+            return -1;
+        }
+        if (type == 0 && len >= 2)     // server_name
+        {
+            size_t listEnd = d + 2 + (((size_t)p[d] << 8) | p[d + 1]);
+            size_t j = d + 2;
+            while (listEnd <= d + len && j + 3 <= listEnd)
+            {
+                size_t n = ((size_t)p[j + 1] << 8) | p[j + 2];
+                if (j + 3 + n > listEnd)
+                {
+                    break;
+                }
+                if (p[j] == 0 && serverName.empty())   // host_name
+                {
+                    serverName.assign((const char *)p + j + 3, n);
+                }
+                j += 3 + n;
+            }
+        }
+        else if (type == 16 && len >= 2)   // application_layer_protocol_negotiation
+        {
+            size_t n = ((size_t)p[d] << 8) | p[d + 1];
+            if (2 + n <= len)
+            {
+                offersAlpn = alpnNames(p + d + 2, n, alpn) && !alpn.empty();
+                if (!offersAlpn)
+                {
+                    alpn.clear();
+                }
+            }
+        }
+        i = d + len;
+    }
+    return 1;
+}
+// HELLO-PARSER-END
+#endif
+
+// Which of a server's certificates (ids) is for host: the first whose names
+// have it (an exact name before a wildcard's); 0, the first given, when
+// none has, or no name was asked for.
+static size_t sniChoose(const std::vector<TlsIdentity> &ids, const std::string &host)
+{
+    if (host.empty())
+    {
+        return 0;
+    }
+    for (int wild = 0; wild < 2; wild++)
+    {
+        for (size_t i = 0; i < ids.size(); i++)
+        {
+            for (const std::string &n : ids[i].names)
+            {
+                bool isWild = n.compare(0, 2, "*.") == 0;
+                if (isWild == (wild == 1) && sniMatches(n, host))
+                {
+                    return i;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 #ifdef _WIN32
@@ -1669,6 +1964,10 @@ static bool noClientCertificate(const TlsOutcome &o);
 // A server that must have its clients' certificate (clientCertificate
 // "require") and got none.
 static const char *const NO_CLIENT_CERT = "the client sent no certificate";
+// ALPN (TLSOptions~protocols): the client offered protocols, none of them
+// the server's; both ends say so.
+static const char *const NO_ALPN = "handshake failed: no application protocol in common";
+static bool noAlpn(const TlsOutcome &o);
 #ifdef _WIN32
 static RexxArrayObject secResult(RexxMethodContext *context, SECURITY_STATUS st, const char *prefix,
                                  const char *name = nullptr);
@@ -1693,6 +1992,10 @@ static RexxArrayObject tlsIoResult(RexxMethodContext *context, const TlsOutcome 
             // "ERROR:TLS handshake failed: tlsv1 alert unknown ca" as the
             // description (the handshake of an accepted socket happens on
             // its first read or write).
+            if (o.handshaking && noAlpn(o))
+            {
+                return errorArray(context, NO_ALPN, "TLS", (long long)ERR_GET_REASON(o.sslError), sslText(o.sslError));
+            }
             if (o.handshaking && o.peerIsClient)
             {
                 // ... and what a server found wrong with its client's
@@ -1746,6 +2049,13 @@ static void usageOf(TrustError &t, bool client)
 }
 
 // OpenSSL's server, which must have a certificate of its client, got none.
+static bool noAlpn(const TlsOutcome &o)
+{
+    int r = ERR_GET_REASON(o.sslError);
+    return o.status == TLS_SSL_ERROR
+           && (r == SSL_R_NO_APPLICATION_PROTOCOL || r == SSL_AD_REASON_OFFSET + TLS1_AD_NO_APPLICATION_PROTOCOL);
+}
+
 static bool noClientCertificate(const TlsOutcome &o)
 {
     return o.peerIsClient && o.status == TLS_SSL_ERROR
@@ -2076,8 +2386,9 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
     }
     else
     {
-        std::wstring whost(host.size() + 1, L'\0');
-        int n = MultiByteToWideChar(CP_UTF8, 0, host.c_str(), -1, &whost[0], (int)whost.size());
+        std::string name = address ? host : sniName(host);    // as OpenSSL checks it
+        std::wstring whost(name.size() + 1, L'\0');
+        int n = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, &whost[0], (int)whost.size());
         whost.resize(n > 0 ? (size_t)n - 1 : 0);
         SSL_EXTRA_CERT_CHAIN_POLICY_PARA sslPara;
         memset(&sslPara, 0, sizeof(sslPara));
@@ -2312,7 +2623,7 @@ static bool isAddress(const std::string &host)
 #ifdef _WIN32
 static bool winLoadCertificates(const std::string &data, const char *password, std::vector<std::string> &ders,
                                 std::string &why);
-static bool winCheckIdentity(const char *file, const char *password, std::string &why);
+static bool winCheckIdentity(const char *file, const char *password, std::string &der, std::string &why);
 static bool useSchannel();
 #endif
 
@@ -2391,6 +2702,11 @@ static RexxArrayObject handshakeFailure(RexxMethodContext *context, PeerCheck *s
     if (noClientCertificate(o))
     {
         return errorArray(context, NO_CLIENT_CERT, "SSL_ERROR_SSL", (long long)ERR_GET_REASON(o.sslError),
+                          sslText(o.sslError));
+    }
+    if (noAlpn(o))
+    {
+        return errorArray(context, NO_ALPN, "SSL_ERROR_SSL", (long long)ERR_GET_REASON(o.sslError),
                           sslText(o.sslError));
     }
     if (s->trust.set)
@@ -2506,6 +2822,12 @@ struct SchCred
     // asks, 2 it must have one), and the certificates trusted explicitly.
     int clientCert = 0;
     std::vector<std::string> trusted;
+    // A server's, on the credentials of its first certificate (P20): the
+    // protocols it speaks (ALPN), every certificate's names (SNI; [0] its
+    // own), and the credentials of the others (ids[1], ids[2], ...).
+    std::vector<std::string> protocols;
+    std::vector<TlsIdentity> ids;
+    std::vector<std::shared_ptr<SchCred>> others;
     SchCred(const CredHandle &c) : h(c) { }
     ~SchCred() { FreeCredentialsHandle(&h); }
 };
@@ -2550,6 +2872,16 @@ struct Sch
     unsigned long long sentSeq0 = 0;
     std::string checkedDer;            // the server's certificate as checked
     std::vector<std::string> issuers;  // a client: the authorities the server named (DER)
+    // P20. A client: the protocols it offers (ALPN, as alpnWire makes them).
+    // A server: the credentials of its first certificate, which say what
+    // it speaks and has; whether the client's hello has been read (before
+    // Schannel reads it); the name the client asked for (SNI); the protocol
+    // chosen for it (ALPN), the only one Schannel is offered.
+    std::string alpnWire;
+    std::shared_ptr<SchCred> first;
+    bool helloRead = false;
+    std::string serverName;
+    std::string alpnChosen;
     Sch() { memset(&sizes, 0, sizeof(sizes)); }
 };
 
@@ -2657,6 +2989,7 @@ static const char *secName(SECURITY_STATUS st)
         case SEC_E_INSUFFICIENT_MEMORY:   return "SEC_E_INSUFFICIENT_MEMORY";
         case SEC_E_CONTEXT_EXPIRED:       return "SEC_E_CONTEXT_EXPIRED";
         case SEC_E_INCOMPLETE_MESSAGE:    return "SEC_E_INCOMPLETE_MESSAGE";
+        case SEC_E_APPLICATION_PROTOCOL_MISMATCH: return "SEC_E_APPLICATION_PROTOCOL_MISMATCH";
         case SEC_E_OUT_OF_SEQUENCE:       return "SEC_E_OUT_OF_SEQUENCE";
     }
     return "SECURITY_STATUS";
@@ -2694,6 +3027,10 @@ static RexxArrayObject secResult(RexxMethodContext *context, SECURITY_STATUS st,
                                  const char *name)
 {
     std::string sys = secText(st);
+    if (st == SEC_E_APPLICATION_PROTOCOL_MISMATCH)
+    {
+        return errorArray(context, NO_ALPN, name != nullptr ? name : secName(st), (long long)(DWORD)st, sys, "TLS");
+    }
     std::string text = sys;
     text[0] = (char)tolower((unsigned char)text[0]);
     return errorArray(context, prefix + text, name != nullptr ? name : secName(st), (long long)(DWORD)st, sys, "TLS");
@@ -2916,9 +3253,67 @@ static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
 {
     bool first = !c->haveCtx;
     bool input = !first || c->server;
-    SecBuffer inb[2] = { { (unsigned long)c->in.size(), SECBUFFER_TOKEN, c->in.empty() ? nullptr : &c->in[0] },
-                         { 0, SECBUFFER_EMPTY, nullptr } };
-    SecBufferDesc ind = { SECBUFFER_VERSION, 2, inb };
+    if (c->server && !c->helloRead)
+    {
+        // P20: before Schannel, the client's hello: the certificate for the
+        // name it asks for (SNI), and the protocol (ALPN) chosen as OpenSSL
+        // chooses, so that both systems choose alike. Not a hello: Schannel
+        // says why.
+        bool offers = false;
+        std::vector<std::string> theirs;
+        int r = readClientHello(c->in, c->serverName, offers, theirs);
+        if (r == 0)
+        {
+            c->needMore = true;
+            return SEC_E_INCOMPLETE_MESSAGE;
+        }
+        c->helloRead = true;
+        if (r == 1 && c->first)
+        {
+            size_t k = sniChoose(c->first->ids, c->serverName);
+            if (k > 0 && k - 1 < c->first->others.size())
+            {
+                c->cred = c->first->others[k - 1];
+            }
+            if (offers && !c->first->protocols.empty())
+            {
+                c->alpnChosen = alpnChoose(c->first->protocols, theirs);
+                if (c->alpnChosen.empty())
+                {
+                    // no_application_protocol (120), fatal, in clear, as
+                    // RFC 7301 3.2 wants (Schannel has no context to make it)
+                    tok.append("\x15\x03\x03\x00\x02\x02\x78", 7);
+                    return SEC_E_APPLICATION_PROTOCOL_MISMATCH;
+                }
+            }
+        }
+    }
+    // ALPN: a client's offer, in its first call; a server's choice, made
+    // above, until the handshake is over.
+    std::string alpn = c->server ? alpnWire(std::vector<std::string>(1, c->alpnChosen))
+                                 : (first ? c->alpnWire : std::string());
+    if (c->server && c->alpnChosen.empty())
+    {
+        alpn.clear();
+    }
+    std::vector<unsigned char> ap;
+    if (!alpn.empty())
+    {
+        ap.resize(offsetof(SEC_APPLICATION_PROTOCOLS, ProtocolLists)
+                  + offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
+        SEC_APPLICATION_PROTOCOLS *aps = (SEC_APPLICATION_PROTOCOLS *)ap.data();
+        aps->ProtocolListsSize = (unsigned long)(offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
+        SEC_APPLICATION_PROTOCOL_LIST *list = &aps->ProtocolLists[0];
+        list->ProtoNegoExt = SecApplicationProtocolNegotiationExt_ALPN;
+        list->ProtocolListSize = (unsigned short)alpn.size();
+        memcpy(list->ProtocolList, alpn.data(), alpn.size());
+    }
+    SecBuffer inb[3] = { { (unsigned long)c->in.size(), SECBUFFER_TOKEN, c->in.empty() ? nullptr : &c->in[0] },
+                         { 0, SECBUFFER_EMPTY, nullptr },
+                         { (unsigned long)ap.size(), SECBUFFER_APPLICATION_PROTOCOLS, ap.empty() ? nullptr : ap.data() } };
+    SecBufferDesc ind = { SECBUFFER_VERSION, ap.empty() ? 2ul : 3ul, inb };
+    // a client's first call: only its offer, if it has one
+    SecBufferDesc offer = { SECBUFFER_VERSION, 1, &inb[2] };
     SecBuffer outb[2] = { { 0, SECBUFFER_TOKEN, nullptr }, { 0, SECBUFFER_ALERT, nullptr } };
     SecBufferDesc outd = { SECBUFFER_VERSION, 2, outb };
     ULONG attrs = 0;
@@ -2928,7 +3323,8 @@ static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
         ? AcceptSecurityContext(&c->cred->h, first ? nullptr : &c->ctx, &ind, schServerFlags(c), 0,
                                 &c->ctx, &outd, &attrs, &expiry)
         : InitializeSecurityContextW(&c->cred->h, first ? nullptr : &c->ctx, target, SCH_CLIENT_FLAGS,
-                                     0, 0, first ? nullptr : &ind, 0, &c->ctx, &outd, &attrs, &expiry);
+                                     0, 0, first ? (ap.empty() ? nullptr : &offer) : &ind, 0, &c->ctx, &outd,
+                                     &attrs, &expiry);
     if (first && (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_OK))
     {
         c->haveCtx = true;
@@ -3440,8 +3836,9 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
     }
     if (!isAddress(host))
     {
-        c->target = wide(host);                 // SNI, for a name
+        c->target = wide(sniName(host));        // SNI, for a name
     }
+    c->alpnWire = alpnWire(t.protocols);        // ALPN (P20)
     c->trusted = trustedDers(context, t.trusted);
     {
         // Checked again under the lock: two startTLS at once (which
@@ -3607,6 +4004,26 @@ static void schInfo(Sch *c, std::string &protocol, std::string &cipher)
     if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_CIPHER_INFO, &info) == SEC_E_OK)
     {
         cipher = narrow(info.szCipherSuite);
+    }
+}
+
+// The application protocol (ALPN) and the name asked for (SNI) of a
+// Schannel connection: the protocol once the handshake has finished; the
+// name a server's client asked for once its hello came, a client's own.
+static void schNegotiated(Sch *c, std::string &alpn, std::string &serverName)
+{
+    serverName = c->server ? c->serverName : (c->target.empty() ? std::string() : narrow(c->target.c_str()));
+    if (!c->done)
+    {
+        return;
+    }
+    SecPkgContext_ApplicationProtocol ap;
+    memset(&ap, 0, sizeof(ap));
+    if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_APPLICATION_PROTOCOL, &ap) == SEC_E_OK
+        && ap.ProtoNegoStatus == SecApplicationProtocolNegotiationStatus_Success
+        && ap.ProtoNegoExt == SecApplicationProtocolNegotiationExt_ALPN && ap.ProtocolIdSize > 0)
+    {
+        alpn.assign((const char *)ap.ProtocolId, ap.ProtocolIdSize);
     }
 }
 
@@ -4353,16 +4770,16 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
 // with its password, or PEM with both), read by Windows. One that asks its
 // clients for a certificate validates it by hand (schHandshake), with the
 // certificates trusted explicitly or Windows' roots.
-static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &t,
-                                 std::shared_ptr<SchCred> &out, std::string &why)
+static bool schServerCredFor(RexxMethodContext *context, const TlsSettings &t, const TlsIdentity &one,
+                             std::shared_ptr<SchCred> &out, std::string &why)
 {
     std::string data;
-    if (!readFile(t.file.c_str(), data, why))
+    if (!readFile(one.file.c_str(), data, why))
     {
         return false;
     }
     WinIdentity id;
-    if (!winIdentity(data, t.password.c_str(), true, id, why))
+    if (!winIdentity(data, one.password.c_str(), true, id, why))
     {
         return false;
     }
@@ -4394,6 +4811,41 @@ static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &
     return true;                       // the key is deleted with id
 }
 
+// A server's credentials: its first certificate's, with the protocols it
+// speaks (ALPN) and, with several (TLSOptions~certificate, P20), the
+// others', chosen by the name a client asks for (SNI, schInitialize).
+// False and why ("cannot use file: ...") if one cannot be used.
+static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &t,
+                                 std::shared_ptr<SchCred> &out, std::string &why)
+{
+    for (size_t i = 0; i < t.ids.size(); i++)
+    {
+        std::shared_ptr<SchCred> cred;
+        if (!schServerCredFor(context, t, t.ids[i], cred, why))
+        {
+            why = "cannot use " + t.ids[i].file + ": " + why;
+            out.reset();
+            return false;
+        }
+        if (i == 0)
+        {
+            out = cred;
+            out->protocols = t.protocols;
+            out->ids = t.ids;
+        }
+        else
+        {
+            out->others.push_back(cred);
+        }
+    }
+    if (!out)
+    {
+        why = "cannot use : no certificate";
+        return false;
+    }
+    return true;
+}
+
 static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOnly, const TlsSettings &t,
                                             std::string &why)
 {
@@ -4423,11 +4875,16 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
 
 // TLSOptions~certificate's check, by Windows: the file has a certificate and
 // its key (nothing persisted).
-static bool winCheckIdentity(const char *file, const char *password, std::string &why)
+static bool winCheckIdentity(const char *file, const char *password, std::string &der, std::string &why)
 {
     std::string data;
     WinIdentity id;
-    return readFile(file, data, why) && winIdentity(data, password, false, id, why);
+    if (!readFile(file, data, why) || !winIdentity(data, password, false, id, why))
+    {
+        return false;
+    }
+    der.assign((const char *)id.cert->pbCertEncoded, id.cert->cbCertEncoded);
+    return true;
 }
 
 // A Sch for the server's side of a connection.
@@ -4436,6 +4893,7 @@ static Sch *schServer(const std::shared_ptr<SchCred> &cred)
     Sch *c = new Sch();
     c->server = true;
     c->cred = cred;
+    c->first = cred;
     c->clientCert = cred->clientCert;
     c->trusted = cred->trusted;
     return c;
@@ -4540,6 +4998,11 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
     SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     setTrust(context, ctx, t.trusted);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    std::string alpn = alpnWire(t.protocols);
+    if (!alpn.empty())
+    {
+        SSL_CTX_set_alpn_protos(ctx, (const unsigned char *)alpn.data(), (unsigned int)alpn.size());
+    }
     if (!t.file.empty() && !useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
     {
         why = "cannot use " + t.file + ": " + why;
@@ -4558,8 +5021,9 @@ static void setPeerName(SSL *ssl, const std::string &h)
     }
     else
     {
-        SSL_set_tlsext_host_name(ssl, h.c_str());   // SNI
-        SSL_set1_host(ssl, h.c_str());
+        std::string n = sniName(h);
+        SSL_set_tlsext_host_name(ssl, n.c_str());   // SNI
+        SSL_set1_host(ssl, n.c_str());
     }
 }
 
@@ -4675,11 +5139,88 @@ static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, st
     return true;
 }
 
-// A server's TLS context, with its certificate and key (t.file); and, if it
-// asks its clients for a certificate (t.clientCert), whose it takes
-// (setTrust). nullptr and why if it cannot be.
-static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, const SSL_METHOD *method,
-                              int minProto, std::string &why)
+// What a server's context keeps for its callbacks, in its ex_data (freed
+// with it): the protocols it speaks (ALPN, as alpnWire makes them); and,
+// on the context of its first certificate, every certificate's names and
+// the contexts of the others (SNI), each of which it holds a reference to.
+struct CtxExtra
+{
+    std::string alpn;
+    std::vector<TlsIdentity> ids;      // [0] this context's
+    std::vector<SSL_CTX *> others;     // ids[1], ids[2], ...
+    ~CtxExtra()
+    {
+        for (SSL_CTX *c : others)
+        {
+            SSL_CTX_free(c);
+        }
+    }
+};
+
+static void ctxExtraFree(void *, void *ptr, CRYPTO_EX_DATA *, int, long, void *)
+{
+    delete (CtxExtra *)ptr;
+}
+
+// The ex_data index of CtxExtra (OpenSSL is loaded).
+static int ctxExtraIndex()
+{
+    static std::mutex mu;
+    static int index = -1;
+    std::lock_guard<std::mutex> guard(mu);
+    if (index < 0)
+    {
+        index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, nullptr, nullptr, ctxExtraFree);
+    }
+    return index;
+}
+
+// ALPN, a server's: the first of its protocols the client offers; none in
+// common fails the handshake with no_application_protocol (RFC 7301 3.2).
+// Called only when the client offered some.
+static int alpnSelect(SSL *, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+                      unsigned int inlen, void *arg)
+{
+    CtxExtra *x = (CtxExtra *)arg;
+    std::vector<std::string> ours, theirs;
+    alpnNames((const unsigned char *)x->alpn.data(), x->alpn.size(), ours);
+    if (!alpnNames(in, inlen, theirs))
+    {
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    std::string chosen = alpnChoose(ours, theirs);
+    for (unsigned int i = 0; !chosen.empty() && i < inlen; i += 1 + in[i])
+    {
+        if (in[i] == chosen.size() && memcmp(in + i + 1, chosen.data(), chosen.size()) == 0)
+        {
+            *out = in + i + 1;                 // in the client's list, as OpenSSL wants
+            *outlen = in[i];
+            return SSL_TLSEXT_ERR_OK;
+        }
+    }
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+// SNI, a server's: the context of the certificate for the name the client
+// asked for; the first certificate's (this one) when none is for it, or
+// the client asked for none.
+static int sniSelect(SSL *ssl, int *, void *arg)
+{
+    CtxExtra *x = (CtxExtra *)arg;
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    size_t k = sniChoose(x->ids, name != nullptr ? name : "");
+    if (k > 0 && k - 1 < x->others.size())
+    {
+        SSL_set_SSL_CTX(ssl, x->others[k - 1]);
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+// A server's TLS context for one of its certificates (id); and, if it asks
+// its clients for a certificate (t.clientCert), whose it takes (setTrust);
+// and the protocols it speaks (ALPN). nullptr and why if it cannot be.
+static SSL_CTX *serverContextFor(RexxMethodContext *context, const TlsSettings &t, const TlsIdentity &id,
+                                 const SSL_METHOD *method, int minProto, std::string &why)
 {
     SSL_CTX *ctx = SSL_CTX_new(method);
     SSL_CTX_set_min_proto_version(ctx, minProto);
@@ -4693,8 +5234,9 @@ static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, 
     // (OpenSSL wants one of a server that checks its clients' certificates,
     // for a client that offers a TLS 1.2 session again.)
     SSL_CTX_set_session_id_context(ctx, (const unsigned char *)"oosockets", 9);
-    if (!useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
+    if (!useIdentity(ctx, id.file.c_str(), id.password.c_str(), why))
     {
+        why = "cannot use " + id.file + ": " + why;
         SSL_CTX_free(ctx);
         return nullptr;
     }
@@ -4723,23 +5265,64 @@ static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, 
             }
         }
     }
+    CtxExtra *x = new CtxExtra();
+    x->alpn = alpnWire(t.protocols);
+    SSL_CTX_set_ex_data(ctx, ctxExtraIndex(), x);
+    if (!x->alpn.empty())
+    {
+        SSL_CTX_set_alpn_select_cb(ctx, alpnSelect, x);
+    }
     return ctx;
 }
 
-// TLSOptions~nCheckIdentity(file, password): "OK" if the file has a
-// certificate and its key; else "ERROR", why. On Windows with Schannel,
-// read by Windows.
+// A server's TLS context: its first certificate's, which, with several
+// (TLSOptions~certificate, P20), changes to the context of the one for the
+// name a client asks for (SNI). nullptr and why ("cannot use file: ...")
+// if one cannot be used.
+static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, const SSL_METHOD *method,
+                              int minProto, std::string &why)
+{
+    if (t.ids.empty())
+    {
+        why = "cannot use : no certificate";
+        return nullptr;
+    }
+    SSL_CTX *ctx = serverContextFor(context, t, t.ids[0], method, minProto, why);
+    if (ctx == nullptr || t.ids.size() == 1)
+    {
+        return ctx;
+    }
+    CtxExtra *x = (CtxExtra *)SSL_CTX_get_ex_data(ctx, ctxExtraIndex());
+    x->ids = t.ids;
+    for (size_t i = 1; i < t.ids.size(); i++)
+    {
+        SSL_CTX *other = serverContextFor(context, t, t.ids[i], method, minProto, why);
+        if (other == nullptr)
+        {
+            SSL_CTX_free(ctx);                 // and the others, with x
+            return nullptr;
+        }
+        x->others.push_back(other);
+    }
+    SSL_CTX_set_tlsext_servername_callback(ctx, sniSelect);
+    SSL_CTX_set_tlsext_servername_arg(ctx, x);
+    return ctx;
+}
+
+// TLSOptions~nCheckIdentity(file, password): "OK" and the certificate (DER)
+// if the file has a certificate and its key; else "ERROR", why. On Windows
+// with Schannel, read by Windows.
 RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, password)
 {
 #ifdef _WIN32
     if (useSchannel())
     {
-        std::string why;
-        if (!winCheckIdentity(file, password, why))
+        std::string why, der;
+        if (!winCheckIdentity(file, password, der, why))
         {
             return errorArray(context, why, "", 0);
         }
-        return statusResult(context, "OK");
+        return statusResult(context, "OK", context->NewString(der.data(), der.size()));
     }
 #endif
     if (!opensslHere())
@@ -4754,7 +5337,26 @@ RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, passwor
     {
         return errorArray(context, why, "", 0);
     }
-    return statusResult(context, "OK");
+    // the certificate itself, for its names (SNI)
+    std::string data, der;
+    std::vector<X509 *> certs;
+    EVP_PKEY *key = nullptr;
+    if (readFile(file, data, why) && loadCertificates(data, password, certs, &key, why) && !certs.empty())
+    {
+        unsigned char *p = nullptr;
+        int len = i2d_X509(certs[0], &p);
+        if (len > 0)
+        {
+            der.assign((const char *)p, (size_t)len);
+            OPENSSL_free(p);
+        }
+    }
+    for (X509 *x : certs)
+    {
+        X509_free(x);
+    }
+    EVP_PKEY_free(key);
+    return statusResult(context, "OK", context->NewString(der.data(), der.size()));
 }
 
 // nStartTLSServer(settings, timeout): the server's handshake on a
@@ -4762,7 +5364,6 @@ RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, passwor
 RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObject, settings, double, timeout)
 {
     TlsSettings t = tlsSettings(context, settings);
-    const char *file = t.file.c_str();
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -4779,7 +5380,7 @@ RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObje
         std::shared_ptr<SchCred> cred;
         if (!schServerCredentials(context, t, cred, why))
         {
-            return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
+            return errorArray(context, why, "", 0);
         }
         {
             std::lock_guard<std::mutex> guard(s->mu);
@@ -4802,7 +5403,7 @@ RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObje
     SSL_CTX *ctx = serverContext(context, t, TLS_server_method(), minVersionOf(t.minVersion.c_str()), why);
     if (ctx == nullptr)
     {
-        return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
+        return errorArray(context, why, "", 0);
     }
     if (!attachSsl(s, ctx, true))
     {
@@ -4818,7 +5419,6 @@ RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObje
 RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings)
 {
     TlsSettings t = tlsSettings(context, settings);
-    const char *file = t.file.c_str();
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -4831,7 +5431,7 @@ RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings
         std::shared_ptr<SchCred> cred;
         if (!schServerCredentials(context, t, cred, why))
         {
-            return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
+            return errorArray(context, why, "", 0);
         }
         std::lock_guard<std::mutex> guard(s->mu);
         s->schCred = cred;
@@ -4850,7 +5450,7 @@ RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings
     SSL_CTX *ctx = serverContext(context, t, TLS_server_method(), minVersionOf(t.minVersion.c_str()), why);
     if (ctx == nullptr)
     {
-        return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
+        return errorArray(context, why, "", 0);
     }
     std::lock_guard<std::mutex> guard(s->mu);
     if (s->ctx != nullptr)
@@ -5006,12 +5606,31 @@ RexxMethod1(RexxArrayObject, tls_sha256, RexxStringObject, data)
 #endif
 }
 
-// nTLSInfo: "OK", protocol ("TLSv1.3"), cipher, 1 if TLS is on (else 0).
-// Protocol and cipher are "" until the handshake has finished.
+// The application protocol (ALPN) and the name asked for (SNI) of an
+// OpenSSL connection whose handshake has finished.
+static void sslNegotiated(SSL *ssl, std::string &alpn, std::string &serverName)
+{
+    const unsigned char *p = nullptr;
+    unsigned int len = 0;
+    SSL_get0_alpn_selected(ssl, &p, &len);
+    if (p != nullptr && len > 0)
+    {
+        alpn.assign((const char *)p, len);
+    }
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (name != nullptr)
+    {
+        serverName = name;
+    }
+}
+
+// nTLSInfo: "OK", protocol ("TLSv1.3"), cipher, 1 if TLS is on (else 0),
+// the application protocol (ALPN), the name asked for (SNI). All but the
+// fourth are "" until the handshake has finished.
 RexxMethod1(RexxArrayObject, socket_tlsinfo, CSELF, cself)
 {
     Sock *s = (Sock *)cself;
-    std::string protocol, cipher;
+    std::string protocol, cipher, alpn, serverName;
     bool on = false;
     if (s != nullptr)
     {
@@ -5021,6 +5640,7 @@ RexxMethod1(RexxArrayObject, socket_tlsinfo, CSELF, cself)
         {
             on = true;
             schInfo(s->sch, protocol, cipher);
+            schNegotiated(s->sch, alpn, serverName);
         }
 #endif
         on = on || s->ssl != nullptr;
@@ -5029,13 +5649,23 @@ RexxMethod1(RexxArrayObject, socket_tlsinfo, CSELF, cself)
             protocol = SSL_get_version(s->ssl);
             const char *c = SSL_get_cipher_name(s->ssl);
             cipher = c != nullptr ? c : "";
+            sslNegotiated(s->ssl, alpn, serverName);
+        }
+        else if (s->ssl != nullptr && s->peerIsClient)
+        {
+            // a server whose handshake failed, or has not finished: the
+            // name the client asked for, if its hello came
+            const char *name = SSL_get_servername(s->ssl, TLSEXT_NAMETYPE_host_name);
+            serverName = name != nullptr ? name : "";
         }
     }
-    RexxArrayObject r = context->NewArray(4);
+    RexxArrayObject r = context->NewArray(6);
     context->ArrayAppendString(r, "OK", 2);
     context->ArrayAppendString(r, protocol.c_str(), protocol.size());
     context->ArrayAppendString(r, cipher.c_str(), cipher.size());
     context->ArrayAppend(r, context->WholeNumber(on ? 1 : 0));
+    context->ArrayAppendString(r, alpn.c_str(), alpn.size());
+    context->ArrayAppendString(r, serverName.c_str(), serverName.size());
     return r;
 }
 
@@ -10885,7 +11515,7 @@ static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, co
     c->sch = x;
     if (!isAddress(c->host))
     {
-        x->target = wide(c->host);
+        x->target = wide(sniName(c->host));
     }
     x->trusted = trustedDers(context, t.trusted);
     return schClientCredentials(x, SP_PROT_DTLS1_2_CLIENT, true, t, why);
@@ -11638,7 +12268,6 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
 {
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
-    const char *file = t.file.c_str();
     if (!opensslHere())
     {
         return opensslMissing(context);
@@ -11669,7 +12298,7 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), minProto, why);
     if (ctx == nullptr)
     {
-        return errorArray(context, "cannot use " + std::string(file) + ": " + why, "", 0);
+        return errorArray(context, why, "", 0);
     }
     SSL_CTX_set_options(ctx, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_RENEGOTIATION);
     SSL_CTX_set_cookie_generate_cb(ctx, cookieMake);

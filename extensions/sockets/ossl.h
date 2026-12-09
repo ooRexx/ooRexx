@@ -81,7 +81,7 @@
     X(BIO_meth_set_create) X(BIO_meth_set_ctrl) X(BIO_meth_set_read) \
     X(BIO_meth_set_write) X(BIO_new) X(BIO_new_mem_buf) X(BIO_set_data) \
     X(BIO_set_flags) X(BIO_set_init) X(BIO_test_flags) \
-    X(CRYPTO_free) X(CRYPTO_memcmp) \
+    X(CRYPTO_free) X(CRYPTO_get_ex_new_index) X(CRYPTO_memcmp) \
     X(DTLS_client_method) X(DTLS_server_method) X(DTLSv1_listen) \
     X(ERR_clear_error) X(ERR_error_string_n) X(ERR_get_error) \
     X(ERR_peek_last_error) X(ERR_reason_error_string) \
@@ -90,14 +90,16 @@
     X(OpenSSL_version) X(OpenSSL_version_num) \
     X(PEM_read_bio_PrivateKey) X(PEM_read_bio_X509) X(PKCS12_free) X(PKCS12_parse) \
     X(RAND_bytes) \
-    X(SSL_CIPHER_get_name) X(SSL_CTX_check_private_key) X(SSL_CTX_ctrl) \
-    X(SSL_CTX_free) X(SSL_CTX_get_cert_store) X(SSL_CTX_new) \
+    X(SSL_CIPHER_get_name) X(SSL_CTX_callback_ctrl) X(SSL_CTX_check_private_key) X(SSL_CTX_ctrl) \
+    X(SSL_CTX_free) X(SSL_CTX_get_cert_store) X(SSL_CTX_get_ex_data) X(SSL_CTX_new) \
+    X(SSL_CTX_set_alpn_protos) X(SSL_CTX_set_alpn_select_cb) X(SSL_CTX_set_ex_data) \
     X(SSL_CTX_set_cert_verify_callback) X(SSL_CTX_set_cookie_generate_cb) \
     X(SSL_CTX_set_cookie_verify_cb) X(SSL_CTX_set_default_verify_paths) \
     X(SSL_CTX_set_num_tickets) X(SSL_CTX_set_options) \
     X(SSL_CTX_add_client_CA) X(SSL_CTX_set_session_id_context) X(SSL_CTX_set_verify) \
     X(SSL_CTX_up_ref) X(SSL_CTX_use_PrivateKey) X(SSL_CTX_use_certificate) \
     X(SSL_ctrl) X(SSL_do_handshake) X(SSL_free) X(SSL_get0_param) \
+    X(SSL_get0_alpn_selected) X(SSL_get_servername) X(SSL_set_SSL_CTX) \
     X(SSL_get1_peer_certificate) X(SSL_get_peer_cert_chain) X(SSL_get_client_CA_list) \
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
@@ -464,6 +466,7 @@ static bool osslLoad(std::string &why)
 #define BIO_set_init (ossl.BIO_set_init)
 #define BIO_test_flags (ossl.BIO_test_flags)
 #define CRYPTO_free (ossl.CRYPTO_free)
+#define CRYPTO_get_ex_new_index (ossl.CRYPTO_get_ex_new_index)
 #define CRYPTO_memcmp (ossl.CRYPTO_memcmp)
 #define DTLS_client_method (ossl.DTLS_client_method)
 #define DTLS_server_method (ossl.DTLS_server_method)
@@ -489,15 +492,20 @@ static bool osslLoad(std::string &why)
 #define PKCS12_parse (ossl.PKCS12_parse)
 #define RAND_bytes (ossl.RAND_bytes)
 #define SSL_CIPHER_get_name (ossl.SSL_CIPHER_get_name)
+#define SSL_CTX_callback_ctrl (ossl.SSL_CTX_callback_ctrl)
 #define SSL_CTX_check_private_key (ossl.SSL_CTX_check_private_key)
 #define SSL_CTX_ctrl (ossl.SSL_CTX_ctrl)
 #define SSL_CTX_free (ossl.SSL_CTX_free)
 #define SSL_CTX_get_cert_store (ossl.SSL_CTX_get_cert_store)
+#define SSL_CTX_get_ex_data (ossl.SSL_CTX_get_ex_data)
 #define SSL_CTX_new (ossl.SSL_CTX_new)
+#define SSL_CTX_set_alpn_protos (ossl.SSL_CTX_set_alpn_protos)
+#define SSL_CTX_set_alpn_select_cb (ossl.SSL_CTX_set_alpn_select_cb)
 #define SSL_CTX_set_cert_verify_callback (ossl.SSL_CTX_set_cert_verify_callback)
 #define SSL_CTX_set_cookie_generate_cb (ossl.SSL_CTX_set_cookie_generate_cb)
 #define SSL_CTX_set_cookie_verify_cb (ossl.SSL_CTX_set_cookie_verify_cb)
 #define SSL_CTX_set_default_verify_paths (ossl.SSL_CTX_set_default_verify_paths)
+#define SSL_CTX_set_ex_data (ossl.SSL_CTX_set_ex_data)
 #define SSL_CTX_set_num_tickets (ossl.SSL_CTX_set_num_tickets)
 #define SSL_CTX_set_options (ossl.SSL_CTX_set_options)
 #define SSL_CTX_set_session_id_context (ossl.SSL_CTX_set_session_id_context)
@@ -509,6 +517,7 @@ static bool osslLoad(std::string &why)
 #define SSL_ctrl (ossl.SSL_ctrl)
 #define SSL_do_handshake (ossl.SSL_do_handshake)
 #define SSL_free (ossl.SSL_free)
+#define SSL_get0_alpn_selected (ossl.SSL_get0_alpn_selected)
 #define SSL_get0_param (ossl.SSL_get0_param)
 #define SSL_get1_peer_certificate (ossl.SSL_get1_peer_certificate)
 #define SSL_get_peer_cert_chain (ossl.SSL_get_peer_cert_chain)
@@ -517,6 +526,7 @@ static bool osslLoad(std::string &why)
 #define SSL_get_error (ossl.SSL_get_error)
 #define SSL_get_ex_data (ossl.SSL_get_ex_data)
 #define SSL_get_ex_data_X509_STORE_CTX_idx (ossl.SSL_get_ex_data_X509_STORE_CTX_idx)
+#define SSL_get_servername (ossl.SSL_get_servername)
 #define SSL_get_verify_result (ossl.SSL_get_verify_result)
 #define SSL_get_version (ossl.SSL_get_version)
 #define SSL_is_init_finished (ossl.SSL_is_init_finished)
@@ -524,6 +534,7 @@ static bool osslLoad(std::string &why)
 #define SSL_peek_ex (ossl.SSL_peek_ex)
 #define SSL_read_ex (ossl.SSL_read_ex)
 #define SSL_set1_host (ossl.SSL_set1_host)
+#define SSL_set_SSL_CTX (ossl.SSL_set_SSL_CTX)
 #define SSL_set_accept_state (ossl.SSL_set_accept_state)
 #define SSL_set_bio (ossl.SSL_set_bio)
 #define SSL_set_connect_state (ossl.SSL_set_connect_state)
