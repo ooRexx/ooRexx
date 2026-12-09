@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# ooRexx/WASM @ORX_NODE_TOOL@ (Node, host file system); rexx.img and the classes via PATH
+DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PATH="$DIR:$PATH" exec node "$DIR/rexx.js" @ORX_NODE_OPTION@"$@"
