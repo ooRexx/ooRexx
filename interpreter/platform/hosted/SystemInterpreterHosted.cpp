@@ -28,7 +28,7 @@
 
 /**
  * WebAssembly has no signals.  The host catches SIGINT, SIGTERM and SIGHUP
- * (under Node, wasm/node-pre.js, on the JavaScript main thread) and calls this,
+ * (under Node, common/platform/node/node-pre.js, on the JavaScript main thread) and calls this,
  * which does what signalHandler() does natively: a HALT in every running
  * activity; and a sleep ends early (EINTR), as nanosleep() would.
  *

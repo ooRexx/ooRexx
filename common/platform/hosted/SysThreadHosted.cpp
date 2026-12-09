@@ -20,7 +20,7 @@
 
 // WebAssembly has no signals: the host turns SIGINT, SIGTERM and SIGHUP into
 // a HALT itself (orxWasmSignal(), SystemInterpreter.cpp; under Node,
-// wasm/node-pre.js).
+// common/platform/node/node-pre.js).
 // Natively such a signal also ends a nanosleep() with EINTR, so that SysSleep
 // returns at once; here hostLongSleep() waits on this counter instead, and
 // interruptSleeps() wakes every sleeper.

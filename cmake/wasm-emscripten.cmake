@@ -4,14 +4,16 @@
 # targets are defined.
 
 # what the Emscripten runtime gives its hosts, and what Node gives
-target_include_directories(rexx PRIVATE common/platform/emscripten)
+target_include_directories(rexx PRIVATE common/platform/emscripten common/platform/node)
 
 # The Emscripten runtime and its hosts: what they answer the hosted layer
 # (weak symbols there, so these objects must be linked in whole: the
 # executables take librexx with WHOLE_ARCHIVE)
-target_sources(rexx PRIVATE ${build_common_dir}/platform/emscripten/SysProcessEmscripten.cpp)
+target_sources(rexx PRIVATE ${build_common_dir}/platform/emscripten/SysProcessEmscripten.cpp
+         ${build_common_dir}/platform/node/SysProcessNode.cpp)
 target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSupportEmscripten.cpp
-         ${build_interpreter_dir}/platform/emscripten/NativeStackEmscripten.cpp)
+         ${build_interpreter_dir}/platform/emscripten/NativeStackEmscripten.cpp
+         ${build_interpreter_dir}/platform/node/SystemCommandsNode.cpp)
 
 # native WebAssembly exceptions, the standardized ones (exnref): the legacy
 # encoding is deprecated (Firefox warns).  WebKit's wasm interpreter before
@@ -68,3 +70,65 @@ target_link_options(rexx_exe PRIVATE
 if (ORX_WASM_SYSTEM_PACKAGES)
   target_sources(rexx PRIVATE ${build_extensions_rxsock_dir}/platform/emscripten/RxSockEmscripten.cpp)
 endif ()
+
+# The Node command line (bin-node): rexx, and the tools of the same
+# rexx.js, that see the host's files (NODERAWFS), environment and processes
+# (common/platform/node/node-pre.js), next to the classes, rexxtry and the
+# Rexx Parser's utilities, as a native installation has them.  rexx_exe
+# linked again, without its file system image: its sources, libraries and
+# options, the same objects.
+set(ORX_NODE_DIR ${CMAKE_BINARY_DIR}/bin-node)
+get_target_property(orx_node_sources rexx_exe SOURCES)
+add_executable(rexx_node ${orx_node_sources})
+set_target_properties(rexx_node PROPERTIES OUTPUT_NAME rexx RUNTIME_OUTPUT_DIRECTORY ${ORX_NODE_DIR})
+foreach (orx_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+  get_target_property(orx_value rexx_exe ${orx_property})
+  if (orx_value)
+    set_target_properties(rexx_node PROPERTIES ${orx_property} "${orx_value}")
+  endif ()
+endforeach ()
+get_target_property(orx_node_link rexx_exe LINK_OPTIONS)
+list(FILTER orx_node_link EXCLUDE REGEX "--preload-file|^-sENVIRONMENT=|^-sFORCE_FILESYSTEM=")
+target_link_options(rexx_node PRIVATE ${orx_node_link} -sNODERAWFS=1 -sENVIRONMENT=node
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/node/node-pre.js")
+add_dependencies(rexx_node rexx_img)
+set(orx_node_files
+    ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
+    # rexxtry, as native installs have it next to rexx (rexx rexxtry)
+    ${CMAKE_CURRENT_SOURCE_DIR}/samples/rexxtry.rex
+    # the portable extension classes (::REQUIRES finds them next to rexx.img
+    # via PATH): not the Windows ones, not ncurses (no native library here)
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/socket.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/streamsocket.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/mime.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/smtp.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxftp/rxftp.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxregexp/rxregexp.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/json/json.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/yaml/yaml.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/dateparser/dateparser.cls
+    # the Rexx Parser (parser.cls and its parser/ directory, below)
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser.cls
+    # and its utilities, as a native installation has them in its bin
+    # directory
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/highlight.rex
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rexxcheck.rex
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fencedcode.rex)
+add_custom_command(TARGET rexx_node POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy ${orx_node_files} ${ORX_NODE_DIR}
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${ORX_NODE_DIR}/parser
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser ${ORX_NODE_DIR}/parser)
+# the launchers: rexx, and the tools of the same rexx.js (rexx.js
+# --orx-wasm-TOOL, see utilities/rexx/platform/hosted/rexxc-main.cpp)
+foreach (ORX_NODE_TOOL rexx rexxc)
+  if (ORX_NODE_TOOL STREQUAL "rexx")
+    set(ORX_NODE_OPTION "")
+  else ()
+    set(ORX_NODE_OPTION "--orx-wasm-${ORX_NODE_TOOL} ")
+  endif ()
+  configure_file(platform/node/launcher.in ${CMAKE_BINARY_DIR}/node-launchers/${ORX_NODE_TOOL} @ONLY)
+  file(COPY ${CMAKE_BINARY_DIR}/node-launchers/${ORX_NODE_TOOL} DESTINATION ${ORX_NODE_DIR}
+       FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endforeach ()

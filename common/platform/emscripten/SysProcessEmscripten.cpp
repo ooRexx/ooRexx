@@ -14,6 +14,7 @@
  * platform name, the process ids and the user.
  */
 
+#include "SysProcessEmscripten.hpp"
 #include "SysWasmHost.hpp"
 #include <emscripten.h>
 #include <errno.h>
@@ -22,6 +23,35 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/**
+ * WASM: the directory of the loaded rexx.js under Node (with a trailing
+ * slash) into buf; returns 0 if there is none (browser) or it does not fit.
+ * /proc/self/exe would name the node binary, and there is no dladdr().  The
+ * Node command-line build puts its `rexx` launcher and rexx.img there.
+ * (SysProcessEmscripten.hpp)
+ */
+EM_JS(int, wasmScriptDirectory, (char *buf, int size), {
+    if (typeof process !== 'object' || !process.versions || !process.versions.node ||
+        typeof scriptDirectory !== 'string' || scriptDirectory.length === 0 ||
+        scriptDirectory.charAt(0) !== '/')
+    {
+        return 0;
+    }
+    if (lengthBytesUTF8(scriptDirectory) >= size) return 0;
+    stringToUTF8(scriptDirectory, buf, size);
+    return 1;
+});
+
+
+/**
+ * The host function for .RexxInfo~libraryPath (SysWasmHost.hpp): under Node
+ * the directory of rexx.js, if this file system can see it (NODERAWFS).
+ */
+extern "C" int orxWasmLibraryDirectory(char *buf, int size)
+{
+    return wasmScriptDirectory(buf, size);
+}
 
 
 /**

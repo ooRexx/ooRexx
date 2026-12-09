@@ -159,7 +159,10 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
 
      emcmake cmake -C /ooRexx/source/location/cmake/wasm-emscripten-6.0.12-cache.cmake \
          -DCMAKE_BUILD_TYPE=Release -DORX_ENABLE_IPO=OFF /ooRexx/source/location
-     cmake --build . --target rexx_exe
+     cmake --build . --target rexx_exe class_files
+
+   (class_files: the .cls files of the extensions and the support files of
+   the samples, which the test suite expects in the bin subdirectory).
 
    The bin subdirectory then has rexx.js and rexx.wasm, the interpreter,
    rexx.data, the files it finds in its own file system (the image and the
@@ -170,3 +173,11 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    The same rexx.js runs in a web browser, on a worker: the page must be
    served cross-origin isolated (COOP: same-origin, COEP: require-corp),
    which the threads need.
+
+   The Node command line, a rexx that sees the host's files, environment
+   and processes, with rexxc next to it (launchers
+   that run node rexx.js), is a target of its
+   own, in the bin-node subdirectory:
+
+     cmake --build . --target rexx_node
+     bin-node/rexx program.rex
