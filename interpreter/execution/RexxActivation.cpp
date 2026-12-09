@@ -985,6 +985,18 @@ bool RexxActivation::processTraps()
                     {
                         activity->requestAccess();
                     }
+                    // a CATCH clause of one of our blocks has caught a
+                    // condition raised by the handler (an error in a CALL ON
+                    // handler, a SIGNAL ON trap whose label is missing): go
+                    // on with the clause, as run() does.  The traps still in
+                    // the queue stay there (bug #2210)
+                    if (catchBlock != OREF_NULL)
+                    {
+                        activity->unwindToFrame(this);
+                        stack.clear();
+                        processCatch();
+                        return caught;
+                    }
                 }
             }
             if (ex) // if we've had a delayed throw, execute it now
