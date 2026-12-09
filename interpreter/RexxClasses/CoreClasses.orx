@@ -73,7 +73,7 @@ do name over "nl", "cr", "tab", "null", -
   .String~defineClassMethod(name~upper, .methods[("string_cls_" || name)~upper])
 end
 
--- Some classes have addtional methods added that are written in Rexx.
+-- Some classes have additional methods added that are written in Rexx.
 -- we do a phony inherit to add those directly to the class instance
 -- dictionary.
 
@@ -3116,6 +3116,8 @@ Use arg StartofWeek = 1, scope = 'Instance'
 
   if 'Class'~caselessAbbrev(scope,1) then self~class~weekstart = weekStart
 
+RETURN weekstart
+
 
 -- fetch the weekstart day number for this locale from os
 ::METHOD fetchLocalefirstDayOfWeek                                   private
@@ -3166,15 +3168,20 @@ Use arg StartofWeek = 1, scope = 'Instance'
 
   end
 
+RETURN 0
 
 ::method startOf
 expose weekstart
 use arg period, shift = 0, timeoption = 'S'
 
+   .validate~wholeNumber('startOf_shift',shift)
+
+signal on syntax
+
    select
       when 'MINute'~caselessAbbrev(period,3)     then RETURN self~addMinutes(shift)~addSeconds(0 - self~seconds)~addMicroseconds(0 - self~microseconds)
       when 'Hour'~caselessAbbrev(period,1)       then RETURN self~addHours(shift)~AddMinutes(0 - self~minutes)~addSeconds(0 - self~seconds)~addMicroseconds(0 - self~microseconds)
-      when 'Day'~caselessAbbrev(period,1)        then RETURN self~timeOption(self~addDays(shift),'S')
+      when 'Day'~caselessAbbrev(period,1)        then RETURN self~timeOption(self~addDays(shift),timeOption)
       when 'Week'~caselessAbbrev(period,1)       then RETURN self~timeOption(self~addDays(0 - ((self~weekday - weekstart + 7) // 7))~addWeeks(shift), timeOption)
       when 'MOnth'~caselessAbbrev(period,2)
          then do
@@ -3190,56 +3197,50 @@ use arg period, shift = 0, timeoption = 'S'
 
             RETURN self~timeOption(dt,timeOption)
          end /* DO */
-      when 'Quarter'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Month',((0 - (self~Month + 2)) // 3) + (shift * 3), 'R'), timeOption)
-      when 'Year'~caselessabbrev(period,1)       then RETURN self~timeOption(self~addDays((-1 * self~yearDay) + 1)~addYears(shift), timeOption)
-      when 'Decade'~caselessAbbrev(period,2)     then RETURN self~timeOption(self~class~new(addPeriod(self~year~left(3),shift),1,1),timeOption)
-      when 'Century'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~class~new(addPeriod(self~year~left(2),shift),1,1),timeOption)
-      when 'MILlennium'~caselessAbbrev(period,3) then RETURN self~timeOption(self~class~new(addPeriod(self~year~left(1),shift),1,1),timeOption)
+      when 'Quarter'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Month',((0 - (self~Month + 2)) // 3) + (shift * 3), 'R')            , timeOption)
+      when 'Year'~caselessabbrev(period,1)       then RETURN self~timeOption(self~addDays((-1 * self~yearDay) + 1)~addYears(shift)                             , timeOption)
+      when 'DEcade'~caselessAbbrev(period,2)     then RETURN self~timeOption(self~startOf('Year',,'R')~addYears(-1 * self~year~right(1))~addYears(10 * shift)  , timeOption)
+      when 'Century'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Year',,'R')~addYears(-1 * self~year~right(2))~addYears(100 * shift) , timeOption)
+      when 'MILlennium'~caselessAbbrev(period,3) then RETURN self~timeOption(self~startOf('Year',,'R')~addYears(-1 * self~year~right(3))~addYears(1000 * shift), timeOption)
       otherwise RAISE syntax 88.916 array ("1 period", "MINute, Hour, Day, Week, MOnth, Quarter, Year, DEcade, Century or MILlennium", period)
    end /* select */
 
 RETURN -1  -- < we never get here
 
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
-addPeriod:
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
-use arg num, operand
-numLength = num~length
+syntax:
 
-   num += operand
-
-   if num~length > numLength,
-   |  num <= 0
-   then RAISE syntax 88.900 array ('Datetimes shift' operand 'causes date overflow for StartOf' period)
-RETURN num~right(numlength,0)~left(4,0)
+   error = condition('o')
+   if error~code = 88.907
+   then RAISE syntax 88.917 array ('2', '- a shift of 'shift period||'s returns a date out of range')
+   else RAISE Propagate
 
 
 ::method endOf
 use arg period, shift = 0, TimeOption = 'E'
 
+   .validate~wholeNumber('endOf_shift',shift)
+
    select
-      when 'MINute'~caselessAbbrev(period,3)
-         then RETURN self~startOf('MInute',shift)~addMinutes(1)~addMicroseconds(-1)
-      when 'Hour'~caselessAbbrev(period,1)
-         then RETURN self~startOf('Hour',shift)~addHours(1)~addMicroseconds(-1)
-      when 'Day'~caselessAbbrev(period,2)
-         then RETURN self~timeOption(self~date~addDays(shift),'E')
-      when 'Week'~caselessAbbrev(period,1)
-         then RETURN self~timeOption(self~startOf('Week',shift,'R')~addDays(6),timeOption)
-      when 'MOnth'~caselessAbbrev(period,2)
-         then RETURN self~timeOption(self~startof('Month',shift + 1, 'R')~addDays(-1),timeOption)
-      when 'Quarter'~caselessAbbrev(period,1)
-         then RETURN self~timeOption(self~startOf('Quarter',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'Year'~caselessAbbrev(period,1)
-         then RETURN self~timeOption(self~startOf('Year',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'DEcade'~caselessAbbrev(period,2)
-         then RETURN self~timeOption(self~startOf('DEcade',shift + 1, 'R') ~addDays(-1), timeOption)
-      when 'Century'~caselessAbbrev(period,1)
-         then RETURN self~timeOption(self~startOf('Century',shift + 1, 'R') ~addDays(-1), timeOption)
-      when 'MILlennium'~caselessAbbrev(period,3)
-         then RETURN self~timeOption(self~startOf('MILlennium',shift + 1, 'R') ~addDays(-1), timeOption)
+      when 'MINute'~caselessAbbrev(period,3)     then RETURN self~startOf('MInute',shift)~addMinutes(1)~addMicroseconds(-1)
+      when 'Hour'~caselessAbbrev(period,1)       then RETURN self~startOf('Hour'  ,shift)~addHours(1)~addMicroseconds(-1)
+      when 'Day'~caselessAbbrev(period,2)        then RETURN self~startOf('Day'   ,shift)~addDays(1)~addMicroseconds(-1)
+      when 'Week'~caselessAbbrev(period,1)       then RETURN self~timeOption(self~startOf('Wee',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'MOnth'~caselessAbbrev(period,2)      then RETURN self~timeOption(self~startof('Mon',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Quarter'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Qua',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Year'~caselessAbbrev(period,1)       then RETURN self~timeOption(self~startOf('Yea',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'DEcade'~caselessAbbrev(period,2)     then RETURN self~timeOption(self~startOf('DEc',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Century'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Cen',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'MILlennium'~caselessAbbrev(period,3) then RETURN self~timeOption(self~startOf('MIL',shift + 1, 'R')~addDays(-1), timeOption)
       otherwise RAISE syntax 88.916 array ("1 'period'", "MInute, Hour, Day, Week, MOnth, Quarter, Year, DEcade, Century or MILlennium", period)
    end /* select */
+
+syntax:
+
+   error = condition('o')
+   if error~code = 88.907
+   then RAISE syntax 88.917 array('2 shift ('shift period||'s)', 'returns a date out of range')
+   else RAISE Propagate
+
 
 
 -- when dealing with a period of a day or longer then set the time component apropriately
@@ -3250,7 +3251,7 @@ Use arg dt, opt = ''
       When 'Respect'~caselessAbbrev(opt,1) then Return dt
       when 'Start'~caselessAbbrev(opt,1)   then Return dt~date
       when 'End'~caselessAbbrev(opt,1)     then Return dt~date~addDays(1)~addMicroseconds(-1)
-      otherwise                                 Return dt
+      otherwise RAISE syntax 40.920 array ('StartOf/EndOf','TimeOption','Respect, Start or End',opt)
    end /* select */
 
 
