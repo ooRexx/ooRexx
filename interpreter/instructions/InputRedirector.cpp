@@ -114,7 +114,12 @@ void InputRedirector::readBuffered(NativeActivation *context, const char *&data,
             break;
         }
         inputBuffer->append(newLine);
+#if defined(ORX_WASM)
+        // the running host's end of line (a Windows host's is CR LF)
+        inputBuffer->append(SysFileSystem::getLineEnd());
+#else
         inputBuffer->append(SysFileSystem::EOL_Marker);
+#endif
     }
     data = inputBuffer->getStringData();
     length = inputBuffer->getLength();

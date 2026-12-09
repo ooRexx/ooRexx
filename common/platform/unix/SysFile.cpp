@@ -72,6 +72,9 @@
 
 
 #include "SysFile.hpp"
+#if defined(ORX_WASM)
+#include "SysWasmHost.hpp"
+#endif
 
 // NOTE: stdinHandle/stdoutHandle/stderrHandle are now initialised in-class in
 // SysFile.hpp.  Defining them here emitted one copy per shared library that
@@ -698,7 +701,17 @@ bool SysFile::putLine(const char *buffer, size_t len, size_t &bytesWritten)
         }
     }
     size_t termlen;
+#if defined(ORX_WASM)
+    // the host's end of line (SysWasmHost.hpp): a Windows host's is CR LF
+    const char *terminator = LINE_TERMINATOR;
+    if (orxWasmLineEnd != NULL && orxWasmLineEnd() != NULL)
+    {
+        terminator = orxWasmLineEnd();
+    }
+    if (puts(terminator, termlen))
+#else
     if (puts(LINE_TERMINATOR, termlen))
+#endif
     {
         bytesWritten += termlen;
         return true;

@@ -225,6 +225,9 @@ class Activity : public RexxInternalObject
     void        requestAccess();
     void        setupCurrentActivity();
     void        checkStackSpace();
+#if defined(ORX_WASM)
+    void        checkNativeStack();
+#endif
     void        cleanupActivityResources();
     void        terminatePoolActivity();
     thread_id_t threadIdMethod();
@@ -482,6 +485,9 @@ class Activity : public RexxInternalObject
     size_t   attachCount;               // extent of nested attaches
     bool     newThreadAttached;         // Indicates this thread was a "side door" attach.
     char    *stackLimit;                // pointer to base to the C stack location that will trigger a control stack error
+#if defined(ORX_WASM)
+    size_t   wasmProbedDepth = 0;       // deepest activation depth at which the host's native stack was found safe
+#endif
     bool        clauseExitUsed;         // halt/trace sys exit not set ==> 1
     uint64_t    randomSeed;             // random number seed
     ProtectedBase *protectedObjects;    // list of stack-based object protectors

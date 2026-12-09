@@ -105,6 +105,19 @@ size_t orxWasmThreadStackSize(size_t requested) __attribute__((weak));
 // the interpreter has set its signal handlers: a host that sends its
 // signals itself (orxWasmSignal()) may start doing so (NULL: nothing)
 void orxWasmStartSignals(void) __attribute__((weak));
+/**
+ * 1 if the host's native stack is running low on the calling thread.  In
+ * WebAssembly the call frames live on the host's stack, not in linear
+ * memory, so the interpreter's own check (Activity::checkStackSpace()) does
+ * not see them; with this it raises Error 11 while there is still room to
+ * handle it.  "Low" should leave room for a SYNTAX trap handler, about a
+ * quarter of the stack (NULL: never low).
+ */
+int orxWasmNativeStackLow(void) __attribute__((weak));
+// the end of line of the host's text files, which LINEOUT writes and
+// .endOfLine and .RexxInfo~endOfLine are ("\r\n" on a Windows host; NULL, or
+// no function: "\n")
+const char *orxWasmLineEnd(void) __attribute__((weak));
 }
 
 // A host whose file names, command shell or RexxAPI daemon are its own says

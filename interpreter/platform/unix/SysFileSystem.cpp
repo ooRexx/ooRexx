@@ -71,6 +71,7 @@
 #include "SysProcess.hpp"
 #if defined(ORX_WASM)
 #include "SysFileSystemHosted.hpp"    // a host whose file names are its own (platform/hosted)
+#include "SysWasmHost.hpp"            // the host's end of line
 #endif
 
 /**
@@ -1379,6 +1380,13 @@ const char* SysFileSystem::getPathSeparator()
  */
 const char* SysFileSystem::getLineEnd()
 {
+#if defined(ORX_WASM)
+    // the host's (SysWasmHost.hpp)
+    if (orxWasmLineEnd != NULL && orxWasmLineEnd() != NULL)
+    {
+        return orxWasmLineEnd();
+    }
+#endif
     return "\n";
 }
 

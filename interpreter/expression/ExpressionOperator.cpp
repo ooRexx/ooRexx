@@ -193,6 +193,11 @@ RexxObject *RexxBinaryOperator::evaluate(RexxActivation *context, ExpressionStac
     if (chainLength % StackCheckInterval == 0)
     {
         context->getActivity()->checkStackSpace();
+#if defined(ORX_WASM)
+        // this recursion pushes no activations either: ask about the
+        // host's native stack here too (see LanguageParser::parseSubTerm())
+        context->getActivity()->checkNativeStack();
+#endif
     }
     // evaluate both expression terms
     RexxObject *left = left_term->evaluate(context, stack);

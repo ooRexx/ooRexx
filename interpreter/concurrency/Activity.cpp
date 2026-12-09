@@ -85,6 +85,9 @@
 #include <time.h>
 #include <atomic>
 #include <unordered_map>
+#if defined(ORX_WASM)
+#include "SysWasmHost.hpp"
+#endif
 
 
 const size_t ACT_STACK_SIZE = 20;
@@ -193,6 +196,9 @@ void Activity::runThread()
     // highest address downward. When it hits the line in the sand we've drawn,
     // we raise a control stack full error.
     stackLimit = currentThread.getStackBase() + errorRecoveryStack;
+#if defined(ORX_WASM)
+    wasmProbedDepth = 0;
+#endif
 
     for (;;)
     {
@@ -409,6 +415,9 @@ Activity::Activity(GlobalProtectedObject &p, bool createThread)
         // reset the stack base for this thread.
         // establish the stack base pointer for control stack full detection.
         stackLimit = currentThread.getStackBase() + errorRecoveryStack;
+#if defined(ORX_WASM)
+    wasmProbedDepth = 0;
+#endif
     }
 }
 
@@ -2779,6 +2788,11 @@ void Activity::setupCurrentActivity()
     Numerics::setCurrentSettings(numericSettings);
 }
 
+#if defined(ORX_WASM)
+// activation-depth distance between native stack probes; see checkStackSpace()
+static const size_t wasmProbeStride = 8;
+#endif
+
 void Activity::checkStackSpace()
 /******************************************************************************/
 /* Function:  Make sure there is enough stack space to run a method           */
@@ -2810,8 +2824,42 @@ void Activity::checkStackSpace()
     {
         reportException(Error_Control_stack_full);
     }
+#if defined(ORX_WASM)
+    // Under WebAssembly the check above only watches the linear-memory C
+    // stack.  The call frames themselves live on the host's native stack
+    // (the JS engine's, under Emscripten), which may be much smaller (a few
+    // hundred Rexx levels in a browser worker) and, when exhausted, ends the
+    // program from outside the interpreter.  The host says when it runs low
+    // (orxWasmNativeStackLow(), SysWasmHost.hpp); asking may cost ~20 us
+    // (Emscripten's probe), so it is only done each time the
+    // activation stack gets wasmProbeStride frames deeper than the deepest
+    // depth already found safe: loops at a steady depth never probe.
+    if (stackcheck == true && stackFrameDepth >= wasmProbedDepth + wasmProbeStride)
+    {
+        checkNativeStack();
+        wasmProbedDepth = stackFrameDepth;
+    }
+#endif
 #endif
 }
+
+
+#if defined(ORX_WASM)
+/**
+ * Raise Error 11 if the host's native stack is running low on the current
+ * thread (SysWasmHost.hpp; a host that does not say is never low).  Also
+ * used directly by recursions that do not push activations (the
+ * expression parser and the evaluation of long chains of operators and
+ * messages).
+ */
+void Activity::checkNativeStack()
+{
+    if (stackcheck == true && orxWasmNativeStackLow != NULL && orxWasmNativeStackLow())
+    {
+        reportException(Error_Control_stack_full);
+    }
+}
+#endif
 
 
 /**
@@ -3962,6 +4010,9 @@ void Activity::run(ActivityDispatcher &target)
 
     // update the stack base
     stackLimit = currentThread.getStackBase() + errorRecoveryStack;
+#if defined(ORX_WASM)
+    wasmProbedDepth = 0;
+#endif
 
     // get a new random seed
     generateRandomNumberSeed();

@@ -144,3 +144,29 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    Note, once you have issued the cmake command, you should not have to
    issue this again for that build directory.  Use nmake or make to build the code,
    and cpack to create the package files or the shell script for macOS.
+
+5. ooRexx can also be built for WebAssembly with Emscripten, to run under
+   Node and in web browsers. Install Emscripten 6.0.12 with emsdk
+   (https://emscripten.org/docs/getting_started/downloads.html):
+
+     ./emsdk install 6.0.12
+     ./emsdk activate 6.0.12
+     source ./emsdk_env.sh
+
+   Then configure with emcmake and the initial cache file, which records
+   what Emscripten's C library offers and so avoids slow generic Unix
+   probes, and build:
+
+     emcmake cmake -C /ooRexx/source/location/cmake/wasm-emscripten-6.0.12-cache.cmake \
+         -DCMAKE_BUILD_TYPE=Release -DORX_ENABLE_IPO=OFF /ooRexx/source/location
+     cmake --build . --target rexx_exe
+
+   The bin subdirectory then has rexx.js and rexx.wasm, the interpreter,
+   rexx.data, the files it finds in its own file system (the image and the
+   .cls files it needs), and rexx.img. Under Node (22 or later):
+
+     node bin/rexx.js -e 'say "Hello from" .RexxInfo~platform'
+
+   The same rexx.js runs in a web browser, on a worker: the page must be
+   served cross-origin isolated (COOP: same-origin, COEP: require-corp),
+   which the threads need.

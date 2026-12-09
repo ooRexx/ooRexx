@@ -54,6 +54,9 @@
 #include "RexxInternalApis.h"
 #include "PackageManager.hpp"
 #include "PackageClass.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystem.hpp"
+#endif
 #include "RexxInternalApis.h"
 
 #include <stdio.h>
@@ -220,6 +223,20 @@ void Interpreter::startInterpreter(InterpreterStartupMode mode, const char *imag
             // the kernel lock.
             InstanceBlock instance;
             RexxObject *t = OREF_NULL;   // required for the findClass call
+
+#if defined(ORX_WASM)
+            // the image was made on the build host: .endOfLine is the running
+            // host's end of line (SysFileSystem::getLineEnd(), .RexxInfo~endOfLine)
+            if (mode == RUN_MODE)
+            {
+                RexxString *lineEnd = new_string(SysFileSystem::getLineEnd());
+                RexxString *saved = (RexxString *)TheEnvironment->get(new_string("ENDOFLINE"));
+                if (saved == OREF_NULL || !saved->strCompare(lineEnd))
+                {
+                    TheEnvironment->put(lineEnd, new_string("ENDOFLINE"));
+                }
+            }
+#endif
 
             // get the server class from the REXX package where it is a non-public class
             RexxClass *server_class = TheRexxPackage->findClass(new_string("LOCALSERVER"), t);

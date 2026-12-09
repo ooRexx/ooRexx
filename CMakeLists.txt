@@ -1285,6 +1285,10 @@ else ()
 endif ()
 
 add_custom_target(rexx_img ALL DEPENDS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img)
+if (EMSCRIPTEN)
+  # the Emscripten build: sources, options, link flags
+  include(cmake/wasm-emscripten.cmake)
+endif ()
 install(PROGRAMS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img COMPONENT Core DESTINATION ${INSTALL_LIB_DIR} PERMISSIONS OWNER_EXECUTE GROUP_EXECUTE WORLD_EXECUTE OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ)
 
 #################### rxapi (executable) #########################

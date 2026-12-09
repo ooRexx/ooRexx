@@ -513,6 +513,9 @@ protected:
     ArrayClass      *calls;              // root of call list
 
     size_t           currentStack;       // current expression stack depth
+#if defined(ORX_WASM)
+    size_t           wasmNesting = 0;    // parseSubTerm() nesting, for native stack checks
+#endif
     size_t           maxStack;           // maximum stack depth
     size_t           variableIndex;      // current variable index slot
     size_t           constantMaxStack;           // maximum stack depth for the evaluated constants

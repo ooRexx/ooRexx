@@ -391,6 +391,14 @@ RexxObject *RexxInfo::getArchitecture()
  */
 RexxString *RexxInfo::getFileEndOfLine()
 {
+#if defined(ORX_WASM)
+    // the image is made on the build host: the running host's may differ
+    // (a Windows host's is CR LF)
+    if (!endOfLine->strCompare(SysFileSystem::getLineEnd()))
+    {
+        return new_string(SysFileSystem::getLineEnd());
+    }
+#endif
     return endOfLine;
 }
 

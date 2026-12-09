@@ -72,6 +72,10 @@
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <unistd.h>
+#if defined(__EMSCRIPTEN__)
+// Emscripten's sockets: blocking semantics restored (RxSockEmscripten.hpp)
+#include "platform/emscripten/RxSockEmscripten.hpp"
+#endif
 
 #if defined( HAVE_SYS_SELECT_H )
 #include <sys/select.h>
@@ -246,6 +250,9 @@ RexxRoutine2(int, SockConnect, int, sock, RexxObjectPtr, stemSource)
      * call function
      *---------------------------------------------------------------*/
     int rc = connect(sock,(struct sockaddr *)&addr, sizeof(addr));
+#if defined(__EMSCRIPTEN__)
+    rc = wasmConnectWait(sock, rc);
+#endif
     // set the errno information
     setErrno(context, rc >= 0);
 
@@ -729,6 +736,13 @@ RexxRoutine4(int, SockRecv, int, sock, CSTRING, var, int, dataLen, OPTIONAL_CSTR
      * call function
      *---------------------------------------------------------------*/
     rc = recv(sock, pBuffer, dataLen, flags);
+#if defined(__EMSCRIPTEN__)
+    double deadline = -1;
+    while (rc < 0 && wasmBlockingRetry(sock, deadline))
+    {
+        rc = recv(sock, pBuffer, dataLen, flags);
+    }
+#endif
 
     // set the errno information
     setErrno(context, rc >= 0);
@@ -951,7 +965,11 @@ RexxRoutine4(int, SockSelect, OPTIONAL_RexxObjectPtr, array1, OPTIONAL_RexxObjec
         /*---------------------------------------------------------------
          * make the call
          *---------------------------------------------------------------*/
+#if defined(__EMSCRIPTEN__)
+    rc = wasmSelect(max+1,rSet,wSet,eSet,timeOutP);
+#else
     rc = select(max+1,rSet,wSet,eSet,timeOutP);
+#endif
 
     // set the errno information
     setErrno(context, rc >= 0);

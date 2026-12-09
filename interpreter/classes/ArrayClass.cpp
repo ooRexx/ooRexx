@@ -55,6 +55,9 @@
 #include "MutableBufferClass.hpp"
 #include "ProtectedObject.hpp"
 #include "MethodArguments.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystem.hpp"
+#endif
 
 // singleton class instance
 RexxClass *ArrayClass::classInstance = OREF_NULL;
@@ -1947,7 +1950,12 @@ RexxString* ArrayClass::toString(RexxString *format, RexxString *separator)
         }
         else
         {
+#if defined(ORX_WASM)
+            // the running host's end of line (a Windows host's is CR LF)
+            lineEndString = new_string(SysFileSystem::getLineEnd());
+#else
             lineEndString = new_string(line_end);
+#endif
         }
 
         bool first = true;
