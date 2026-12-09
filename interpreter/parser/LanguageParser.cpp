@@ -3827,6 +3827,22 @@ RexxInternalObject* LanguageParser::parseMessageSubterm(int terminators)
     // with very complex instructions, it is possible to recurse quite deeply here.
     // so give a look at the stack space on each call so we can terminate "nicely"
     ActivityManager::currentActivity.load()->checkStackSpace();
+#if defined(ORX_WASM)
+    // The parser recursion pushes no activations, so the native stack check
+    // in checkStackSpace() never fires for it; ask every few levels of
+    // nesting instead.  Every recursion of an expression comes through here
+    // (parentheses, prefix operators, message arguments).
+    struct NestingGuard
+    {
+        size_t &depth;
+        NestingGuard(size_t &d) : depth(d) { depth++; }
+        ~NestingGuard() { depth--; }
+    } nesting(wasmNesting);
+    if (wasmNesting % 8 == 0)
+    {
+        ActivityManager::currentActivity.load()->checkNativeStack();
+    }
+#endif
     // get the first token.  If we've hit a terminator here, this could be
     // the real end of the expression.  The caller context will figure out
     // how to handle that.
@@ -3967,21 +3983,6 @@ RexxInternalObject* LanguageParser::parseSubTerm(int terminators)
     // with very complex instructions, it is possible to recurse quite deeply here.
     // so give a look at the stack space on each call so we can terminate "nicely"
     ActivityManager::currentActivity.load()->checkStackSpace();
-#if defined(ORX_WASM)
-    // The parser recursion pushes no activations, so the native stack check
-    // in checkStackSpace() never fires for it; ask every few levels of
-    // nesting instead.
-    struct NestingGuard
-    {
-        size_t &depth;
-        NestingGuard(size_t &d) : depth(d) { depth++; }
-        ~NestingGuard() { depth--; }
-    } nesting(wasmNesting);
-    if (wasmNesting % 8 == 0)
-    {
-        ActivityManager::currentActivity.load()->checkNativeStack();
-    }
-#endif
 
     // get the first token and make sure we really have something here.
     // The caller knows how to deal with a missing term.

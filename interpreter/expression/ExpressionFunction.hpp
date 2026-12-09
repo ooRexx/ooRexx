@@ -45,6 +45,7 @@
 #define Included_RexxExpressionFunction
 
 #include "Token.hpp"
+#include "ExpressionDepth.hpp"
 
 
 class RexxExpressionFunction : public RexxInternalObject
@@ -66,6 +67,7 @@ class RexxExpressionFunction : public RexxInternalObject
     // the builtin function this will call, if any, once resolved
     inline size_t resolvedBuiltin() { return target == OREF_NULL ? builtinIndex : NO_BUILTIN; }
     inline size_t getArgumentCount() { return argumentCount; }
+    inline uint32_t expressionDepth() { return depth.depth; }
 
 protected:
 
@@ -73,6 +75,7 @@ protected:
     RexxInstruction *target;             // internal routine to call
     RoutineClass    *externalTarget;     // a resolved external routine call
     size_t  builtinIndex;                // resolved builtin function index
+    ExpressionDepth depth;               // how deep this term is, for stack checks
     size_t  argumentCount;               // count of arguments
     RexxInternalObject *arguments[1];    // argument list
 };

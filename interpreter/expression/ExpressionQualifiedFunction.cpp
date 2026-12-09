@@ -91,6 +91,12 @@ QualifiedFunction::QualifiedFunction(RexxString *n, RexxString *f, size_t argCou
     // now copy any arguments from the sub term stack
     // NOTE:  The arguments are in last-to-first order on the stack.
     initializeObjectArray(argCount, arguments, RexxInternalObject, argList);
+    // The arguments are evaluated recursively, with no activation until the
+    // function is called; remember how deep we are, so that evaluate() can
+    // check the stack space every so often (bug #1247)
+    ExpressionDepthBuilder builder;
+    builder.add(arguments, argumentCount);
+    depth = builder.result();
 }
 
 
@@ -151,6 +157,10 @@ RexxObject *QualifiedFunction::evaluate(RexxActivation *context, ExpressionStack
 {
     // save the top of the stack for popping values off later.
     size_t stacktop = stack->location();
+
+    // a deep expression would run out of stack here, as the arguments are
+    // evaluated recursively (bug #1247): check every so often
+    depth.check(context);
 
     // evaluate the arguments first
     RexxInstruction::evaluateArguments(context, stack, arguments, argumentCount);

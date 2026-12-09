@@ -125,14 +125,12 @@ RexxExpressionOperator::RexxExpressionOperator(TokenSubclass op, RexxInternalObj
     oper = op;
     left_term = left;
     right_term = right;
-    // The parser builds a chain like "1+1+1+..." along the left term without
-    // recursion, but it is evaluated recursively; remember how deep we are, so
-    // that evaluate() can check the stack space every so often (bug #1247)
-    chainLength = 1;
-    if (left != OREF_NULL && left->isObjectType(T_BinaryOperatorTerm))
-    {
-        chainLength = ((RexxExpressionOperator *)left)->chainLength + 1;
-    }
+    // The terms are evaluated recursively; remember how deep we are, so that
+    // evaluate() can check the stack space every so often (bug #1247)
+    ExpressionDepthBuilder builder;
+    builder.add(left);
+    builder.add(right);
+    depth = builder.result();
 }
 
 /**
@@ -186,19 +184,9 @@ void RexxExpressionOperator::flatten(Envelope *envelope)
  */
 RexxObject *RexxBinaryOperator::evaluate(RexxActivation *context, ExpressionStack *stack )
 {
-    // A very long chain of operators would run out of C stack here, as the
-    // left term is evaluated recursively (bug #1247).  Checking the stack on
-    // every operator costs time, and every StackCheckInterval levels is
-    // enough to fail with a Rexx error instead of crashing.
-    if (chainLength % StackCheckInterval == 0)
-    {
-        context->getActivity()->checkStackSpace();
-#if defined(ORX_WASM)
-        // this recursion pushes no activations either: ask about the
-        // host's native stack here too (see LanguageParser::parseSubTerm())
-        context->getActivity()->checkNativeStack();
-#endif
-    }
+    // a deep expression would run out of stack here, as the terms are
+    // evaluated recursively (bug #1247): check every so often
+    depth.check(context);
     // evaluate both expression terms
     RexxObject *left = left_term->evaluate(context, stack);
     RexxObject *right = right_term->evaluate(context, stack);
@@ -223,6 +211,8 @@ RexxObject *RexxBinaryOperator::evaluate(RexxActivation *context, ExpressionStac
  */
 RexxObject *RexxUnaryOperator::evaluate(RexxActivation *context, ExpressionStack *stack )
 {
+    // a long chain of prefix operators is deep too (bug #1247)
+    depth.check(context);
     // we only have a single term to evaluate
     RexxObject *term = left_term->evaluate(context, stack);
     // and forward to the operator type

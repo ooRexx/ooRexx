@@ -44,6 +44,8 @@
 #ifndef Included_RexxExpressionMessage
 #define Included_RexxExpressionMessage
 
+#include "ExpressionDepth.hpp"
+
 class LanguageParser;
 
 class RexxExpressionMessage : public RexxVariableBase
@@ -66,18 +68,15 @@ class RexxExpressionMessage : public RexxVariableBase
 
     void makeAssignment(LanguageParser *parser);
     bool isDoubleTilde() { return doubleTilde; }
+    inline uint32_t expressionDepth() { return depth.depth; }
 
  protected:
-
-    // how often a chain checks the C stack space while being evaluated: a
-    // few dozen evaluate() frames fit easily in the error recovery margin
-    static const uint32_t StackCheckInterval = 32;
 
     RexxInternalObject * target;         // target subexpression
     RexxString *messageName;             // the message name
     RexxInternalObject *super;           // super class target
     bool   doubleTilde;                  // this is the double tilde form
-    uint32_t chainLength;                // messages in the chain along target, this one included
+    ExpressionDepth depth;               // how deep this term is, for stack checks
     size_t argumentCount;                // number of message arguments
     RexxInternalObject *arguments[1];    // list of argument subexpressions
 };

@@ -45,6 +45,7 @@
 #define Included_RexxExpressionOperator
 
 #include "Token.hpp"
+#include "ExpressionDepth.hpp"
 
 class RexxExpressionOperator : public RexxInternalObject
 {
@@ -59,17 +60,14 @@ class RexxExpressionOperator : public RexxInternalObject
     void   flatten(Envelope *) override;
 
     inline const char *operatorName() { return operatorNames[oper]; }
+    inline uint32_t expressionDepth() { return depth.depth; }
 
 protected:
-    // how often a chain checks the C stack space while being evaluated: a
-    // few dozen evaluate() frames fit easily in the error recovery margin
-    static const uint32_t StackCheckInterval = 32;
-
     // table of operator names
     static const char *operatorNames[];
 
     TokenSubclass  oper;                 // operation to perform
-    uint32_t chainLength;                // operators in the chain along left_term, this one included
+    ExpressionDepth depth;               // how deep this term is, for stack checks
     RexxInternalObject *right_term;      // right term of the operator
     RexxInternalObject *left_term;       // left term of the operator
 };

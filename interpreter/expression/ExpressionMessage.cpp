@@ -91,16 +91,16 @@ RexxExpressionMessage::RexxExpressionMessage(RexxInternalObject *_target, RexxSt
     target = _target;
     super = _super;
     doubleTilde = double_form;
-    // The parser builds a chain like "x~a~b~c..." along the target without
-    // recursion, but it is evaluated recursively; remember how deep we are, so
-    // that evaluate() can check the stack space every so often (bug #1247)
-    chainLength = 1;
-    if (_target != OREF_NULL && _target->isObjectType(T_MessageSendTerm))
-    {
-        chainLength = ((RexxExpressionMessage *)_target)->chainLength + 1;
-    }
     argumentCount = argCount;
     initializeObjectArray(argCount, arguments, RexxInternalObject, arglist);
+    // The target, the scope override and the arguments are evaluated
+    // recursively; remember how deep we are, so that evaluate() can check
+    // the stack space every so often (bug #1247)
+    ExpressionDepthBuilder builder;
+    builder.add(target);
+    builder.add(super);
+    builder.add(arguments, argumentCount);
+    depth = builder.result();
 }
 
 
@@ -162,19 +162,9 @@ void RexxExpressionMessage::flatten(Envelope *envelope)
  */
 RexxObject *RexxExpressionMessage::evaluate(RexxActivation *context, ExpressionStack *stack)
 {
-    // A very long chain of messages would run out of C stack here, as the
-    // target is evaluated recursively (bug #1247).  Checking the stack on
-    // every message costs time, and every StackCheckInterval levels is
-    // enough to fail with a Rexx error instead of crashing.
-    if (chainLength % StackCheckInterval == 0)
-    {
-        context->getActivity()->checkStackSpace();
-#if defined(ORX_WASM)
-        // this recursion pushes no activations either: ask about the
-        // host's native stack here too (see LanguageParser::parseSubTerm())
-        context->getActivity()->checkNativeStack();
-#endif
-    }
+    // a deep expression would run out of stack here, as the terms are
+    // evaluated recursively (bug #1247): check every so often
+    depth.check(context);
     // evaluate the target object
     RexxObject *_target = target->evaluate(context, stack);
     RexxClass *_super = OREF_NULL;

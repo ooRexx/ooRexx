@@ -45,6 +45,7 @@
 #define Included_QualifiedFunction
 
 #include "Token.hpp"
+#include "ExpressionDepth.hpp"
 
 
 /**
@@ -65,10 +66,13 @@ class QualifiedFunction : public RexxInternalObject
 
     RexxObject *evaluate(RexxActivation*, ExpressionStack *) override;
 
+    inline uint32_t expressionDepth() { return depth.depth; }
+
 protected:
 
     RexxString *namespaceName;           // the namespace qualifier for the call
     RexxString *functionName;            // the name of the function
+    ExpressionDepth depth;               // how deep this term is, for stack checks
     size_t  argumentCount;               // count of arguments
     RexxInternalObject *arguments[1];    // argument list
 };

@@ -75,6 +75,11 @@ RexxExpressionList::RexxExpressionList(size_t count, QueueClass *list)
     // now copy the expressions from the sub term stack
     // NOTE:  The expressionss are in last-to-first order on the stack.
     initializeObjectArray(count, expressions, RexxInternalObject, list);
+    // The expressions are evaluated recursively; remember how deep we are,
+    // so that evaluate() can check the stack space every so often (bug #1247)
+    ExpressionDepthBuilder builder;
+    builder.add(expressions, expressionCount);
+    depth = builder.result();
 }
 
 
@@ -124,6 +129,10 @@ RexxObject *RexxExpressionList::evaluate(RexxActivation *context, ExpressionStac
     // loop through the expression list evaulating and then testing for the
     // logical value
     size_t count = expressionCount;
+
+    // a deep expression would run out of stack here, as the expressions are
+    // evaluated recursively (bug #1247): check every so often
+    depth.check(context);
 
     // save the top of the stack for popping values off later.
     size_t stacktop = stack->location();
