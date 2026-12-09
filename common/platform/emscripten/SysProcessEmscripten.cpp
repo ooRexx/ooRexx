@@ -1,0 +1,127 @@
+/*----------------------------------------------------------------------------*/
+/*                                                                            */
+/* Copyright (c) 2026 Rexx Language Association. All rights reserved.         */
+/*                                                                            */
+/* This program and the accompanying materials are made available under       */
+/* the terms of the Common Public License v1.0 which accompanies this         */
+/* distribution. A copy is also available at the following address:           */
+/* https://www.oorexx.org/license.html                                        */
+/*                                                                            */
+/*----------------------------------------------------------------------------*/
+/**
+ * SysProcess for the Emscripten runtime, under Node and in a browser: the
+ * host functions (SysWasmHost.hpp) for the interpreter's directory and the
+ * platform name, the process ids and the user.
+ */
+
+#include "SysWasmHost.hpp"
+#include <emscripten.h>
+#include <errno.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+
+/**
+ * What runs this module: 1 Node (anything that says it is Node, as Deno and
+ * Bun do), 2 a browser (a page or a worker), 0 something else.
+ */
+EM_JS(int, wasmHostKind, (), {
+    if (typeof process === 'object' && process.versions && process.versions.node)
+    {
+        return 1;
+    }
+    if (typeof window === 'object' || typeof importScripts === 'function')
+    {
+        return 2;
+    }
+    return 0;
+});
+
+/**
+ * The host function for PARSE SOURCE and .RexxInfo~platform
+ * (SysWasmHost.hpp): the same rexx.wasm serves Node and the browsers, so the
+ * name is what runs it, NODE or BROWSER, and EMSCRIPTEN when it is neither.
+ */
+extern "C" const char *orxWasmPlatformName()
+{
+    static int kind = -1;              // asked once (the same in every thread)
+    if (kind < 0)
+    {
+        kind = wasmHostKind();
+    }
+    return kind == 1 ? "NODE" : kind == 2 ? "BROWSER" : "EMSCRIPTEN";
+}
+
+/*
+ * WASM: Emscripten's libc has no passwd database (getpwnam()/getpwuid() always
+ * fail), so USERID(), "cd ~user" and the like would find no user.  The link
+ * wraps both functions (-Wl,--wrap=getpwnam,--wrap=getpwuid) to provide the one
+ * user the process runs as: under Node the host user (os.userInfo()), in the
+ * browser the synthetic user "wasm" with $HOME as its home directory.
+ */
+EM_JS(int, wasmUserInfo, (char *buf, int size), {
+    if (typeof process !== 'object' || !process.versions || !process.versions.node ||
+        typeof require !== 'function')
+    {
+        return 0;
+    }
+    try
+    {
+        var u = require('os').userInfo();
+        var text = u.username + '\n' + u.homedir + '\n' + (u.shell || '/bin/sh');
+        if (lengthBytesUTF8(text) >= size) return 0;
+        stringToUTF8(text, buf, size);
+        return 1;
+    }
+    catch (e)
+    {
+        return 0;
+    }
+});
+
+static struct passwd *wasmCurrentUser()
+{
+    static char text[1024];
+    static struct passwd entry;
+    if (!wasmUserInfo(text, sizeof(text)))
+    {
+        const char *home = getenv("HOME");
+        snprintf(text, sizeof(text), "wasm\n%s\n/bin/sh", home != NULL ? home : "/");
+    }
+    char *dir = strchr(text, '\n');
+    *dir++ = '\0';
+    char *shell = strchr(dir, '\n');
+    *shell++ = '\0';
+    entry.pw_name = text;
+    entry.pw_passwd = (char *)"x";
+    entry.pw_uid = geteuid();
+    entry.pw_gid = getegid();
+    entry.pw_gecos = text;
+    entry.pw_dir = dir;
+    entry.pw_shell = shell;
+    return &entry;
+}
+
+extern "C" struct passwd *__wrap_getpwuid(uid_t uid)
+{
+    if (uid != geteuid())
+    {
+        errno = ENOENT;
+        return NULL;
+    }
+    return wasmCurrentUser();
+}
+
+extern "C" struct passwd *__wrap_getpwnam(const char *name)
+{
+    struct passwd *entry = wasmCurrentUser();
+    if (name == NULL || strcmp(name, entry->pw_name) != 0)
+    {
+        errno = ENOENT;
+        return NULL;
+    }
+    return entry;
+}
