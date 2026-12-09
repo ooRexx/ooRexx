@@ -1933,6 +1933,13 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
             activity->callTerminationExit(this);
         }
         ProtectedObject p(this);
+        // an INTERPRET hands the settings its code has changed (TRACE,
+        // ADDRESS...) back to the code that runs it, as at its normal end
+        // (bug #2215)
+        if (isInterpret())
+        {
+            putSettings(parent->settings);
+        }
         // terminate the activation and remove from the stack
         termination();
         activity->popStackFrame(false);
@@ -2888,10 +2895,18 @@ bool RexxActivation::trap(RexxString *condition, DirectoryClass *exceptionObject
         // the traps pending in the INTERPRET levels that the unwind ends
         // belong to the code that runs them, as for a SIGNAL ON trap
         // below (bug #2211)
-        for (RexxActivation *level = this; level != catchOwner && level->isInterpret(); level = level->parent)
+        RexxActivation *level = this;
+        for (; level != catchOwner && level->isInterpret(); level = level->parent)
         {
             level->parent->mergeTraps(level->conditionQueue);
             level->conditionQueue = OREF_NULL;
+        }
+        // and, when only INTERPRET levels are in between, so do the settings
+        // the code has changed (TRACE, ADDRESS...), as unwindTrap() hands
+        // them back for a SIGNAL ON trap (bug #2215)
+        if (level == catchOwner && this != catchOwner)
+        {
+            putSettings(catchOwner->settings);
         }
         // the activation that owns the block jumps to the clause once the
         // unwind reaches it (see processCatch())
