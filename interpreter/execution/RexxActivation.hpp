@@ -198,10 +198,11 @@ class RexxActivation : public ActivationBase
    void              autoExpose(RexxVariableBase **variables, size_t count);
    void              setTrace(const TraceSetting &);
    void              setTrace(RexxString *);
-   void              raise(RexxString *, RexxObject *, RexxString *, RexxObject *, RexxObject *, DirectoryClass *);
+   void              raise(RexxString *, RexxObject *, RexxString *, RexxObject *, RexxObject *, DirectoryClass *, DirectoryClass *location = OREF_NULL);
    void              toggleAddress();
    void              guardOn();
-   void              raiseExit(RexxString *, RexxObject *, RexxString *, RexxObject *, RexxObject *, DirectoryClass *);
+   void              raiseExit(RexxString *, RexxObject *, RexxString *, RexxObject *, RexxObject *, DirectoryClass *, DirectoryClass *location = OREF_NULL);
+   bool              raiseNeedsLocation(RexxString *, DirectoryClass *);
    bool              raiseBecomesError(RexxString *condition, DirectoryClass *conditionobj);
    ActivationBase  * senderActivation(RexxString *conditionName);
    RexxActivation  * external();

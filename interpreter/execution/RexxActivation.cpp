@@ -1870,18 +1870,20 @@ RexxActivation* RexxActivation::external()
  *                   Any propagated condition object.
  */
 void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString *description,
-                               RexxObject *additional, RexxObject *resultObj, DirectoryClass *conditionobj)
+                               RexxObject *additional, RexxObject *resultObj, DirectoryClass *conditionobj,
+                               DirectoryClass *location)
 {
+    Protected<DirectoryClass> keepLocation = location;
     // if we are a top level activation already, just do the raise part now.
     if (isTopLevelCall())
     {
-        raise(condition, rc, description, additional, resultObj, conditionobj);
+        raise(condition, rc, description, additional, resultObj, conditionobj, location);
         return;
     }
 
     // this level ends: the FINALLY clauses of its active blocks run first,
     // and the RAISE goes on when the last one reaches its END
-    Protected<ArrayClass> raiseInfo = new_array(6);
+    Protected<ArrayClass> raiseInfo = new_array(7);
     raiseInfo->put(condition, 1);
     if (rc != OREF_NULL)
     {
@@ -1902,6 +1904,10 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
     if (conditionobj != OREF_NULL)
     {
         raiseInfo->put(conditionobj, 6);
+    }
+    if (location != OREF_NULL)
+    {
+        raiseInfo->put(location, 7);
     }
     // (ending the blocks takes the trace indentation back with them: the
     // activation keeps it for its traceback line, if the condition ends up
@@ -1942,13 +1948,44 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
             indentation = parent->getIndent();
             if (!parent->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
             {
+                // the throw ends the frames that ran the RAISE: an error
+                // that it becomes later is still located at the RAISE, as
+                // without the FINALLY clauses (bug #2214)
+                if (location == OREF_NULL && raiseNeedsLocation(condition, conditionobj))
+                {
+                    raiseInfo->put(activity->currentLocation(), 7);
+                }
                 throw parent;
             }
             parent->setIndent(indentation);
         }
         // propagate to the parent
-        parent->raiseExit(condition, rc, description, additional, resultObj, conditionobj);
+        parent->raiseExit(condition, rc, description, additional, resultObj, conditionobj, location);
     }
+}
+
+
+/**
+ * Test if a RAISE can end as an error that raise() creates: a new
+ * SYNTAX condition, or a HALT or NOMETHOD condition (also propagated)
+ * that nothing traps (bug #2214).
+ *
+ * @param condition  The condition name (or PROPAGATE).
+ * @param conditionobj
+ *                   The condition object of a PROPAGATE.
+ *
+ * @return true if the error would need the location of the RAISE.
+ */
+bool RexxActivation::raiseNeedsLocation(RexxString *condition, DirectoryClass *conditionobj)
+{
+    if (condition->strCompare(GlobalNames::PROPAGATE))
+    {
+        condition = conditionobj != OREF_NULL ? (RexxString *)conditionobj->get(GlobalNames::CONDITION) : OREF_NULL;
+        return condition != OREF_NULL &&
+               (condition->strCompare(GlobalNames::HALT) || condition->strCompare(GlobalNames::NOMETHOD));
+    }
+    return condition->strCompare(GlobalNames::SYNTAX) || condition->strCompare(GlobalNames::HALT) ||
+           condition->strCompare(GlobalNames::NOMETHOD);
 }
 
 
@@ -1994,8 +2031,10 @@ bool RexxActivation::raiseBecomesError(RexxString *condition, DirectoryClass *co
  *                   The condition object used for a propagate.
  */
 void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *description,
-                           RexxObject *additional, RexxObject *resultObj, DirectoryClass *conditionobj)
+                           RexxObject *additional, RexxObject *resultObj, DirectoryClass *conditionobj,
+                           DirectoryClass *location)
 {
+    Protected<DirectoryClass> keepLocation = location;
     bool propagated = false;
 
     Protected<DirectoryClass> p = conditionobj;
@@ -2010,7 +2049,7 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
     if (!condition->strCompare(GlobalNames::SYNTAX) && hasFinallyToRun() &&
         !raiseBecomesError(condition, conditionobj))
     {
-        Protected<ArrayClass> raiseInfo = new_array(6);
+        Protected<ArrayClass> raiseInfo = new_array(7);
         raiseInfo->put(condition, 1);
         if (rc != OREF_NULL)
         {
@@ -2031,6 +2070,10 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
         if (conditionobj != OREF_NULL)
         {
             raiseInfo->put(conditionobj, 6);
+        }
+        if (location != OREF_NULL)
+        {
+            raiseInfo->put(location, 7);
         }
         leaveBlocks(OREF_NULL, FINALLY_RAISE, raiseInfo);
         return;
@@ -2096,8 +2139,9 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
         }
         else
         {
-            // raise the error now at this level.
-            ActivityManager::currentActivity.load()->raiseException((RexxErrorCodes)((RexxInteger *)rc)->getValue(), description, (ArrayClass *)additional, resultObj);
+            // raise the error now at this level (at the RAISE, if FINALLY
+            // clauses of callers have run since: bug #2214)
+            ActivityManager::currentActivity.load()->raiseException((RexxErrorCodes)((RexxInteger *)rc)->getValue(), description, (ArrayClass *)additional, resultObj, location);
         }
     }
     else
@@ -2114,9 +2158,11 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
         // If this was untrapped and either a HALT or a NOMETHOD condition, then we need to raise an error
         if (!trapped)
         {
+            // (located at the RAISE, if FINALLY clauses of callers have run
+            // since: bug #2214)
             if (condition->strCompare(GlobalNames::HALT))
             {
-                reportException(Error_Program_interrupted_condition, GlobalNames::HALT);
+                activity->raiseException(Error_Program_interrupted_condition, OREF_NULL, new_array(GlobalNames::HALT), OREF_NULL, location);
             }
             // untrapped NOMETHOD conditions are also defined as giving an error. This is a little
             // trickier because the normal NOMETHOD error message includes both the receive and the message
@@ -2133,11 +2179,11 @@ void RexxActivation::raise(RexxString *condition, RexxObject *rc, RexxString *de
                 // is the receiver object, the message name is the description
                 if (additional != OREF_NULL && description != OREF_NULL)
                 {
-                    reportException(Error_No_method_name, additional, description);
+                    activity->raiseException(Error_No_method_name, OREF_NULL, new_array(additional, description), OREF_NULL, location);
                 }
 
                 // if the error was not issued above, we fall through to here
-                reportException(Error_No_method_unhandled);
+                activity->raiseException(Error_No_method_unhandled, OREF_NULL, OREF_NULL, OREF_NULL, location);
             }
         }
 
@@ -3183,13 +3229,14 @@ void RexxActivation::endFinally(DoBlock *block, RexxInstruction *end)
             RexxObject *additional = (RexxObject *)raiseInfo->get(4);
             RexxObject *resultObj = (RexxObject *)raiseInfo->get(5);
             DirectoryClass *conditionObj = (DirectoryClass *)raiseInfo->get(6);
+            DirectoryClass *location = (DirectoryClass *)raiseInfo->get(7);
             if (action == FINALLY_RAISE)
             {
-                raise(condition, rc, description, additional, resultObj, conditionObj);
+                raise(condition, rc, description, additional, resultObj, conditionObj, location);
             }
             else
             {
-                raiseExit(condition, rc, description, additional, resultObj, conditionObj);
+                raiseExit(condition, rc, description, additional, resultObj, conditionObj, location);
             }
             break;
         }

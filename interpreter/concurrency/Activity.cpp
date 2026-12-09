@@ -1203,8 +1203,9 @@ void Activity::reportAnException(RexxErrorCodes errcode, wholenumber_t  a1, Rexx
  * @param additional The message substitution parameters.
  * @param result     The message result.
  */
-void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, ArrayClass *additional, RexxObject *result)
+void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, ArrayClass *additional, RexxObject *result, DirectoryClass *location)
 {
+    ProtectedObject keepLocation(location);
     // during error processing, we need to request the string value of message
     // substitution objects.  It is possible that the string process will also
     // cause a syntax error, resulting in a recursion loop.  We snip that off here,
@@ -1225,6 +1226,26 @@ void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, A
     // are no longer marked, and a garbage collection while the object is
     // being built would reclaim them.
     conditionobj = createExceptionObject(errcode, description, additional, result);
+    // the error of a RAISE that comes after FINALLY clauses of callers have
+    // run: its location is that of the RAISE, taken before the frames
+    // that ran it ended (see currentLocation())
+    if (location != OREF_NULL)
+    {
+        RexxInternalObject *items[] = { GlobalNames::TRACEBACK, GlobalNames::STACKFRAMES, GlobalNames::POSITION, GlobalNames::PROGRAM, GlobalNames::PACKAGE_REF };
+        for (RexxInternalObject *item : items)
+        {
+            RexxString *name = (RexxString *)item;
+            RexxInternalObject *value = location->get(name);
+            if (value != OREF_NULL)
+            {
+                conditionobj->put(value, name);
+            }
+            else
+            {
+                conditionobj->remove(name);
+            }
+        }
+    }
 
     // if we're raised within a real Rexx context, we need to deal with forwarded
     // frames
@@ -1419,6 +1440,22 @@ void Activity::generateProgramInformation(DirectoryClass *exobj)
         // if not available, then this is explicitly a NULLSTRING.
         exobj->put(GlobalNames::NULLSTRING, GlobalNames::PROGRAM);
     }
+}
+
+
+/**
+ * The location information of the current point of execution (stack
+ * frames, traceback, position, program, package), as
+ * generateProgramInformation() puts it in a condition object: kept for
+ * an error that is raised later, once the frames have ended (bug #2214).
+ *
+ * @return A directory with the location information.
+ */
+DirectoryClass *Activity::currentLocation()
+{
+    Protected<DirectoryClass> location = new_directory();
+    generateProgramInformation(location);
+    return location;
 }
 
 

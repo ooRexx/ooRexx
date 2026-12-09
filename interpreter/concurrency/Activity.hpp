@@ -130,9 +130,10 @@ class Activity : public RexxInternalObject
     void        completeSyntaxCondition(DirectoryClass *);
     bool        checkCondition(RexxString *condition);
     DirectoryClass *createConditionObject(RexxString *, RexxObject *, RexxObject *, RexxObject *, RexxObject *);
-    void        raiseException(RexxErrorCodes, RexxString *, ArrayClass *, RexxObject *);
+    void        raiseException(RexxErrorCodes, RexxString *, ArrayClass *, RexxObject *, DirectoryClass *location = OREF_NULL);
     DirectoryClass *createExceptionObject(RexxErrorCodes, RexxString *, ArrayClass *, RexxObject *);
     void        generateProgramInformation(DirectoryClass *exObj);
+    DirectoryClass *currentLocation();
     void        reportAnException(RexxErrorCodes, const char *);
     void        reportAnException(RexxErrorCodes, const char *, const char *);
     void        reportAnException(RexxErrorCodes, RexxObject *, const char *);
