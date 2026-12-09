@@ -1939,7 +1939,8 @@ halted:
     the first of its own that the client offers (applicationProtocol); a
     client that offers some, none of them the server's, fails the
     handshake (no_application_protocol), as RFC 7301 wants. A client that
-    offers none gets none, from any server. Each name is 1 to 255 bytes. */
+    offers none gets none, from any server. Each name is 1 to 255 bytes.
+    For TLS and DTLS alike (DTLSSocket, DTLSServerSocket). */
 ::attribute protocols get
   expose protocols
   return protocols~copy
@@ -3428,7 +3429,6 @@ halted:
   if timeout == .nil then timeout = -1
   if options == .nil then options = .TLSOptions~new
   call clientSettings options, "DTLSSocket~new"
-  call noProtocols options, "DTLSSocket~new"
   where = "(" || host || ", port" port")"
   settings = options~settings
   -- The host's lookup, within the timeout, or, without one, within
@@ -3600,6 +3600,27 @@ halted:
   signal on halt name halted
   self~handshakeMade
   return self~nInfo[3]
+halted:
+  raise propagate
+
+/** The application protocol chosen in the handshake (ALPN,
+    TLSOptions~protocols), as a TCPSocket's; "" when none was. As
+    protocol. */
+::method applicationProtocol unguarded
+  signal on halt name halted
+  self~handshakeMade
+  return self~nInfo[4]
+halted:
+  raise propagate
+
+/** The name the client asked for in the handshake (SNI), as a TCPSocket's:
+    on a client a DTLSServerSocket accepted, the one its certificate was
+    chosen for; on a client's, the one it sent (none for an address). As
+    protocol. */
+::method serverName unguarded
+  signal on halt name halted
+  self~handshakeMade
+  return self~nInfo[5]
 halted:
   raise propagate
 
@@ -3827,7 +3848,6 @@ halted:
     raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
     raise syntax 88.907 array("port", 0, 65535, port)
-  call noProtocols options, "DTLSServerSocket~new"
   settings = serverSettings(options, "DTLSServerSocket~new")
   port = port + 0
   closed = .false; acceptTimeout = .nil
@@ -5049,15 +5069,6 @@ halted:
   use arg options, who
   if options~identityCount > 1 then
     raise syntax 88.938 array("Several certificates (TLSOptions~certificate)", who, "one")
-  return
-
--- What DTLS cannot take yet: ALPN (TLSOptions~protocols) is TLS's here.
-::routine noProtocols
-  use arg options, who
-  if options == .nil then return
-  if \options~isA(.TLSOptions) then return
-  if options~protocols~items > 0 then
-    raise syntax 88.938 array("TLSOptions~protocols", who, "a TLSSocket or a TLSServerSocket")
   return
 
 -- The names a certificate is for that a client can ask for (SNI: DNS

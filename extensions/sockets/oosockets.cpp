@@ -3249,6 +3249,26 @@ static SchWant schFail(SchOutcome &o, SECURITY_STATUS st)
 // One call of InitializeSecurityContext (the client; with nothing, the first
 // time) or AcceptSecurityContext (the server) with what is in in: its output
 // goes to tok, what it did not use stays in in.
+// SECBUFFER_APPLICATION_PROTOCOLS' contents for an ALPN list (alpnWire's
+// form); none for none.
+static std::vector<unsigned char> schAlpnBuffer(const std::string &alpn)
+{
+    std::vector<unsigned char> ap;
+    if (alpn.empty())
+    {
+        return ap;
+    }
+    ap.resize(offsetof(SEC_APPLICATION_PROTOCOLS, ProtocolLists)
+              + offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
+    SEC_APPLICATION_PROTOCOLS *aps = (SEC_APPLICATION_PROTOCOLS *)ap.data();
+    aps->ProtocolListsSize = (unsigned long)(offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
+    SEC_APPLICATION_PROTOCOL_LIST *list = &aps->ProtocolLists[0];
+    list->ProtoNegoExt = SecApplicationProtocolNegotiationExt_ALPN;
+    list->ProtocolListSize = (unsigned short)alpn.size();
+    memcpy(list->ProtocolList, alpn.data(), alpn.size());
+    return ap;
+}
+
 static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
 {
     bool first = !c->haveCtx;
@@ -3296,18 +3316,7 @@ static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
     {
         alpn.clear();
     }
-    std::vector<unsigned char> ap;
-    if (!alpn.empty())
-    {
-        ap.resize(offsetof(SEC_APPLICATION_PROTOCOLS, ProtocolLists)
-                  + offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
-        SEC_APPLICATION_PROTOCOLS *aps = (SEC_APPLICATION_PROTOCOLS *)ap.data();
-        aps->ProtocolListsSize = (unsigned long)(offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + alpn.size());
-        SEC_APPLICATION_PROTOCOL_LIST *list = &aps->ProtocolLists[0];
-        list->ProtoNegoExt = SecApplicationProtocolNegotiationExt_ALPN;
-        list->ProtocolListSize = (unsigned short)alpn.size();
-        memcpy(list->ProtocolList, alpn.data(), alpn.size());
-    }
+    std::vector<unsigned char> ap = schAlpnBuffer(alpn);
     SecBuffer inb[3] = { { (unsigned long)c->in.size(), SECBUFFER_TOKEN, c->in.empty() ? nullptr : &c->in[0] },
                          { 0, SECBUFFER_EMPTY, nullptr },
                          { (unsigned long)ap.size(), SECBUFFER_APPLICATION_PROTOCOLS, ap.empty() ? nullptr : ap.data() } };
@@ -11235,6 +11244,16 @@ static void schDtlsStep(DtlsEndpoint *ep, DtlsConn *c, std::string *d)
     if (d != nullptr)
     {
         schDtlsGather(x, *d);                   // before Schannel works on it in place
+        // A server's fatal no_application_protocol (ALPN, P20 (g)), in clear
+        // (epoch 0): Schannel's DTLS drops it, and the client would wait
+        // for its timeout (measured: windows-2022, 9/12/2026). Read here.
+        const unsigned char *r = (const unsigned char *)d->data();
+        if (d->size() >= 15 && r[0] == 21 && r[3] == 0 && r[4] == 0 && getN(r + 11, 2) == 2
+            && r[13] == 2 && r[14] == 120)
+        {
+            schDtlsFail(ep, c, SEC_E_APPLICATION_PROTOCOL_MISMATCH);
+            return;
+        }
     }
     for (int fragments = 0; ; fragments++)
     {
@@ -11243,12 +11262,17 @@ static void schDtlsStep(DtlsEndpoint *ep, DtlsConn *c, std::string *d)
                                d != nullptr && !d->empty() ? &(*d)[0] : nullptr },
                              { 0, SECBUFFER_EMPTY, nullptr } };
         SecBufferDesc ind = { SECBUFFER_VERSION, 2, inb };
+        // ALPN (P20 (g)): the client's offer, in its first call, as TLS's
+        std::vector<unsigned char> ap = schAlpnBuffer(first ? x->alpnWire : std::string());
+        SecBuffer offerb = { (unsigned long)ap.size(), SECBUFFER_APPLICATION_PROTOCOLS, ap.empty() ? nullptr : ap.data() };
+        SecBufferDesc offer = { SECBUFFER_VERSION, 1, &offerb };
         SecBuffer outb[2] = { { 0, SECBUFFER_TOKEN, nullptr }, { 0, SECBUFFER_ALERT, nullptr } };
         SecBufferDesc outd = { SECBUFFER_VERSION, 2, outb };
         ULONG attrs = 0;
         TimeStamp expiry;
         st = InitializeSecurityContextW(&x->cred->h, first ? nullptr : &x->ctx, target, SCH_DTLS_FLAGS, 0, 0,
-                                        first ? nullptr : &ind, 0, &x->ctx, &outd, &attrs, &expiry);
+                                        first ? (ap.empty() ? nullptr : &offer) : &ind, 0, &x->ctx, &outd,
+                                        &attrs, &expiry);
         if (first && (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_OK || st == SEC_I_MESSAGE_FRAGMENT))
         {
             x->haveCtx = true;
@@ -11517,6 +11541,7 @@ static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, co
     {
         x->target = wide(sniName(c->host));
     }
+    x->alpnWire = alpnWire(t.protocols);        // ALPN (P20 (g))
     x->trusted = trustedDers(context, t.trusted);
     return schClientCredentials(x, SP_PROT_DTLS1_2_CLIENT, true, t, why);
 }
@@ -12605,11 +12630,12 @@ RexxMethod2(RexxArrayObject, dtls_peek, CSELF, cself, double, timeout)
     return dtlsReceive(context, cself, timeout, true);
 }
 
-// nInfo: "OK", protocol ("DTLSv1.2"), cipher.
+// nInfo: "OK", protocol ("DTLSv1.2"), cipher, the application protocol
+// (ALPN), the name asked for (SNI), as a TCPSocket's nTLSInfo.
 RexxMethod1(RexxArrayObject, dtls_info, CSELF, cself)
 {
     DtlsHandle *h = handleOf(cself);
-    std::string protocol, cipher;
+    std::string protocol, cipher, alpn, serverName;
     if (h != nullptr && h->conn != nullptr)
     {
         std::lock_guard<std::mutex> guard(h->ep->mu);
@@ -12617,6 +12643,7 @@ RexxMethod1(RexxArrayObject, dtls_info, CSELF, cself)
         if (h->conn->sch != nullptr)
         {
             schInfo(h->conn->sch, protocol, cipher);
+            schNegotiated(h->conn->sch, alpn, serverName);
         }
 #endif
         if (h->conn->ssl != nullptr && SSL_is_init_finished(h->conn->ssl))
@@ -12624,12 +12651,20 @@ RexxMethod1(RexxArrayObject, dtls_info, CSELF, cself)
             protocol = SSL_get_version(h->conn->ssl);
             const char *name = SSL_get_cipher_name(h->conn->ssl);
             cipher = name != nullptr ? name : "";
+            sslNegotiated(h->conn->ssl, alpn, serverName);
+        }
+        else if (h->conn->ssl != nullptr)
+        {
+            const char *name = SSL_get_servername(h->conn->ssl, TLSEXT_NAMETYPE_host_name);
+            serverName = name != nullptr ? name : "";
         }
     }
-    RexxArrayObject r = context->NewArray(3);
+    RexxArrayObject r = context->NewArray(5);
     context->ArrayAppendString(r, "OK", 2);
     context->ArrayAppendString(r, protocol.c_str(), protocol.size());
     context->ArrayAppendString(r, cipher.c_str(), cipher.size());
+    context->ArrayAppendString(r, alpn.c_str(), alpn.size());
+    context->ArrayAppendString(r, serverName.c_str(), serverName.size());
     return r;
 }
 
