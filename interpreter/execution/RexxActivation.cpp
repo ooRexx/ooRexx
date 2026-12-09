@@ -3264,6 +3264,14 @@ void RexxActivation::findFinallyExit(const char *keyword, FinallyScope scope, Do
  */
 void RexxActivation::finallyBeforeTrap(RexxString *condition, DirectoryClass *exceptionObject)
 {
+    // a condition that reaches the paused activation from a line typed at
+    // an interactive trace pause is shown at the pause: no block of the
+    // paused code is left (bug #2213)
+    if (isPausedForDebug())
+    {
+        return;
+    }
+
     // the activation that is going to handle the condition
     RexxActivation *handler = OREF_NULL;
 
@@ -3349,6 +3357,14 @@ bool RexxActivation::findCatch(RexxString *condition, DirectoryClass *conditionO
     for (RexxActivation *activation = this; activation != OREF_NULL;
          activation = activation->catchAncestor)
     {
+        // the blocks of the paused code are not active for the line typed
+        // at the pause either when the condition reaches the paused
+        // activation itself, as the error of a RAISE typed there does
+        // (bug #2213)
+        if (activation->isPausedForDebug())
+        {
+            break;
+        }
         for (DoBlock *doblock = activation->doStack; doblock != OREF_NULL; doblock = doblock->getPrevious())
         {
             if (!doblock->isInCatch() && doblock->getCatches() != OREF_NULL)

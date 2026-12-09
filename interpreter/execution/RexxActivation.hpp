@@ -170,6 +170,9 @@ class RexxActivation : public ActivationBase
    }
 
    inline bool isInterpret() { return activationContext == INTERPRET; }
+   // a line typed at an interactive trace pause of this activation is
+   // running (this is the paused code, not the code of the pause)
+   inline bool isPausedForDebug() { return debugPause && !(isInterpret() && parent != OREF_NULL && parent->debugPause); }
    inline bool isInternalCall() { return activationContext == INTERNALCALL; }
    inline bool isMethod() { return activationContext == METHODCALL; }
    inline bool isRoutine() { return activationContext == EXTERNALCALL; }
