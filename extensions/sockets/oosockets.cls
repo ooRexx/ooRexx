@@ -157,9 +157,15 @@
   readTimeout = .nil; writeTimeout = .nil
   tls = .false
 
-  if arg() == 1, arg(1)~isA(.Pointer) then do  -- from TCPServerSocket~accept
-    self~nAdopt(arg(1))
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- from TCPServerSocket~accept
+    use arg pointer, unixPath = .nil
+    self~nAdopt(pointer)
     tls = self~nTLSInfo[4] == 1                -- from TLSServerSocket~accept
+    if unixPath \== .nil then do                -- a UnixSocket (P16): known by its path
+      peerHost = unixPath; peerPort = ""
+      name = unixPath
+      return
+    end
     peerHost = self~remoteAddress; peerPort = self~remotePort
     name = hostAndPort(peerHost, peerPort)
     return
@@ -989,7 +995,7 @@ halted:
   signal on halt name halted
   use strict arg options
   settings = serverSettings(options, "TCPSocket~startTLSServer")
-  where = "(" || peerHost || ", port" peerPort")"
+  where = self~optionWhere
   self~enterRead                             -- the handshake reads and writes
   do
     self~enterWrite
@@ -1083,6 +1089,7 @@ halted:
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   where = "(" || host || ", port" peerPort")"
+  if peerPort == "" then where = "(" || host || ")"   -- a UnixSocket (P16)
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
@@ -1415,15 +1422,15 @@ badLinger:
 
 ::method optionWhere private unguarded
   expose peerHost peerPort
+  if peerPort == "" then return "(" || peerHost || ")"   -- a UnixSocket (P16)
   return "(" || peerHost || ", port" peerPort")"
 
 -- An option could not be set: SYNTAX 48.3, 48.4 for a TLS
 -- class (the stream's state is not
 -- touched: the connection is as good as it was).
 ::method optionFailed private unguarded
-  expose peerHost peerPort
   use arg r
-  raise syntax (errorCode(self)) array(r[2] "(" || peerHost || ", port" peerPort")", r[3], r[4], r[5], r[6])
+  raise syntax (errorCode(self)) array(r[2] self~optionWhere, r[3], r[4], r[5], r[6])
 
 
 /*============================================================================*/
@@ -1656,6 +1663,7 @@ halted:
   do n over .TCPSocket~options~allIndexes
     all[n] = .nil
     if n == "SO_ERROR" then iterate
+    if self~optionOutside(n) then iterate
     v = self~optionOfMine(n, .false, .nil)
     if v == .nil then do
       r = self~nOption(n, 0, 0)
@@ -1702,6 +1710,11 @@ halted:
   end
 badValue:
   raise syntax 88.903 array("value", value)
+
+-- Whether a name is not this object's at all (a UnixSocket: TCP's): .nil in
+-- options, and option raises.
+::method optionOutside private unguarded
+  return .false
 
 -- Whether this object has options of its own: an accepted DTLSSocket has
 -- not (it overrides this). how is "option" or "options".
@@ -2340,6 +2353,7 @@ notOne:
 ::class TCPServerSocket public inherit OptionsByName ReadGate
 
 ::method nListen private external "LIBRARY oosockets server_listen"
+::method nServerAdopt private external "LIBRARY oosockets server_adopt"
 ::method nAccept private unguarded external "LIBRARY oosockets server_accept"
 ::method nClose  private unguarded external "LIBRARY oosockets sock_close"
 ::method nFree   private external "LIBRARY oosockets sock_free"
@@ -2353,8 +2367,15 @@ notOne:
     a free one (see localPort). Without an address, on every address,
     IPv6 and IPv4. */
 ::method init
-  expose port closed acceptTimeout
+  expose port closed acceptTimeout where
   signal on halt name halted
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- a UnixServerSocket's (P16)
+    use strict arg pointer, unixPath
+    self~nServerAdopt(pointer)
+    port = 0; closed = .false; acceptTimeout = .nil
+    where = unixPath
+    return
+  end
   use strict arg port, address = "", backlog = 0
   port = port~string; address = address~string
   if \port~dataType("W") then
@@ -2377,6 +2398,7 @@ notOne:
     raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
+  where = "port" port
   return
 halted:
   raise propagate
@@ -2387,10 +2409,10 @@ halted:
 /** accept: waits for a client and returns its .TCPSocket. With an
     acceptTimeout that expires, returns .nil. */
 ::method accept unguarded
-  expose port closed acceptTimeout
+  expose closed acceptTimeout where
   signal on halt name halted
   if closed then
-    raise syntax (errorCode(self)) array("the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
   timeout = acceptTimeout
   if timeout == .nil then timeout = -1
   self~enterRead                             -- one accept at a time: see ReadGate
@@ -2406,7 +2428,7 @@ halted:
     when r[1] == "OK" then return self~accepted(r[2])
     when r[1] == "TIMEOUT" then return .nil
     otherwise
-      raise syntax (errorCode(self)) array(r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) array(r[2] "(accepting on" where || ")", r[3], r[4], r[5], r[6])
   end
   return
 halted:
@@ -2529,17 +2551,17 @@ halted:
   return ""
 
 ::method optionWhere private unguarded
-  expose port
-  return "(port" port")"
+  expose where
+  return "(" || where || ")"
 
 ::method bufferSize private unguarded
-  expose port closed
+  expose closed where
   use arg which, bytes
   if closed then
-    raise syntax (errorCode(self)) array("the server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
-    raise syntax (errorCode(self)) array(r[2] "(port" port")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
 
 ::method string unguarded
   expose port
@@ -2580,6 +2602,199 @@ halted:
 
 ::method string unguarded
   return "a TLSServerSocket on port" self~localPort
+
+
+/*============================================================================*/
+/* UnixSocket, UnixServerSocket: Unix domain sockets (P16)                    */
+/*============================================================================*/
+
+/* A stream socket on a path of the file system instead of an address and a
+   port, for programs on one machine: Linux, macOS, the BSDs, Solaris and
+   illumos, and Windows 10 (1803) and later. A UnixSocket is a TCPSocket in
+   everything else (a stream: lineIn, lineOut, timeouts, NOTREADY, select),
+   but for TCP's own attributes (noDelay and keep-alive's).
+
+   srv = .UnixServerSocket~new("/tmp/myapp.sock")
+   c = .UnixSocket~new("/tmp/myapp.sock")      -- in another program
+   s = srv~accept                              -- a .UnixSocket
+   srv~close                                   -- and the file is gone
+
+   Failing to connect, or to listen, is a SYNTAX condition, 48.3:
+     "Socket error: connection refused (/tmp/myapp.sock)".              */
+
+::class UnixSocket public subclass TCPSocket
+
+::method nUnixConnect     private external "LIBRARY oosockets unix_connect"
+::method nUnixConnectMore private external "LIBRARY oosockets unix_connect_more"
+::method nUnixDrop        private external "LIBRARY oosockets unix_drop"
+::method optionWho  private unguarded
+  return "UnixSocket"
+
+/** new(path [, connectTimeout]): connects to the UnixServerSocket on path.
+    connectTimeout in seconds (fractions allowed); without it, as long as
+    it takes (a server whose queue is full is waited for). */
+::method init
+  expose path
+  signal on halt name halted
+  pending = .nil
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- from UnixServerSocket~accept
+    use arg pointer, path
+    self~init:super(pointer, path)
+    return
+  end
+  use strict arg path, connectTimeout = .nil
+  path = checkPath(path)
+  timeout = checkTimeout(connectTimeout, "UnixSocket~new", "connectTimeout")
+  if timeout == .nil then timeout = -1
+  r = self~nUnixConnect(path, timeout)
+  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
+    pending = r[2]
+    r = self~nUnixConnectMore(pending, r[3])
+  end
+  pending = .nil
+  select
+    when r[1] == "OK" then self~init:super(r[2], path)
+    when r[1] == "TIMEOUT" then
+      raise syntax (errorCode(self)) array("timed out (" || path || ")", "ETIMEDOUT", 0, "", "SOCKET")
+    otherwise
+      raise syntax (errorCode(self)) array(r[2] "(" || path || ")", r[3], r[4], r[5], r[6])
+  end
+  return
+halted:
+  if pending \== .nil then self~nUnixDrop(pending)
+  raise propagate
+
+/** The path: the server's, at either end. */
+::attribute path get unguarded
+
+/** The values of a new UnixSocket's options on this system (see
+    TCPSocket~options): TCP's own are .nil. */
+::method options class
+  use strict arg
+  all = self~nOptions("UNIX", "IPv4")
+  do name over unixOutside()~makeArray(" ")
+    all[name] = .nil                         -- not a UnixSocket's (optionOutside)
+  end
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_REUSEADDR"] = 0
+  all["SO_REUSEPORT"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_TYPE"] = "STREAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
+
+-- TCP's own attributes: there is no TCP here (88.938 to set them).
+::attribute noDelay get unguarded
+  return .false
+::attribute noDelay set unguarded
+  raise syntax 88.938 array("noDelay", "a UnixSocket", "a TCPSocket")
+::attribute keepAlive get unguarded
+  return .false
+::attribute keepAlive set unguarded
+  raise syntax 88.938 array("keepAlive", "a UnixSocket", "a TCPSocket")
+::attribute keepAliveIdle get unguarded
+  return .nil
+::attribute keepAliveIdle set unguarded
+  raise syntax 88.938 array("keepAliveIdle", "a UnixSocket", "a TCPSocket")
+::attribute keepAliveInterval get unguarded
+  return .nil
+::attribute keepAliveInterval set unguarded
+  raise syntax 88.938 array("keepAliveInterval", "a UnixSocket", "a TCPSocket")
+::attribute keepAliveCount get unguarded
+  return .nil
+::attribute keepAliveCount set unguarded
+  raise syntax 88.938 array("keepAliveCount", "a UnixSocket", "a TCPSocket")
+
+-- option's names of TCP and IP are not a UnixSocket's, on any system
+-- (macOS reads TCP_NODELAY of one, Linux refuses it, NetBSD's IP_TOS is
+-- anything): .nil in options, 88.938 from option.
+::method optionOutside private unguarded
+  use arg name
+  return unixOutside()~wordPos(name) > 0
+
+::method optionOfMine private unguarded
+  use arg name, set, value
+  if self~optionOutside(name) then
+    raise syntax 88.938 array(name, "a UnixSocket", "a TCPSocket")
+  forward class (super)
+
+::method optionAttribute private unguarded
+  use arg name
+  if unixOutside()~wordPos(name) > 0 then return ""
+  forward class (super)
+
+
+::class UnixServerSocket public subclass TCPServerSocket
+
+::method nUnixListen private external "LIBRARY oosockets unix_listen"
+::method optionWho  private unguarded
+  return "UnixServerSocket"
+
+-- As a UnixSocket's: TCP's and IP's names are not its own.
+::method optionOutside private unguarded
+  use arg name
+  return unixOutside()~wordPos(name) > 0
+
+::method optionOfMine private unguarded
+  use arg name, set, value
+  if self~optionOutside(name) then
+    raise syntax 88.938 array(name, "a UnixServerSocket", "a TCPServerSocket")
+  forward class (super)
+
+/** new(path [, replace [, backlog]]): listens on path, a new file of the
+    file system, removed again by close. A socket's file left there (by a
+    server that ended without closing) is taken over if replace is .true;
+    else, as anything else on path, a SYNTAX condition, 48.3. */
+::method init
+  expose path
+  signal on halt name halted
+  use strict arg path, replace = .false, backlog = 0
+  path = checkPath(path)
+  if replace \== .true & replace \== .false then
+    raise syntax 88.927 array("replace", replace)
+  if \backlog~dataType("W") | backlog < 0 then
+    raise syntax 88.904 array("backlog", backlog)
+  r = self~nUnixListen(path, replace, backlog)
+  if r[1] \== "OK" then
+    raise syntax (errorCode(self)) array(r[2] "(" || path || ")", r[3], r[4], r[5], r[6])
+  self~init:super(r[2], path)
+  return
+halted:
+  raise propagate
+
+/** The path it listens on. */
+::attribute path get unguarded
+
+::method accepted private
+  expose path
+  use arg pointer
+  return .UnixSocket~new(pointer, path)
+
+/** The values of a new UnixServerSocket's options on this system (see
+    TCPSocket~options). */
+::method options class
+  use strict arg
+  all = self~nOptions("UNIX", "IPv4")
+  do name over unixOutside()~makeArray(" ")
+    all[name] = .nil                         -- not a UnixServerSocket's (optionOutside)
+  end
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = 1
+  all["SO_REUSEPORT"] = 0
+  all["SO_TYPE"] = "STREAM"
+  return all
+
+::method nOptions class private external "LIBRARY oosockets socket_options"
+
+::method string unguarded
+  expose path
+  return "a UnixServerSocket on" path
 
 
 /*============================================================================*/
@@ -4824,6 +5039,20 @@ halted:
   value = checkTimeout(value, who, "timeout")
   if value == .nil then return .Network~lookupLeft
   return value
+
+-- The names of option that are TCP's and IP's, not a Unix domain socket's
+-- (P16).
+::routine unixOutside
+  return "TCP_NODELAY TCP_KEEPIDLE TCP_KEEPINTVL TCP_KEEPCNT SO_KEEPALIVE SO_OOBINLINE" -
+         "IP_TOS IP_TTL IPV6_TCLASS IPV6_UNICAST_HOPS IPV6_V6ONLY SO_BROADCAST SO_DONTROUTE SO_USELOOPBACK"
+
+-- A Unix domain socket's path (P16): a string, not empty.
+::routine checkPath
+  use arg path
+  if \path~isA(.String) then raise syntax 88.914 array("path", "String")
+  if path == "" then raise syntax 88.908 array("path")
+  if path~pos("00"x) > 0 then raise syntax 88.917 array("path", "must not contain a null byte")
+  return path
 
 ::routine checkTimeout
   use arg value, who, what
