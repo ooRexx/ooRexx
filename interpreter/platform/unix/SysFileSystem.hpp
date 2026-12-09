@@ -96,7 +96,11 @@ class SysFileSystem
 
      static const char EOF_Marker;
      static const char *EOL_Marker;    // the end-of-line marker
+#if defined(ORX_WASM)
+     static char PathDelimiter;        // directory path delimiter: the host's (platform/hosted)
+#else
      static const char PathDelimiter;  // directory path delimiter
+#endif
      static const char NewLine;
      static const char CarriageReturn;
 

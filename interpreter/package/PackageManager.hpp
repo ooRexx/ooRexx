@@ -125,6 +125,15 @@ protected:
 
     static RexxPackageEntry *rexxPackage;       // internal generated REXX package
     static RexxPackageEntry *rexxutilPackage;   // internal generated REXXUTIL package
+#if defined(ORX_WASM)
+    // native extension packages statically linked into the WASM interpreter
+    // inImage: registered when the image is built (functions usable without
+    // RxFuncAdd); otherwise loaded on first request, which runs its loader
+    // in the current process (needed e.g. by hostemu's subcom registration)
+    struct EmbeddedPackage { const char *name; RexxPackageEntry *entry; bool inImage; };
+    static const EmbeddedPackage embeddedPackages[];
+    static RexxPackageEntry *findEmbeddedPackage(LibraryPackage *package);
+#endif
 };
 
 #endif

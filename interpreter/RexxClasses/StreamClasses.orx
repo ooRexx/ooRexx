@@ -550,8 +550,12 @@ return position
 
 ::method getSeparator private class external "LIBRARY REXX file_separator"
 ::method getPathSeparator private class external "LIBRARY REXX file_path_separator"
-::constant separator (.File~getSeparator)
-::constant pathSeparator (.File~getPathSeparator)
+-- not constants: the image of a WebAssembly build is made on another host
+-- than the one that runs it, which may separate otherwise (Node on Windows)
+::method separator class external "LIBRARY REXX file_separator"
+::method separator external "LIBRARY REXX file_separator"
+::method pathSeparator class external "LIBRARY REXX file_path_separator"
+::method pathSeparator external "LIBRARY REXX file_path_separator"
 
 ::METHOD isCaseSensitive CLASS EXTERNAL 'LIBRARY REXX file_case_sensitive'
 ::METHOD listRoots CLASS EXTERNAL 'LIBRARY REXX file_list_roots'

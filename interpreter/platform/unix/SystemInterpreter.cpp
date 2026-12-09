@@ -43,6 +43,9 @@
 #include "Interpreter.hpp"
 #include "GlobalNames.hpp"
 #include "FileNameBuffer.hpp"
+#if defined(ORX_WASM)
+#include "SystemInterpreterHosted.hpp"   // the host's names (platform/hosted)
+#endif
 
 sigset_t SystemInterpreter::oldmask;
 sigset_t SystemInterpreter::newmask;
@@ -146,6 +149,9 @@ void SystemInterpreter::startInterpreter()
     // Set SIGPIPE to ignore so that ADDRESS WITH pipes or rxsock sockets
     // may return EPIPE error codes instead of the interpreter being killed
     signal(SIGPIPE, SIG_IGN);
+#if defined(ORX_WASM)
+    hostStartSignals();
+#endif
 }
 
 
@@ -177,6 +183,10 @@ void SystemInterpreter::liveGeneral(MarkReason reason)
  */
 bool SystemInterpreter::getEnvironmentVariable(const char *variable, FileNameBuffer &buffer)
 {
+#if defined(ORX_WASM)
+    FileNameBuffer upper;
+    variable = hostEnvironmentName(variable, upper);
+#endif
     const char *value = getenv(variable);
     if (value != NULL)
     {
@@ -198,6 +208,10 @@ bool SystemInterpreter::getEnvironmentVariable(const char *variable, FileNameBuf
  */
 void SystemInterpreter::setEnvironmentVariable(const char *variableName, const char *value)
 {
+#if defined(ORX_WASM)
+    FileNameBuffer upper;
+    variableName = hostEnvironmentName(variableName, upper);
+#endif
     // A NULL value is an unset operation
     if (value == NULL)
     {

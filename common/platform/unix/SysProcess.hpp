@@ -47,6 +47,7 @@
 
 #include <sys/types.h>
 #include <unistd.h>
+#include <stdlib.h>
 
 enum
 {
@@ -62,6 +63,19 @@ class SysProcess
          return (int)getpid();
      }
      static const char* getExecutableFullPath();
+     // errno as the host OS numbers it (the WASM build uses WASI numbers
+     // internally; Rexx programs see the Linux values); identity elsewhere
+#if defined(ORX_WASM)
+     static int hostErrno(int e);    // (SysProcessHosted.cpp, platform/hosted)
+     static int localErrno(int e);   // the reverse, e.g. for strerror()
+     static const char* hostLibraryLocation();
+     // realpath() as the host does it (malloc'ed, NULL on failure)
+     static char *realPath(const char *name);
+#else
+     static inline int hostErrno(int e) { return e; }
+     static inline int localErrno(int e) { return e; }
+     static inline char *realPath(const char *name) { return realpath(name, NULL); }
+#endif
      static const char* getLibraryLocation();
      static void beep(int frequency, int duration);
 

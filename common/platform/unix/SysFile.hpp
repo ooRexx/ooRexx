@@ -88,6 +88,7 @@ public:
 
 #define LINE_TERMINATOR "\n"
 
+
     bool open(const char *name, int openFlags, int openMode, int shareMode);
     bool open(int handle);
     void reset();
@@ -168,8 +169,15 @@ protected:
 // where a number from a Rexx program goes to the C library (SysGetErrorText)
 // through HOST_ERRNO_REVERSE, so that a port whose C library numbers errors
 // differently from the systems Rexx programs are written for can translate
-// them in one place.  The identity on every platform today.
+// them in one place.  The identity everywhere but in WebAssembly builds, whose
+// C library uses WASI error numbers (see SysProcess::hostErrno).
+#if defined(ORX_WASM)
+#include "SysProcess.hpp"
+#define HOST_ERRNO(e) SysProcess::hostErrno(e)
+#define HOST_ERRNO_REVERSE(e) SysProcess::localErrno(e)
+#else
 #define HOST_ERRNO(e) (e)
 #define HOST_ERRNO_REVERSE(e) (e)
+#endif
 
 #endif

@@ -48,6 +48,15 @@ public:
     static bool getActiveSessionQueue(QueueHandle &sessionQueue);
     static void setActiveSessionQueue(QueueHandle sessionQueue);
     static ApiConnection *newClientConnection();
+#if defined(ORX_WASM)
+    // (SysLocalAPIManagerHosted.cpp, platform/hosted)
+    static void hostStartServer();
+    static ApiConnection *hostNewClientConnection();
+    static bool fallBackToInProcessServer();
+    // how many times to try to reach the daemon once started (tries: rxapi's)
+    static int hostConnectTries(int tries);
+    static bool useInProcessServer;
+#endif
 };
 
 #endif

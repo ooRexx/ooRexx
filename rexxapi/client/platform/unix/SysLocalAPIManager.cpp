@@ -73,6 +73,10 @@ int _rexxapi_fini()
  */
 void SysLocalAPIManager::startServerProcess()
 {
+#if defined(ORX_WASM)
+    // the host's daemon, or the server linked in (platform/hosted)
+    hostStartServer();
+#else
 #define RXAPI "rxapi"
 #define DOTDOT_BIN_RXAPI "../bin/" RXAPI
 #define DOT_RXAPI "./" RXAPI
@@ -140,6 +144,7 @@ void SysLocalAPIManager::startServerProcess()
     // still no luck? This is a launch failure. Because we are the forked process,
     // we need to exit immediately.
     exit(1);
+#endif
 }
 
 
@@ -188,6 +193,10 @@ void SysLocalAPIManager::setActiveSessionQueue(QueueHandle sessionQueue)
  */
 ApiConnection *SysLocalAPIManager::newClientConnection()
 {
+#if defined(ORX_WASM)
+    // the host's daemon, or the server linked in (platform/hosted)
+    return hostNewClientConnection();
+#endif
     SysLocalSocketConnection *connection = new SysLocalSocketConnection();
 
     // open the pipe to the server

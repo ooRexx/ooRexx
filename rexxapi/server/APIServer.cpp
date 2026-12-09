@@ -214,6 +214,47 @@ void APIServer::processMessages(ApiConnection *connection)
 }
 
 
+#if defined(ORX_WASM)
+/**
+ * Process a single message for an in-process client (WebAssembly build, see
+ * SysLoopbackConnection): the same dispatching as processMessages(), without
+ * a connection to read from or reply to.
+ *
+ * @param message The request; the result is placed back into it.
+ */
+void APIServer::processMessage(ServiceMessage &message)
+{
+    message.result = MESSAGE_OK;     // unconditionally zero the result
+    try
+    {
+        switch (message.messageTarget)
+        {
+            case QueueManager:
+            case RegistrationManager:
+            case MacroSpaceManager:
+            {
+                getInstance(message)->dispatch(message);
+                break;
+            }
+
+            case APIManager:
+            {
+                // there is no connection to close in process
+                if (message.operation != CLOSE_CONNECTION)
+                {
+                    dispatch(message);
+                }
+                break;
+            }
+        }
+    } catch (std::bad_alloc &)
+    {
+        message.result = SERVER_ERROR;
+    }
+}
+#endif
+
+
 /**
  * Dispatch an API server control message.
  *

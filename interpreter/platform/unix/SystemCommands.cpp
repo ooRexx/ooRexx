@@ -59,6 +59,10 @@
 #include "SysInterpreterInstance.hpp"
 #include "SysThread.hpp"
 #include "SysFile.hpp"                // HOST_ERRNO
+#if defined(ORX_WASM)
+#include "SysWasmHost.hpp"
+#include "SystemCommandsHosted.hpp"   // commands as processes of the host (platform/hosted)
+#endif
 
 #include "RexxInternalApis.h"
 #include <sys/types.h>
@@ -196,6 +200,13 @@ public:
  */
 RexxString *SystemInterpreter::getDefaultAddressName()
 {
+#if defined(ORX_WASM)
+    // a host whose shell is not a Unix shell: its environment
+    if (hostShell() != NULL)
+    {
+        return new_string(hostShell()->name());
+    }
+#endif
     return GlobalNames::INITIALADDRESS;
 }
 
@@ -297,6 +308,22 @@ char *expandExportValue(const char *value)
     }
     result[length] = '\0';
     return result;
+}
+
+
+/**
+ * Is this the character that escapes the next one in a command's arguments?
+ */
+static inline bool isEscape(char c)
+{
+#if defined(ORX_WASM)
+    // a host whose shell is not a Unix shell says (platform/hosted)
+    if (hostShell() != NULL)
+    {
+        return hostShell()->isEscape(c);
+    }
+#endif
+    return c == '\\';
 }
 
 
@@ -480,7 +507,7 @@ char *unquote(const char *s)
             *u++ = *s;
             escape = false;
         }
-        else if ( c == '\\' )
+        else if ( isEscape(c) )
         {
             escape = true;
         }
@@ -512,6 +539,13 @@ bool sys_process_cd(RexxExitContext *context, const char * cmd, RexxObjectPtr rc
     }
     if ((!*st) || (strlen(cmd) == 2))
     {
+#if defined(ORX_WASM)
+        // a host whose shell is not a Unix shell may give a bare CD a meaning
+        if (hostShell() != NULL && hostShell()->runsBareCd())
+        {
+            return false;
+        }
+#endif
         home_dir = getenv("HOME");
         if (!home_dir)
         {
@@ -847,6 +881,10 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
 
     CSTRING environment = context->CString(address);
     CSTRING commandString = context->CString(command);
+#if defined(ORX_WASM)
+    AutoFree hostLine;                 // what a host's shell is given
+    bool verbatim = false;             // and whether as it is
+#endif
 
     if (Utilities::strCaselessCompare("path", environment) == 0)
     {   // For the no-shell "direct" environment we need to break the command
@@ -863,6 +901,16 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
             argv[1] = NULL;
         }
     }
+#if defined(ORX_WASM)
+    // a host whose shell is not a Unix shell says how the command is run
+    else if (hostShell() != NULL)
+    {
+        if (!hostShell()->command(environment, commandString, argv, shell, sizeof(shell), hostLine, verbatim))
+        {
+            return ErrorFailure(context, commandString);
+        }
+    }
+#endif
     else
     {   // Set up the full path to the requested shell.
         strcpy(shell, SYSSHELLPATH);
@@ -888,6 +936,9 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
         argv[3] = NULL;
     }
 
+#if defined(ORX_WASM)
+    return hostCommandHandler(context, commandString, argv, ioContext, verbatim);
+#else
     if (ioContext->IsRedirectionRequested())
     {
         InputWriterThread inputThread; // separate thread if we need to write INPUT
@@ -1083,6 +1134,7 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
         return NULLOBJECT;
     }
     return context->False(); // zero return code
+#endif
 }
 
 
@@ -1100,6 +1152,13 @@ void SysInterpreterInstance::registerCommandHandlers(InterpreterInstance *_insta
     _instance->addCommandHandler("",        (REXXPFN)ioCommandHandler, HandlerType::REDIRECTING);
     _instance->addCommandHandler("COMMAND", (REXXPFN)ioCommandHandler, HandlerType::REDIRECTING);
     _instance->addCommandHandler("SYSTEM",  (REXXPFN)ioCommandHandler, HandlerType::REDIRECTING);
+#if defined(ORX_WASM)
+    // a host whose shell is not a Unix shell: its environment
+    if (hostShell() != NULL)
+    {
+        _instance->addCommandHandler(hostShell()->name(), (REXXPFN)ioCommandHandler, HandlerType::REDIRECTING);
+    }
+#endif
 
     // The command handlers for shells other than "sh" will only work
     // if a shell with this named is installed on the system

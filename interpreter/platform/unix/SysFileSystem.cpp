@@ -68,10 +68,30 @@
 #include "Utilities.hpp"
 #include "ActivityManager.hpp"
 #include "FileNameBuffer.hpp"
+#include "SysProcess.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystemHosted.hpp"    // a host whose file names are its own (platform/hosted)
+#endif
+
+/**
+ * Is this a directory delimiter?
+ */
+static inline bool isPathDelimiter(char c)
+{
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->isDelimiter(c);
+    }
+#endif
+    return c == '/';
+}
 
 const char SysFileSystem::EOF_Marker = 0x1A;
 const char *SysFileSystem::EOL_Marker = "\n";
+#if !defined(ORX_WASM)
 const char SysFileSystem::PathDelimiter = '/';
+#endif
 const char SysFileSystem::NewLine = '\n';
 const char SysFileSystem::CarriageReturn = '\r';
 
@@ -148,7 +168,7 @@ RexxString* SysFileSystem::extractDirectory(RexxString *file)
     while (pathName < endPtr)
     {
         // find the first directory element?
-        if (*endPtr == '/')
+        if (isPathDelimiter(*endPtr))
         {
             // extract the directory information, including the final delimiter
             // and return as a string object.
@@ -180,7 +200,7 @@ RexxString* SysFileSystem::extractExtension(RexxString *file)
     while (pathName < endPtr)
     {
         // find the first directory element?
-        if (*endPtr == '/')
+        if (isPathDelimiter(*endPtr))
         {
             return OREF_NULL;    // found a directory portion before an extension...we're extensionless
         }
@@ -216,7 +236,7 @@ RexxString* SysFileSystem::extractFile(RexxString *file)
     while (pathName < endPtr)
     {
         // find the first directory element?
-        if (*endPtr == '/')
+        if (isPathDelimiter(*endPtr))
         {
             // extract the directory information, including the final delimiter
             // and return as a string object.
@@ -245,7 +265,7 @@ bool SysFileSystem::hasExtension(const char *name)
     while (name < endPtr)
     {
         // find the first directory element?
-        if (*endPtr == '/')
+        if (isPathDelimiter(*endPtr))
         {
             return false;        // found a directory portion before an extension...we're extensionless
         }
@@ -276,7 +296,14 @@ bool SysFileSystem::hasDirectory(const char *name)
     // Names starting with "./" or "../" are relative: like any other relative
     // name, they are searched for in every directory of the search order, so
     // that "../name" is looked for in the parent of each of them.
-    return name[0] == '~' || name[0] == '/';
+#if defined(ORX_WASM)
+    // a name with a root of the host's (a drive) is not searched for either
+    if (hostFileNames() != NULL && hostFileNames()->rootLength(name) > 0)
+    {
+        return true;
+    }
+#endif
+    return name[0] == '~' || isPathDelimiter(name[0]);
 }
 
 
@@ -418,9 +445,11 @@ bool SysFileSystem::searchPath(const char *name, const char *path, FileNameBuffe
     //
     // Most allocators let that pass unnoticed. OpenBSD's does not, and the test
     // suite died there with a SIGSEGV inside strchr called from this function.
+    // (':', or what the host separates lists with)
+    const char listSeparator = *getPathSeparator();
     for (const char *p = path; *p != '\0'; )
     {
-        const char *q = strchr(p, ':');
+        const char *q = strchr(p, listSeparator);
         size_t subLength = (q == NULL) ? strlen(p) : (size_t)(q - p);
 
         // skip empty entries, the "::" in a path case
@@ -479,12 +508,19 @@ bool SysFileSystem::resolveTilde(FileNameBuffer &name)
     // does it start with the user home marker?
     // this is the typical case.  This is a directory based off of
     // the current users home directory.
-    if (name.at(1) == '\0' || name.at(1) == '/')
+    if (name.at(1) == '\0' || isPathDelimiter(name.at(1)))
     {
         // save everything after the first character
         tempName = ((const char *)name) + 1;
         // start with the home directory
         const char *home = getenv("HOME");
+#if defined(ORX_WASM)
+        // a host may have the home directory elsewhere
+        if (home == NULL && hostFileNames() != NULL)
+        {
+            home = hostFileNames()->home();
+        }
+#endif
         // without HOME the name cannot be resolved, as for an unknown user
         if (home == NULL)
         {
@@ -556,6 +592,13 @@ bool SysFileSystem::canonicalizeName(FileNameBuffer &name)
     {
         return false;
     }
+
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->canonicalize(name);
+    }
+#endif
 
     // does it start with the user home marker?
     if (name.startsWith('~'))
@@ -729,6 +772,12 @@ int SysFileSystem::deleteFile(const char *name)
  */
 int SysFileSystem::deleteDirectory(const char *name)
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->removeDirectory(name);
+    }
+#endif
     return remove(name) == 0 ? 0 : errno;
 }
 
@@ -1050,7 +1099,7 @@ bool SysFileSystem::isHidden(const char *name)
     size_t length = strlen(name);
     for (size_t index = length - 1; index > 0; index--)
     {
-        if (name[index] == '.' && (index > 0 && name[index - 1] == '/'))
+        if (name[index] == '.' && (index > 0 && isPathDelimiter(name[index - 1])))
         {
             return true;
         }
@@ -1208,6 +1257,12 @@ bool SysFileSystem::isCaseSensitive()
  */
 bool SysFileSystem::isCaseSensitive(const char *name)
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->isCaseSensitive(name);
+    }
+#endif
 #if defined HAVE_PC_CASE_SENSITIVE || defined HAVE_FS_CASEFOLD_FL
     AutoFree tmp = strdup(name);
 
@@ -1271,6 +1326,12 @@ bool SysFileSystem::isCaseSensitive(const char *name)
  */
 int SysFileSystem::getRoots(FileNameBuffer &roots)
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->roots(roots);
+    }
+#endif
     // just one root to return
     roots = "/";
     return 1;
@@ -1284,6 +1345,12 @@ int SysFileSystem::getRoots(FileNameBuffer &roots)
  */
 const char* SysFileSystem::getSeparator()
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->separator();
+    }
+#endif
     return "/";
 }
 
@@ -1295,6 +1362,12 @@ const char* SysFileSystem::getSeparator()
  */
 const char* SysFileSystem::getPathSeparator()
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->listSeparator();
+    }
+#endif
     return ":";
 }
 
@@ -1323,6 +1396,12 @@ bool SysFileSystem::getCurrentDirectory(FileNameBuffer &directory)
     {
         if (getcwd(directory, directory.capacity()) != NULL)
         {
+#if defined(ORX_WASM)
+            if (hostFileNames() != NULL)
+            {
+                hostFileNames()->fromHost(directory);
+            }
+#endif
             return true;
         }
         // erange indicates the buffer was too small. Anything else is a
@@ -1362,7 +1441,7 @@ bool SysFileSystem::setCurrentDirectory(const char *directory)
  */
 bool samePaths(const char *path1, const char *path2)
 {
-    AutoFree actualPath1 = realpath(path1, NULL);
+    AutoFree actualPath1 = SysProcess::realPath(path1);
 
     // realpath() gives a NULL return if the file does not exist. For this operation
     // at least one of the file must exist. If either does not exist, they cannot be bad.
@@ -1371,7 +1450,7 @@ bool samePaths(const char *path1, const char *path2)
         return false;
     }
 
-    AutoFree actualPath2 = realpath(path2, NULL);
+    AutoFree actualPath2 = SysProcess::realPath(path2);
 
     if (actualPath2 == NULL)
     {
@@ -1756,6 +1835,12 @@ int SysFileSystem::moveFile(const char *fromFile, const char *toFile)
  */
 const char* SysFileSystem::getPathEnd(const char *name)
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->pathEnd(name);
+    }
+#endif
     return strrchr(name, PathDelimiter);             // find the last backslash in name
 }
 
@@ -1770,6 +1855,13 @@ const char* SysFileSystem::getPathEnd(const char *name)
  */
 const char* SysFileSystem::getPathStart(const char *name)
 {
+#if defined(ORX_WASM)
+    // after a root of the host's (a drive)
+    if (hostFileNames() != NULL)
+    {
+        return name + hostFileNames()->rootLength(name);
+    }
+#endif
     // this always starts with the name
     return name;
 }
@@ -1782,6 +1874,12 @@ const char* SysFileSystem::getPathStart(const char *name)
  */
 bool SysFileSystem::getTemporaryPath(FileNameBuffer &temporary)
 {
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL && hostFileNames()->temporaryPath(temporary))
+    {
+        return true;
+    }
+#endif
     if (!SystemInterpreter::getEnvironmentVariable("TMPDIR", temporary))
     {
         temporary = "/tmp";

@@ -44,13 +44,20 @@
 #include "IntegerClass.hpp"
 #include "RexxDateTime.hpp"
 #include "SystemInterpreter.hpp"
+#if defined(ORX_WASM)
+#include "SystemInterpreterHosted.hpp"   // the host's clock (platform/hosted)
+#endif
 
 
 void SystemInterpreter::getCurrentTime(RexxDateTime *Date )
 {
     struct tm *SystemDate;               /* system date structure ptr  */
     struct timeval tv;
+#if defined(ORX_WASM)
+    hostTimeOfDay(&tv);
+#else
     gettimeofday(&tv, NULL);
+#endif
 
 #ifdef AIX
     struct tm SD;                        /* system date area           */
@@ -103,9 +110,13 @@ void SystemInterpreter::getCurrentTime(RexxDateTime *Date )
  */
 int64_t SystemInterpreter::getNanosecondTicks()
 {
+#if defined(ORX_WASM)
+    return hostNanosecondTicks();
+#else
     struct timespec time;
     clock_gettime(CLOCK_REALTIME, &time);
     return (int64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+#endif
 }
 
 

@@ -202,16 +202,37 @@ set (VERSION_INFO "-version-info ${ORX_CURRENT}:${ORX_REVISION}:${ORX_AGE}")
 set (ORX_VERSION ${ORX_CURRENT}.${ORX_AGE}.${ORX_REVISION})
 
 
+# WebAssembly builds: Emscripten (browser, Node) and WASI (any WASI runtime)
+if (EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
+   set (ORX_WASM TRUE)
+   add_compile_definitions(ORX_WASM)
+endif ()
+if (CMAKE_SYSTEM_NAME STREQUAL "WASI")
+   set (ORX_WASI TRUE)
+endif ()
 # Set the platform subdirectory name
 if (WIN32)
    set (ORX_PLATFORM_DIR platform/windows)
    set (ORX_IMAGE_OUTPUT_LOCATION ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 else ()
-   set (ORX_PLATFORM_DIR platform/unix)
-   set (ORX_IMAGE_OUTPUT_LOCATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+   # a WebAssembly build may name its own (-DORX_PLATFORM_DIR=platform/java)
+   if (NOT (ORX_WASM AND DEFINED ORX_PLATFORM_DIR))
+      set (ORX_PLATFORM_DIR platform/unix)
+   endif ()
+   if (ORX_WASM)
+      # The WASM runtime embeds the image from the executable output directory.
+      set (ORX_IMAGE_OUTPUT_LOCATION ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+   else ()
+      set (ORX_IMAGE_OUTPUT_LOCATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+   endif ()
 endif ()
 # Set path to look for include files
 include_directories(BEFORE api api/${ORX_PLATFORM_DIR})
+if (ORX_WASM)
+   # what the platforms that run inside a host share
+   include_directories(common/platform/hosted interpreter/platform/hosted
+                       rexxapi/common/platform/hosted)
+endif ()
 
 
 # defining ORX_REXXPATH will set a default for the REXX_PATH environment variable
@@ -359,7 +380,10 @@ endif ()
 # not have to write a revert.
 option (ORX_ENABLE_IPO "Use interprocedural optimization when the compiler supports it" ON)
 
-if (ORX_ENABLE_IPO AND NOT CMAKE_VERSION VERSION_LESS "3.9")
+# WebAssembly: no IPO.  With LTO the final code generation happens in the
+# linker without -fwasm-exceptions, and every catch is lost (found building
+# for WASI: 0 try_table in the binary, any Rexx error ends the program).
+if (ORX_ENABLE_IPO AND NOT ORX_WASM AND NOT CMAKE_VERSION VERSION_LESS "3.9")
   include (CheckIPOSupported)
   check_ipo_supported (RESULT ipo_supported OUTPUT ipo_output)
   if (ipo_supported)
@@ -460,10 +484,12 @@ if (NOT WIN32) # Unix header files, libraries, and functions
   check_include_file(sys/signal.h HAVE_SYS_SIGNAL_H)
   check_include_file(sys/xattr.h  HAVE_SYS_XATTR_H)
   check_include_file(wordexp.h    HAVE_WORDEXP_H)
-  set (CURSES_NEED_NCURSES TRUE)
-  include(FindCurses) # sets CURSES_HAVE_NCURSES_H and CURSES_HAVE_NCURSES_NCURSES_H
-  message(STATUS "CURSES_HAVE_NCURSES_H is ${CURSES_HAVE_NCURSES_H}")
-  message(STATUS "CURSES_HAVE_NCURSES_NCURSES_H is ${CURSES_HAVE_NCURSES_NCURSES_H}")
+  if (NOT ORX_WASM)
+    set (CURSES_NEED_NCURSES TRUE)
+    include(FindCurses) # sets CURSES_HAVE_NCURSES_H and CURSES_HAVE_NCURSES_NCURSES_H
+    message(STATUS "CURSES_HAVE_NCURSES_H is ${CURSES_HAVE_NCURSES_H}")
+    message(STATUS "CURSES_HAVE_NCURSES_NCURSES_H is ${CURSES_HAVE_NCURSES_NCURSES_H}")
+  endif ()
 
   message(STATUS "-- determine available libraries --")
   set(CMAKE_REQUIRED_LIBRARIES ${CMAKE_DL_LIBS})
@@ -691,6 +717,13 @@ set (common_rexxapi_sources
             ${build_common_platform_dir}/SysFile.cpp
             ${build_common_platform_dir}/SysProcess.cpp
             ${build_common_platform_dir}/SysThread.cpp)
+if (ORX_WASM)
+   set (hosted_common_sources
+            ${build_common_dir}/platform/hosted/SysLibraryHosted.cpp
+            ${build_common_dir}/platform/hosted/SysProcessHosted.cpp
+            ${build_common_dir}/platform/hosted/SysThreadHosted.cpp)
+   list (APPEND common_rexxapi_sources ${hosted_common_sources})
+endif ()
 # additional source files required by specific platforms
 if (WIN32)
    set (platform_rexxapi_sources
@@ -698,14 +731,35 @@ if (WIN32)
             ${build_rexxapi_client_platform_dir}/rexxapi.def
             ${build_platform_dir}/verinfo.rc)
    set (platform_rexxapi_libs wsock32)
+elseif (ORX_WASM AND DEFINED ORX_WASM_REXXAPI_SOURCES)
+   # a WebAssembly build may give its own (a host without sockets has no
+   # use for SysCSStream.cpp and may not compile it)
+   set (platform_rexxapi_sources ${ORX_WASM_REXXAPI_SOURCES})
 else ()
    set (platform_rexxapi_sources
             ${build_rexxapi_common_platform_dir}/SysCSStream.cpp)
 endif ()
 # Library definition
-add_library(rexxapi SHARED
-            ${common_rexxapi_sources}
-            ${platform_rexxapi_sources})
+if (ORX_WASM)
+  # No rxapi daemon in a WASM process: the API server (queues, registrations,
+  # macrospace) is linked in and reached through SysLoopbackConnection.
+  add_library(rexxapi STATIC
+              ${common_rexxapi_sources}
+              ${platform_rexxapi_sources}
+              ${build_rexxapi_client_dir}/platform/hosted/SysLocalAPIManagerHosted.cpp
+              ${build_rexxapi_common_dir}/platform/hosted/SysLoopbackConnection.cpp
+              ${build_rexxapi_server_dir}/APIServer.cpp
+              ${build_rexxapi_server_dir}/APIServerInstance.cpp
+              ${build_rexxapi_server_dir}/APIServerThread.cpp
+              ${build_rexxapi_server_dir}/MacroSpaceManager.cpp
+              ${build_rexxapi_server_dir}/QueueManager.cpp
+              ${build_rexxapi_server_dir}/RegistrationManager.cpp)
+  target_include_directories(rexxapi PRIVATE ${build_rexxapi_server_dir})
+else ()
+  add_library(rexxapi SHARED
+              ${common_rexxapi_sources}
+              ${platform_rexxapi_sources})
+endif ()
 # Include file definition
 target_include_directories(rexxapi PUBLIC
             ${build_rexxapi_client_dir}
@@ -945,6 +999,14 @@ set (common_sources ${build_common_dir}/Utilities.cpp
             ${build_common_platform_dir}/SysProcess.cpp
             ${build_common_platform_dir}/SysSemaphore.cpp
             ${build_common_platform_dir}/SysThread.cpp)
+if (ORX_WASM)
+   list (APPEND common_sources ${hosted_common_sources})
+   list (APPEND platform_sources ${build_interpreter_dir}/platform/hosted/SysFileSystemHosted.cpp
+            ${build_interpreter_dir}/platform/hosted/SysFileSystemWindowsHost.cpp
+            ${build_interpreter_dir}/platform/hosted/SystemCommandsHosted.cpp
+            ${build_interpreter_dir}/platform/hosted/SystemCommandsWindowsHost.cpp
+            ${build_interpreter_dir}/platform/hosted/SystemInterpreterHosted.cpp)
+endif ()
 set (runtime_sources ${build_runtime_dir}/InternalPackage.cpp
             ${build_runtime_dir}/Interpreter.cpp
             ${build_runtime_dir}/InterpreterInstance.cpp
@@ -982,9 +1044,48 @@ else ()
 endif ()
 
 # Library definition
-add_library(rexx SHARED
-            ${common_interpreter_sources}
-            ${platform_interpreter_sources})
+if (ORX_WASM)
+  # WASM builds statically embed the native extension packages (see
+  # PackageManager::embeddedPackages): there is no dlopen.  The ones that need
+  # nothing from the system beyond files.  rxsock and rxunixsys need
+  # sockets and Unix system calls: ORX_WASM_SYSTEM_PACKAGES, on by default
+  # but for WASI preview 1, which has neither unless its host gives them.
+  set (wasm_embedded_package_sources
+              ${build_extensions_rxregexp_dir}/automaton.cpp
+              ${build_extensions_rxregexp_dir}/dblqueue.cpp
+              ${build_extensions_rxregexp_dir}/rxregexp.cpp
+              ${build_extensions_rxmath_dir}/rxmath.cpp
+              ${build_extensions_hostemu_platform_dir}/hostemu.cpp
+              ${build_extensions_hostemu_dir}/cmdparse.cpp)
+  if (NOT DEFINED ORX_WASM_SYSTEM_PACKAGES)
+    if (ORX_WASI)
+      set (ORX_WASM_SYSTEM_PACKAGES OFF)
+    else ()
+      set (ORX_WASM_SYSTEM_PACKAGES ON)
+    endif ()
+  endif ()
+  if (ORX_WASM_SYSTEM_PACKAGES)
+    list (APPEND wasm_embedded_package_sources
+              ${build_extensions_rxsock_dir}/rxsock.cpp
+              ${build_extensions_rxsock_dir}/rxsockfn.cpp
+              ${build_extensions_platform_dir}/rxunixsys/rxunixsys.cpp)
+    set (wasm_embedded_package_definitions ORX_WASM_RXSOCK ORX_WASM_RXUNIXSYS)
+  endif ()
+  set_source_files_properties(${wasm_embedded_package_sources}
+              PROPERTIES COMPILE_DEFINITIONS OOREXX_EMBEDDED_PACKAGE)
+  add_library(rexx STATIC
+              ${common_interpreter_sources}
+              ${platform_interpreter_sources}
+              ${wasm_embedded_package_sources})
+  target_include_directories(rexx PRIVATE ${build_extensions_hostemu_dir})
+  if (wasm_embedded_package_definitions)
+    target_compile_definitions(rexx PRIVATE ${wasm_embedded_package_definitions})
+  endif ()
+else ()
+  add_library(rexx SHARED
+              ${common_interpreter_sources}
+              ${platform_interpreter_sources})
+endif ()
 
 set (core_platform_classes ${build_interpreter_platform_dir}/PlatformObjects.orx)
 # Include file definition
@@ -1037,6 +1138,15 @@ endif ()
 # have a rexx library target
 add_executable(rexx_exe ${build_utilities_rexx_dir}/rexx.cpp
                         ${platform_rexx_exe_sources})
+if (ORX_WASM)
+  # rexxc, rxqueue and rxsubcom are part of the WASM rexx executable
+  # (multi-call, see utilities/rexx/platform/hosted/rexxc-main.cpp)
+  target_sources(rexx_exe PRIVATE ${build_utilities_dir}/rexx/platform/hosted/RexxTools.cpp
+                                  ${build_utilities_dir}/rexx/platform/hosted/rexxc-main.cpp
+                                  ${build_utilities_dir}/rexx/platform/hosted/rxqueue-main.cpp
+                                  ${build_utilities_dir}/rexx/platform/hosted/rxsubcom-main.cpp)
+  target_include_directories(rexx_exe PRIVATE ${build_interpreter_platform_dir})
+endif ()
 # This allows the executable to have the same name as the library.
 SET_TARGET_PROPERTIES(rexx_exe
   PROPERTIES OUTPUT_NAME rexx)
@@ -1061,7 +1171,21 @@ target_include_directories(rexx_exe PUBLIC
             ${build_api_platform_dir}
             ${build_messages_dir})
 # Extra link library definitions
-target_link_libraries(rexx_exe rexx rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+if (ORX_WASM)
+  # librexx is a static archive in the WASM build.  Nothing references
+  # SystemInitialization.cpp, so without --whole-archive the linker drops it
+  # together with the _rexx_init() constructor that creates the kernel and
+  # resource locks; every SysMutex then stays uncreated, request() returns
+  # false without locking, and the interpreter runs threads unsynchronized.
+  if (ORX_WASI)
+    # CMake has no WHOLE_ARCHIVE feature for the WASI platform
+    target_link_libraries(rexx_exe -Wl,--whole-archive rexx -Wl,--no-whole-archive rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+  else ()
+    target_link_libraries(rexx_exe "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexx>" rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+  endif ()
+else ()
+  target_link_libraries(rexx_exe rexx rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+endif ()
 # Merge in extra manifestinformation on Windows
 if (WIN32)
 add_custom_command(TARGET rexx_exe POST_BUILD
@@ -1091,7 +1215,17 @@ target_include_directories(rexximage PUBLIC
             ${build_api_dir}
             ${build_api_platform_dir})
 # Extra link library definitions
-target_link_libraries(rexximage rexx rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+if (ORX_WASM)
+  # see rexx_exe: keep the _rexx_init() constructor
+  if (ORX_WASI)
+    # CMake has no WHOLE_ARCHIVE feature for the WASI platform
+    target_link_libraries(rexximage -Wl,--whole-archive rexx -Wl,--no-whole-archive rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+  else ()
+    target_link_libraries(rexximage "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexx>" rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+  endif ()
+else ()
+  target_link_libraries(rexximage rexx rexxapi ${CMAKE_REQUIRED_LIBRARIES})
+endif ()
 
 # handy macro for copying files from the source into the build directory.
 macro (copy_build_file name source)
@@ -1138,10 +1272,17 @@ if (WIN32)
 endif ()
 
 # Build the rexx.img file
-add_custom_command(OUTPUT ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
-           COMMAND $<TARGET_FILE:rexximage> ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
-           DEPENDS rexximage rxapi ${image_class_files} ${platform_rexx_img_depends}
-           WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+if (ORX_WASM)
+  add_custom_command(OUTPUT ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
+             COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:rexximage> ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
+             DEPENDS rexximage ${image_class_files} ${platform_rexx_img_depends}
+             WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+else ()
+  add_custom_command(OUTPUT ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
+             COMMAND $<TARGET_FILE:rexximage> ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img
+             DEPENDS rexximage rxapi ${image_class_files} ${platform_rexx_img_depends}
+             WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+endif ()
 
 add_custom_target(rexx_img ALL DEPENDS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img)
 install(PROGRAMS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img COMPONENT Core DESTINATION ${INSTALL_LIB_DIR} PERMISSIONS OWNER_EXECUTE GROUP_EXECUTE WORLD_EXECUTE OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ)
@@ -1343,6 +1484,10 @@ set_target_properties(rxmath PROPERTIES SOVERSION ${ORX_API_LEVEL})
 create_install_symlink(rxmath)
 
 #################### librxsock.so ################
+# WASM embeds RxSock into librexx (Emscripten) or has no sockets (WASI),
+# and has no ooSockets (liboosockets.so, below); native platforms keep the
+# shared packages.
+if (NOT ORX_WASM)
 # additional source files required by specific platforms
 if (WIN32)
    set (platform_rxsock_sources ${build_platform_dir}/verinfo.rc)
@@ -1384,6 +1529,7 @@ install(TARGETS oosockets RUNTIME COMPONENT Core DESTINATION ${INSTALL_LIB_DIR}
                           LIBRARY DESTINATION ${INSTALL_LIB_DIR} COMPONENT Core)
 set_target_properties(oosockets PROPERTIES SOVERSION ${ORX_API_LEVEL})
 create_install_symlink(oosockets)
+endif ()
 
 #################### librxregexp.so ################
 # additional source files required by specific platforms
@@ -1449,7 +1595,7 @@ install(TARGETS rxunixsys RUNTIME DESTINATION ${INSTALL_LIB_DIR}
 endif ()
 
 #################### liborxncurses.so ################
-if (NOT WIN32)
+if (NOT WIN32 AND NOT ORX_WASM)
    # need to copy this to the binary dir
    copy_build_file(ncurses.cls ${build_extensions_orxncurses_dir})
    # Sources for liborxncurses.so

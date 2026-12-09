@@ -73,6 +73,53 @@ StringTable *PackageManager::packageRoutines = OREF_NULL;     // table of functi
 StringTable *PackageManager::registeredRoutines = OREF_NULL;
 StringTable *PackageManager::loadedRequires = OREF_NULL;
 
+#if defined(ORX_WASM)
+extern RexxPackageEntry rxsock_package_entry;
+extern RexxPackageEntry rxregexp_package_entry;
+extern RexxPackageEntry rxmath_package_entry;
+extern RexxPackageEntry hostemu_package_entry;
+extern RexxPackageEntry orxnixclib_package_entry;
+
+// Extension packages linked into the WASM interpreter (there is no dlopen).
+// They are registered as internal packages when the image is built, so
+// ::REQUIRES of their .cls files and RxFuncAdd() find them without loading
+// a shared library.  Sockets and rxunixsys's system calls only when the
+// build links them (CMakeLists.txt, ORX_WASM_SYSTEM_PACKAGES).
+const PackageManager::EmbeddedPackage PackageManager::embeddedPackages[] =
+{
+#if defined(ORX_WASM_RXSOCK)
+    { "rxsock",   &rxsock_package_entry,   true },
+#endif
+    { "rxregexp", &rxregexp_package_entry, true },
+    { "rxmath",   &rxmath_package_entry,   true },
+    { "hostemu",  &hostemu_package_entry,  false },
+#if defined(ORX_WASM_RXUNIXSYS)
+    { "rxunixsys", &orxnixclib_package_entry, false },
+#endif
+    { NULL, NULL, false }
+};
+
+
+/**
+ * Find the embedded package entry matching a restored internal package.
+ *
+ * @param package The library package restored from the image.
+ *
+ * @return The package entry, or NULL if this is not an embedded package.
+ */
+RexxPackageEntry *PackageManager::findEmbeddedPackage(LibraryPackage *package)
+{
+    for (const EmbeddedPackage *e = embeddedPackages; e->name != NULL; e++)
+    {
+        if (package->isPackage(new_string(e->name)))
+        {
+            return e->entry;
+        }
+    }
+    return NULL;
+}
+#endif
+
 /**
  * Initialize the package manager global state.
  */
@@ -86,6 +133,15 @@ void PackageManager::initialize()
     loadInternalPackage(GlobalNames::REXX, rexxPackage);
     // REXXUTIL is also an internally contained package
     loadInternalPackage(GlobalNames::REXXUTIL, rexxutilPackage);
+#if defined(ORX_WASM)
+    for (const EmbeddedPackage *e = embeddedPackages; e->name != NULL; e++)
+    {
+        if (e->inImage)
+        {
+            loadInternalPackage(new_string(e->name), e->entry);
+        }
+    }
+#endif
 }
 
 
@@ -155,8 +211,13 @@ void PackageManager::restore()
             }
             else
             {
+#if defined(ORX_WASM)
+                RexxPackageEntry *embedded = findEmbeddedPackage(package);
+                package->reload(embedded != NULL ? embedded : rexxutilPackage);
+#else
                 // the only other choice is the REXXUTIL package
                 package->reload(rexxutilPackage);
+#endif
             }
         }
     }
@@ -231,6 +292,20 @@ LibraryPackage *PackageManager::loadLibrary(RexxString *name)
     // have we already loaded this package?
     // may need to bootstrap it up first.
     LibraryPackage *package = (LibraryPackage *)packages->get(name);
+#if defined(ORX_WASM)
+    // an embedded package that is loaded on first request?
+    if (package == NULL)
+    {
+        for (const EmbeddedPackage *e = embeddedPackages; e->name != NULL; e++)
+        {
+            if (!e->inImage && name->strCaselessCompare(e->name))
+            {
+                loadInternalPackage(name, e->entry);
+                return (LibraryPackage *)packages->get(name);
+            }
+        }
+    }
+#endif
     if (package == NULL)
     {
         package = new LibraryPackage(name);

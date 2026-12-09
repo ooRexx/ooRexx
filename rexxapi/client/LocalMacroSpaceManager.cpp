@@ -607,6 +607,11 @@ void LocalMacroSpaceManager::translateRexxProgram(const char *sourceFile, Manage
     // translated the file, we're finished with the source, so it can be released
     // once we exit the block.
     {
+        RexxReturnCode (RexxEntry *compiler)(const char *, CONSTRXSTRING *, RXSTRING *);
+#if defined(ORX_WASM)
+        // no dlopen() in a WASM process; the interpreter is linked in
+        compiler = RexxTranslateInstoreProgram;
+#else
         SysLibrary lib;
         if (!lib.load("rexx"))
         {
@@ -619,9 +624,8 @@ void LocalMacroSpaceManager::translateRexxProgram(const char *sourceFile, Manage
             throw new ServiceException(MACRO_TRANSLATION_ERROR, "Unable to compile Rexx program");
         }
 
-        RexxReturnCode (RexxEntry *compiler)(const char *, CONSTRXSTRING *, RXSTRING *);
-
         compiler = (RexxReturnCode (RexxEntry *)(const char *, CONSTRXSTRING *, RXSTRING *))proc;
+#endif
 
         ManagedRxstring sourceData;
         readRxstringFromFile(fileInst, sourceData, (size_t)fsize);

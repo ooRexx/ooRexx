@@ -54,6 +54,9 @@
 #include "ExternalFileBuffer.hpp"
 #include "SysFile.hpp"
 #include "SysFileSystem.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystemHosted.hpp"
+#endif
 #include "SystemInterpreter.hpp"
 #include "Utilities.hpp"
 #include "Numerics.hpp"
@@ -314,6 +317,13 @@ TreeFinder::TreeFinder(RexxCallContext *c, const char *f, RexxObjectPtr sa, cons
 {
     // save the initial file spec
     fileSpec = f;
+#if defined(ORX_WASM)
+    // a host whose file names are its own (SysFileSystemHosted.hpp)
+    if (hostFileNames() != NULL)
+    {
+        hostFileNames()->forPlatform(fileSpec);
+    }
+#endif
     // validate the file specification
     validateFileSpec();
     // process the SysFileTreeOptions

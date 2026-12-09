@@ -53,6 +53,9 @@
 #include "RexxCore.h"
 #include "SysActivity.hpp"
 #include "SysThread.hpp"
+#if defined(ORX_WASM)
+#include "SystemInterpreterHosted.hpp"   // the host's thread stacks (platform/hosted)
+#endif
 
 
 /**
@@ -82,6 +85,9 @@ void SysActivity::close()
  */
 void SysActivity::create(Activity *activity, size_t stackSize)
 {
+#if defined(ORX_WASM)
+    stackSize = hostThreadStackSize(stackSize);
+#endif
     // try to create the thread and raise an exception for any failure
     int rc = SysThread::createThread(threadId, valid, stackSize, threadFnc, (void *)activity);
     if (rc != 0)

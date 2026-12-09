@@ -52,6 +52,9 @@
 #include "StringClass.hpp"
 #include "SystemInterpreter.hpp"
 #include "ActivityManager.hpp"
+#if defined(ORX_WASM)
+#include "SysWasmHost.hpp"
+#endif
 
 
 // maximum length of an environment name.
@@ -80,6 +83,18 @@ void SystemInterpreter::validateAddressName(RexxString *name )
  */
 const char *SystemInterpreter::getPlatformName()
 {
+#if defined(ORX_WASM)
+    // WebAssembly: the host says what it is (SysWasmHost.hpp), as the same
+    // module may run on several; without an answer, the build's target
+    if (orxWasmPlatformName != NULL)
+    {
+        const char *name = orxWasmPlatformName();
+        if (name != NULL && *name != '\0')
+        {
+            return name;
+        }
+    }
+#endif
     return ORX_SYS_STR;
 }
 

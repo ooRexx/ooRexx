@@ -75,6 +75,9 @@ const char *SysProcess::executableFullPath = NULL;
 // directory of our Rexx shared libraries
 const char *SysProcess::libraryLocation = NULL;
 
+#if defined(ORX_WASM)
+#include "SysWasmHost.hpp"
+#endif
 
 #ifdef HAVE_KERN_PROC_ARGV
 /**
@@ -196,6 +199,15 @@ const char* SysProcess::getExecutableFullPath()
     char path[PATH_MAX] = ""; // we have no valid path yet
     const char *path_p = path;
 
+#if defined(ORX_WASM)
+    // WASM: the path the host gives (SysWasmHost.hpp), if any; realpath()
+    // below fails if this file system cannot see it, and the result is NULL
+    // (.nil), as with no path at all.
+    if (orxWasmExecutablePath != NULL && !orxWasmExecutablePath(path, sizeof(path)))
+    {
+        path[0] = '\0';
+    }
+#else
     // run Darwin/Solaris/BSD-specific functions to retrieve the path
     // in some cases they may fail to retrieve a valid path (e. g. on
     // NetBSD where HAVE_KERN_PROC_PATHNAME is defined, sysctl succeeds,
@@ -293,9 +305,10 @@ const char* SysProcess::getExecutableFullPath()
         }
         path[bytes] = '\0'; // we must always add a trailing NUL
     }
+#endif // ORX_WASM
 
     // this is the file location with any symbolic links resolved.
-    char *modulePath = realpath(path_p, NULL);
+    char *modulePath = realPath(path_p);
     if (modulePath == NULL)
     {
         return NULL;
@@ -320,7 +333,11 @@ const char* SysProcess::getLibraryLocation()
         return libraryLocation;
     }
 
-#ifdef HAVE_DLADDR
+#if defined(ORX_WASM)
+    // the directory the host gives (SysProcessHosted.cpp, platform/hosted)
+    libraryLocation = hostLibraryLocation();
+    return libraryLocation;
+#elif defined(HAVE_DLADDR)
     Dl_info dlInfo;
     if (dladdr((void *)RexxCreateQueue, &dlInfo) == 0)
     {

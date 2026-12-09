@@ -55,6 +55,12 @@
 
 #include <oorexxapi.h>
 
+
+#if defined(ORX_WASM)
+// the tools linked into the executable (RexxTools.cpp, platform/hosted)
+bool orxWasmTool(int argc, char **argv, int *rc);
+#endif
+
 int main (int argc, char **argv) {
     int   i;                             /* loop counter                      */
     int   rc = 0;                        /* actually running program RC       */
@@ -78,6 +84,14 @@ int main (int argc, char **argv) {
 
     wholenumber_t overrideCount = 0;        // +1 one time (switch -o), -1 always=global (switch -og)
     char          overrideString[512] = ""; // "::OPTIONS" directive string
+
+
+#if defined(ORX_WASM)
+    if (orxWasmTool(argc, argv, &rc))
+    {
+        return rc;
+    }
+#endif
 
     for (i = 1; i < argc; i++) {         /* loop through the arguments        */
                                          /* is this option a switch?          */

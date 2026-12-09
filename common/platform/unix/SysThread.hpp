@@ -81,6 +81,10 @@ public:
 
     static void sleep(int msecs);
     static int longSleep(uint64_t microseconds);
+#if defined(ORX_WASM)
+    static void interruptSleeps();     // WebAssembly: a "signal" ends the longSleep()s
+    static int hostLongSleep(uint64_t microseconds);   // (platform/hosted)
+#endif
     static uint64_t getMillisecondTicks()
     {
         struct timeval now;

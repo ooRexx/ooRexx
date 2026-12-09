@@ -194,6 +194,12 @@ int SysThread::longSleep(uint64_t microseconds)
     long secs = (long)microseconds / 1000000;
     long nanoseconds = (long)(microseconds % 1000000) * 1000;
 
+
+#if defined(ORX_WASM)
+    // no signals to end a nanosleep(): see SysThreadHosted.cpp (platform/hosted)
+    return hostLongSleep(microseconds);
+#endif
+
 #if defined( HAVE_NANOSLEEP )
     struct timespec    Rqtp, Rmtp;
     Rqtp.tv_sec = secs;

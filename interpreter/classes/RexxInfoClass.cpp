@@ -49,6 +49,9 @@
 #include "Interpreter.hpp"
 #include "SystemInterpreter.hpp"
 #include "SysProcess.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystemHosted.hpp"
+#endif
 #include "ArrayClass.hpp"
 #include "PackageClass.hpp"
 
@@ -361,7 +364,12 @@ RexxString *RexxInfo::getInterpreterDate()
  */
 RexxString *RexxInfo::getPlatform()
 {
+#if defined(ORX_WASM)
+    // the image is made by another host than the one that runs it
+    return new_string(SystemInterpreter::getPlatformName());
+#else
     return platformName;
+#endif
 }
 
 
@@ -394,6 +402,14 @@ RexxString *RexxInfo::getFileEndOfLine()
  */
 RexxString *RexxInfo::getPathSeparator()
 {
+#if defined(ORX_WASM)
+    // the image is made on the build host: a host whose file names are its
+    // own (SysFileSystemHosted.hpp) may separate lists with something else
+    if (hostFileNames() != NULL)
+    {
+        return new_string(SysFileSystem::getPathSeparator());
+    }
+#endif
     return pathSeparator;
 }
 
@@ -405,6 +421,13 @@ RexxString *RexxInfo::getPathSeparator()
  */
 RexxString *RexxInfo::getDirectorySeparator()
 {
+#if defined(ORX_WASM)
+    // (as the path separator)
+    if (hostFileNames() != NULL)
+    {
+        return new_string(SysFileSystem::getSeparator());
+    }
+#endif
     return directorySeparator;
 }
 

@@ -1,0 +1,65 @@
+/*----------------------------------------------------------------------------*/
+/*                                                                            */
+/* Copyright (c) 2026 Rexx Language Association. All rights reserved.         */
+/*                                                                            */
+/* This program and the accompanying materials are made available under       */
+/* the terms of the Common Public License v1.0 which accompanies this         */
+/* distribution. A copy is also available at the following address:           */
+/* https://www.oorexx.org/license.html                                        */
+/*                                                                            */
+/*----------------------------------------------------------------------------*/
+/**
+ * File names on the platforms that run inside a host.  The platform's code
+ * (SysFileSystem) takes Unix names; a host whose file names are its own
+ * (Windows: drives, backslashes, ;-separated lists) answers for them here.
+ */
+
+#ifndef SysFileSystemHosted_Included
+#define SysFileSystemHosted_Included
+
+#include <stddef.h>
+
+class FileNameBuffer;
+
+class HostFileNames
+{
+ public:
+    // is c a directory delimiter?
+    virtual bool isDelimiter(char c) = 0;
+    // the directory delimiter of the names the interpreter gives
+    virtual const char *separator() = 0;
+    // what separates the entries of a list of paths
+    virtual const char *listSeparator() = 0;
+    // the length of what a name has before its directories (a drive); 0 if
+    // it has nothing
+    virtual size_t rootLength(const char *name) = 0;
+    // the last directory delimiter of a name, or NULL
+    virtual const char *pathEnd(const char *name) = 0;
+    // the home directory when HOME is not set, or NULL
+    virtual const char *home() = 0;
+    // a name as the host gives it, made as the interpreter gives names
+    virtual void fromHost(FileNameBuffer &name) = 0;
+    // a name a program gives, made one the platform's code can take apart
+    // (Unix delimiters, no ~)
+    virtual void forPlatform(FileNameBuffer &name) = 0;
+    // SysFileSystem::canonicalizeName()
+    virtual bool canonicalize(FileNameBuffer &name) = 0;
+    // SysFileSystem::deleteDirectory()
+    virtual int removeDirectory(const char *name) = 0;
+    // SysFileSystem::isCaseSensitive()
+    virtual bool isCaseSensitive(const char *name) = 0;
+    // SysFileSystem::getRoots()
+    virtual int roots(FileNameBuffer &roots) = 0;
+    // SysFileSystem::getTemporaryPath(); false: as the platform does it
+    virtual bool temporaryPath(FileNameBuffer &temporary) = 0;
+};
+
+// a host that has such names defines this (weak), and gives them or NULL
+HostFileNames *orxWasmFileNames() __attribute__((weak));
+// the host's file names, or NULL: Unix names
+HostFileNames *hostFileNames();
+// the file names of a Windows host, for the hosts that can run on one
+// (SysFileSystemWindowsHost.cpp)
+HostFileNames *windowsHostFileNames();
+
+#endif

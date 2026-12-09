@@ -70,6 +70,9 @@ public:
     void dispatch(ServiceMessage &message);
     void sessionTerminated(APIServerThread *thread);
     void cleanupTerminatedSessions();
+#if defined(ORX_WASM)
+    void processMessage(ServiceMessage &message);
+#endif
 
 protected:
 

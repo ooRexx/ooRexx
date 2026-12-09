@@ -51,6 +51,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <dlfcn.h>
+#if defined(ORX_WASM)
+#include "SysLibraryHosted.hpp"     // libraries linked in (platform/hosted)
+#endif
 
 
 #define MAX_LIBRARY_NAME_LENGTH 250
@@ -68,6 +71,12 @@ void * SysLibrary::getProcedure(
 /* Function:  Resolve a named procedure in a library                          */
 /******************************************************************************/
 {
+#if defined(ORX_WASM)
+    if (SysLibraryHosted::owns(libraryHandle))
+    {
+        return SysLibraryHosted::getProcedure(libraryHandle, name);
+    }
+#endif
     return dlsym(libraryHandle, name);
 }
 
@@ -84,6 +93,15 @@ bool SysLibrary::load(
     {
         return false;
     }
+
+#if defined(ORX_WASM)
+    void *linkedIn = SysLibraryHosted::find(name);
+    if (linkedIn != NULL)
+    {
+        libraryHandle = linkedIn;
+        return true;
+    }
+#endif
 
     snprintf(nameBuffer, LIBARY_NAME_BUFFER_LENGTH, "lib%s%s", name, ORX_SHARED_LIBRARY_EXT);
     // try loading directly
@@ -148,6 +166,12 @@ void *SysLibrary::getPackageLoader(void *address)
  */
 bool SysLibrary::unload()
 {
+#if defined(ORX_WASM)
+    if (SysLibraryHosted::owns(libraryHandle))
+    {
+        return true;           // linked in: nothing to unload
+    }
+#endif
     if (libraryHandle != NULL)
     {
         dlclose(libraryHandle);

@@ -246,7 +246,12 @@ void LocalAPIManager::establishServerConnection()
         SysThread::sleep(50);
 
         // now loop multiple times, with a sleep interval, until we finally connect.
+#if defined(ORX_WASM)
+        // a host's daemon may need longer than rxapi to start
+        int count = SysLocalAPIManager::hostConnectTries(200);
+#else
         int count = 200;
+#endif
         while (count-- > 0)
         {
             try
@@ -273,6 +278,16 @@ void LocalAPIManager::establishServerConnection()
             // second delay on every launch, but that really should not happen.
             SysThread::sleep(10);
         }
+#if defined(ORX_WASM)
+        // a host's daemon could not be reached: run with the server linked
+        // in (not shared with other processes) rather than fail
+        if (SysLocalAPIManager::fallBackToInProcessServer())
+        {
+            connectionEstablished = false;
+            establishServerConnection();
+            return;
+        }
+#endif
         throw new ServiceException(API_FAILURE, "Object REXX API Manager could not be started.  This could be due to a version conflict!");
     }
 }
