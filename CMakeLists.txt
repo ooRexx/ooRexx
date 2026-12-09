@@ -741,8 +741,10 @@ else ()
 endif ()
 # Library definition
 if (ORX_WASM)
-  # No rxapi daemon in a WASM process: the API server (queues, registrations,
-  # macrospace) is linked in and reached through SysLoopbackConnection.
+  # The API server (queues, registrations, macrospace) is linked in.  Under
+  # Node it runs as a daemon (rexx.js --orx-wasm-rxapi) reached over a Unix
+  # socket (SysNodeConnection); in the browser it is used in-process through
+  # SysLoopbackConnection.
   add_library(rexxapi STATIC
               ${common_rexxapi_sources}
               ${platform_rexxapi_sources}

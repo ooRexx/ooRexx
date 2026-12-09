@@ -175,7 +175,7 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
    which the threads need.
 
    The Node command line, a rexx that sees the host's files, environment
-   and processes, with rexxc next to it (launchers
+   and processes, with rexxc, rxqueue and rxsubcom next to it (launchers
    that run node rexx.js), is a target of its
    own, in the bin-node subdirectory:
 

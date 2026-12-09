@@ -21,6 +21,9 @@ int orxWasmRexxcMain(int argc, char **argv);
 int orxWasmRxqueueMain(int argc, char **argv);
 int orxWasmRxsubcomMain(int argc, char **argv, char **envp);
 extern char **environ;
+// the host's RexxAPI daemon, run as a process of its own: rexx --orx-wasm-rxapi
+// (SysHostApiDaemon.hpp); a weak symbol, NULL where the host has no daemon
+int orxWasmRxapiMain() __attribute__((weak));
 // more tools a particular build links in (wasm/build-test.sh: the test
 // suite's rexxinstance); a weak symbol, NULL in the builds that have none.
 // Returns true, with the tool's return code in *rc, if it knows the tool.
@@ -55,6 +58,11 @@ bool orxWasmTool(int argc, char **argv, int *rc)
         if (strcmp(tool, "rxsubcom") == 0)
         {
             *rc = orxWasmRxsubcomMain(argc - 1, argv + 1, environ);
+            return true;
+        }
+        if (strcmp(tool, "rxapi") == 0 && orxWasmRxapiMain != NULL)
+        {
+            *rc = orxWasmRxapiMain();
             return true;
         }
         if (orxWasmExtraTool != NULL && orxWasmExtraTool(tool, argc - 1, argv + 1, rc))

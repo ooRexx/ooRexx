@@ -4,7 +4,7 @@
 # targets are defined.
 
 # what the Emscripten runtime gives its hosts, and what Node gives
-target_include_directories(rexx PRIVATE common/platform/emscripten common/platform/node)
+target_include_directories(rexx PRIVATE common/platform/emscripten common/platform/node rexxapi/common/platform/node)
 
 # The Emscripten runtime and its hosts: what they answer the hosted layer
 # (weak symbols there, so these objects must be linked in whole: the
@@ -13,7 +13,8 @@ target_sources(rexx PRIVATE ${build_common_dir}/platform/emscripten/SysProcessEm
          ${build_common_dir}/platform/node/SysProcessNode.cpp)
 target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSupportEmscripten.cpp
          ${build_interpreter_dir}/platform/emscripten/NativeStackEmscripten.cpp
-         ${build_interpreter_dir}/platform/node/SystemCommandsNode.cpp)
+         ${build_interpreter_dir}/platform/node/SystemCommandsNode.cpp
+         ${build_rexxapi_common_dir}/platform/node/SysNodeConnection.cpp)
 
 # native WebAssembly exceptions, the standardized ones (exnref): the legacy
 # encoding is deprecated (Firefox warns).  WebKit's wasm interpreter before
@@ -26,6 +27,8 @@ target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSup
 # compiles web-jdor.cpp with it too): Chromium rejects a module that mixes.
 set(ORX_WASM_EH -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
 target_compile_options(rexx PRIVATE -pthread ${ORX_WASM_EH})
+# SysNodeConnection.cpp (platform/node) is also the daemon: the server
+target_include_directories(rexx PRIVATE ${build_rexxapi_server_dir})
 target_compile_options(rexxapi PRIVATE -pthread ${ORX_WASM_EH})
 
 target_compile_options(rexximage PRIVATE -pthread ${ORX_WASM_EH})
@@ -122,7 +125,7 @@ add_custom_command(TARGET rexx_node POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser ${ORX_NODE_DIR}/parser)
 # the launchers: rexx, and the tools of the same rexx.js (rexx.js
 # --orx-wasm-TOOL, see utilities/rexx/platform/hosted/rexxc-main.cpp)
-foreach (ORX_NODE_TOOL rexx rexxc)
+foreach (ORX_NODE_TOOL rexx rexxc rxqueue rxsubcom)
   if (ORX_NODE_TOOL STREQUAL "rexx")
     set(ORX_NODE_OPTION "")
   else ()
