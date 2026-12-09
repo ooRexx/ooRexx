@@ -2762,13 +2762,15 @@ halted:
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
--- TCP's own attributes: there is no TCP here (88.938 to set them).
+-- TCP's own attributes: there is no TCP here. .nil, as in options: not
+-- this kind of socket's (Rony, 9/12/2026: .false for noDelay would say
+-- that small writes wait); 88.938 to set them.
 ::attribute noDelay get unguarded
-  return .false
+  return .nil
 ::attribute noDelay set unguarded
   raise syntax 88.938 array("noDelay", "a UnixSocket", "a TCPSocket")
 ::attribute keepAlive get unguarded
-  return .false
+  return .nil
 ::attribute keepAlive set unguarded
   raise syntax 88.938 array("keepAlive", "a UnixSocket", "a TCPSocket")
 ::attribute keepAliveIdle get unguarded
