@@ -2839,6 +2839,14 @@ bool RexxActivation::trap(RexxString *condition, DirectoryClass *exceptionObject
             activity->callHaltClearExit(this);
         }
         exceptionObject->put(GlobalNames::CATCH, GlobalNames::INSTRUCTION);
+        // the traps pending in the INTERPRET levels that the unwind ends
+        // belong to the code that runs them, as for a SIGNAL ON trap
+        // below (bug #2211)
+        for (RexxActivation *level = this; level != catchOwner && level->isInterpret(); level = level->parent)
+        {
+            level->parent->mergeTraps(level->conditionQueue);
+            level->conditionQueue = OREF_NULL;
+        }
         // the activation that owns the block jumps to the clause once the
         // unwind reaches it (see processCatch())
         catchOwner->catchBlock = catchingBlock;
