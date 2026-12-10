@@ -928,6 +928,8 @@ RexxObject* RexxActivation::run(RexxObject *_receiver, RexxString *name, RexxObj
 bool RexxActivation::processTraps()
 {
     bool caught = false;
+    // put the queue in the order the traps are taken (ANSI 8.2.4, 8.4.1)
+    orderTraps();
     size_t i = conditionQueue->items();
 
     std::exception_ptr ex; // manage delayed exception (see explanation below)
@@ -1003,9 +1005,97 @@ bool RexxActivation::processTraps()
             {
                 std::rethrow_exception(ex);
             }
+            // an EXIT in a CALL ON handler ends the program: nothing else
+            // pending is taken (ANSI 8.3.8, bug #2212)
+            if (executionState == RETURNED)
+            {
+                return caught;
+            }
+            // a SIGNAL ON trap ends the clause: the CALL ON handlers still
+            // pending are taken at the end of the first clause at the label
+            // (ANSI 8.4.1 and 8.2.4, bug #2212)
+            if (trapHandler->isSignal())
+            {
+                return caught;
+            }
         }
     }
     return caught;
+}
+
+
+/**
+ * Put the pending traps in the order they are taken: a SIGNAL ON trap
+ * first, as it is taken at once; then the CALL ON handlers in the order
+ * HALT, FAILURE, ERROR, NOTREADY (ANSI 8.2.4), and the others (USER) after
+ * them.  Within each group, the order in which they were raised.
+ */
+void RexxActivation::orderTraps()
+{
+    size_t count = conditionQueue->items();
+    if (count < 2)
+    {
+        return;
+    }
+    // six groups: SIGNAL, HALT, FAILURE, ERROR, NOTREADY, the rest
+    const size_t groups = 6;
+    Protected<ArrayClass> pending = new_array(count);
+    for (size_t i = 1; i <= count; i++)
+    {
+        pending->put(conditionQueue->pull(), i);
+    }
+    for (size_t group = 0; group < groups; group++)
+    {
+        for (size_t i = 1; i <= count; i++)
+        {
+            ArrayClass *item = (ArrayClass *)pending->get(i);
+            if (trapGroup(item) == group)
+            {
+                conditionQueue->append(item);
+            }
+        }
+    }
+}
+
+
+/**
+ * The group of a pending trap in the order traps are taken (see
+ * orderTraps()).
+ *
+ * @param pending The pending trap: its handler and condition object.
+ *
+ * @return 0 for a SIGNAL ON trap; 1 to 4 for a CALL ON handler of HALT,
+ *         FAILURE, ERROR and NOTREADY; 5 for any other.
+ */
+size_t RexxActivation::trapGroup(ArrayClass *pending)
+{
+    TrapHandler *handler = (TrapHandler *)pending->get(1);
+    if (handler->isSignal())
+    {
+        return 0;
+    }
+    DirectoryClass *conditionObj = (DirectoryClass *)pending->get(2);
+    RexxString *name = (RexxString *)conditionObj->get(GlobalNames::CONDITION);
+    if (name != OREF_NULL)
+    {
+        if (name->strCompare(GlobalNames::HALT))
+        {
+            return 1;
+        }
+        if (name->strCompare(GlobalNames::FAILURE))
+        {
+            return 2;
+        }
+        if (name->strCompare(GlobalNames::ERRORNAME))
+        {
+            return 3;
+        }
+        if (name->strCompare(GlobalNames::NOTREADY))
+        {
+            return 4;
+        }
+    }
+    return 5;
 }
 
 
@@ -5156,8 +5246,11 @@ RexxString *RexxActivation::formatTrace(RexxInstruction *instruction, PackageCla
 void RexxActivation::processClauseBoundary()
 {
     // do we have any pending CALL ON conditions?  Dispatch those
-    // now.
-    if (conditionQueue != OREF_NULL && !conditionQueue->isEmpty())
+    // now.  Not after a label: after a SIGNAL ON trap, the CALL ON handlers
+    // still pending are taken at the end of the first clause at the label
+    // (bug #2212)
+    if (conditionQueue != OREF_NULL && !conditionQueue->isEmpty() &&
+        (current == OREF_NULL || !current->isType(KEYWORD_LABEL)))
     {
         processTraps();
     }

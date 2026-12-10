@@ -315,6 +315,8 @@ class RexxActivation : public ActivationBase
    void              pushEnvironment(RexxObject *);
    RexxObject      * popEnvironment();
    bool              processTraps();
+   void              orderTraps();
+   size_t            trapGroup(ArrayClass *);
    void              mergeTraps(QueueClass *);
    bool              isErrorPending(TrapHandler *, DirectoryClass *);
    uint64_t          getRandomSeed(RexxInteger *);
