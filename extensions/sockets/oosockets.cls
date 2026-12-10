@@ -4185,13 +4185,55 @@ halted:
   end
   servers = list
 
+/** nameServerTimeout: the seconds lookup waits for a name server's answer,
+    each time it asks one: those set here (a number above 0) or, when none
+    are, the system's (Unix: resolv.conf's timeout option, 1 to 30; 5
+    without it). Set to .nil, the system's again. As resolv.conf's
+    timeout, it applies to every server, in every round (see
+    nameServerAttempts); a lookup's timeout, or lookupTimeout, still limits
+    the whole lookup. */
+::attribute nameServerTimeout get class unguarded
+  use strict arg
+  return self~dnsSetup("the name servers")[2]
+
+::attribute nameServerTimeout set class unguarded
+  expose serverTimeout
+  use strict arg value
+  if value \== .nil then do
+    value = checkTimeout(value, "Network~nameServerTimeout=", "value")
+    if value = 0 then
+      raise syntax 88.917 array("nameServerTimeout", "must be .nil or a number of seconds above 0; found 0")
+  end
+  serverTimeout = value
+
+/** nameServerAttempts: the rounds lookup makes of its name servers, each
+    asked once a round, before it gives up: those set here (a whole number,
+    1 or more) or, when none are, the system's (Unix: resolv.conf's
+    attempts option, 1 to 5; 2 without it). Set to .nil, the system's
+    again. */
+::attribute nameServerAttempts get class unguarded
+  use strict arg
+  return self~dnsSetup("the name servers")[3]
+
+::attribute nameServerAttempts set class unguarded
+  expose serverAttempts
+  use strict arg value
+  if value \== .nil then do
+    if \value~isA(.String) | \value~dataType("W") then
+      raise syntax 88.905 array("nameServerAttempts", value)
+    if value < 1 | value > 100 then
+      raise syntax 88.907 array("nameServerAttempts", 1, 100, value)
+    value = value + 0
+  end
+  serverAttempts = value
+
 -- Where lookup asks, and how: .array~of(servers, seconds for each try,
 -- rounds, the question's id). The servers: nameServers', if set; else the
 -- tests' (OOSOCKETS_TEST_DNS: "timeout rounds address port [address
 -- port]...", whose timeout and rounds count for nameServers' too);
 -- Windows' (from the system); or resolv.conf's, with its options.
 ::method dnsSetup class private unguarded
-  expose servers
+  expose servers serverTimeout serverAttempts
   use arg name
   r = self~nDnsSetup
   if r[1] \== "OK" then self~raiseLookup(r, name)
@@ -4213,6 +4255,8 @@ halted:
     found = conf[1]; per = conf[2]; rounds = conf[3]
   end
   if servers \== .nil then found = servers~copy
+  if var("serverTimeout"), serverTimeout \== .nil then per = serverTimeout
+  if var("serverAttempts"), serverAttempts \== .nil then rounds = serverAttempts
   return .array~of(found, per, rounds, id)
 
 /** lookup(name, type [, timeout]) (P21): the DNS records of name of a type,
@@ -4225,8 +4269,9 @@ halted:
     form, "\# 4 C0000201", with the bytes in rdata. For "PTR" the name may
     be an address (192.0.2.1 asks for 1.2.0.192.in-addr.arpa). The name
     servers are nameServers', asked one after the other, over UDP (TCP when
-    the answer does not fit), as often and for as long as resolv.conf's
-    options say (5 seconds and 2 rounds by default). A name that does not
+    the answer does not fit), as often and for as long as
+    nameServerAttempts and nameServerTimeout say (by default resolv.conf's
+    options: 5 seconds and 2 rounds without them). A name that does not
     exist: 48.3 "name not found"; when every server fails, the last one's
     error; timeout as resolve's. */
 ::method lookup class unguarded
