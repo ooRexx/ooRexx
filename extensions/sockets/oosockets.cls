@@ -111,6 +111,10 @@
 ::method nHandles  private unguarded external "LIBRARY oosockets sock_handles"
 ::method nDetach   private unguarded external "LIBRARY oosockets sock_detach"
 ::method nAdoptHandle class private external "LIBRARY oosockets sock_adopt_handle"
+::method nSendUrgent private unguarded external "LIBRARY oosockets socket_send_urgent"
+::method nReadUrgent private unguarded external "LIBRARY oosockets socket_read_urgent"
+::method nAtMark     private unguarded external "LIBRARY oosockets socket_at_mark"
+::method nUrgentInline private unguarded external "LIBRARY oosockets socket_urgent_inline"
 
 /* ---- class methods ------------------------------------------------------ */
 
@@ -304,6 +308,118 @@ halted:
   return r[2]
 halted:
   raise propagate
+
+/* ---- urgent data (P5) ---------------------------------------------------- */
+
+/* TCP's urgent data: one byte that the peer can read apart from the stream,
+   before what was sent ahead of it (Telnet's interrupt, FTP's ABOR). RFC
+   9293 (3.8.5) says new applications should not use it: implementations
+   differ (Windows points the urgent pointer past the byte, as RFC 793 did),
+   and middleboxes may clear it. Not with TLS: the byte would go past it
+   (SYNTAX 48.4, EOPNOTSUPP). */
+
+/** sendUrgent(byte): sends one byte as urgent data, after what
+    bufferOutput kept. Waits, at most writeTimeout, only if the system
+    takes nothing more now. Returns 0; if it fails, NOTREADY, and 1. */
+::method sendUrgent unguarded
+  expose name writeTimeout closed st desc
+  signal on halt name halted
+  use strict arg byte
+  if \byte~isA(.String) then
+    raise syntax 88.917 array("byte", "must be one byte; found" byte)
+  if byte~length \== 1 then
+    raise syntax 88.917 array("byte", "must be one byte; found" byte~length "bytes")
+  self~noTlsForUrgent("sendUrgent")
+  self~enterWrite
+  do
+    ok = self~sendKept("HELD")
+    if ok then do
+      if closed then do
+        st = "NOTREADY"; desc = "NOTREADY:closed"
+        ok = .false
+      end
+      else do
+        timeout = writeTimeout
+        if timeout == .nil then timeout = -1
+        r = self~nSendUrgent(byte, timeout)
+        loop while r[1] == "AGAIN"           -- see "HALT" in oosockets.cpp
+          r = self~nSendUrgent(byte, r[2])
+        end
+        select
+          when r[1] == "OK" then nop
+          when r[1] == "TIMEOUT" then do
+            st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"; ok = .false
+          end
+          otherwise
+            self~failed(r); ok = .false
+        end
+      end
+    end
+  finally
+    self~leaveWrite
+  end
+  if ok then return 0
+  raise notready description(name) additional(self) return (1)
+halted:
+  raise propagate
+
+/** readUrgent: the urgent byte that has arrived and was not read yet;
+    "" if none has (or, with urgentInline, since it comes in the stream).
+    Never waits: Network~select with mode "U" waits for one. If it fails,
+    NOTREADY, and "". */
+::method readUrgent unguarded
+  expose name closed st desc
+  self~noTlsForUrgent("readUrgent")
+  if closed then do
+    st = "NOTREADY"; desc = "NOTREADY:closed"
+    raise notready description(name) additional(self) return ("")
+  end
+  r = self~nReadUrgent
+  if r[1] == "OK" then return r[2]
+  if r[1] == "NONE" then return ""
+  self~failed(r)
+  raise notready description(name) additional(self) return ("")
+
+/** atUrgentMark: .true when the next byte the program reads is where the
+    urgent byte was sent (the mark): all that was sent before it has been
+    read (SIOCATMARK, and nothing left in the TCPSocket's own buffer). On
+    Windows, .true when urgent data waits to be read (Winsock's
+    SIOCATMARK says that instead). If it fails, NOTREADY, and .false. */
+::method atUrgentMark unguarded
+  expose name closed st desc buffer
+  self~noTlsForUrgent("atUrgentMark")
+  if closed then do
+    st = "NOTREADY"; desc = "NOTREADY:closed"
+    raise notready description(name) additional(self) return (.false)
+  end
+  r = self~nAtMark
+  if r[1] == "OK" then return r[2] == 1 & buffer == ""
+  self~failed(r)
+  raise notready description(name) additional(self) return (.false)
+
+/** .false (the default): an urgent byte is read apart, by readUrgent.
+    .true: it stays in the stream, at its place (SO_OOBINLINE). */
+::attribute urgentInline get unguarded
+  r = self~nUrgentInline(-1)
+  if r[1] == "OK" then return r[2] == 1
+  return .false
+::attribute urgentInline set unguarded
+  expose name
+  use strict arg value
+  if value \== .true & value \== .false then
+    raise syntax 88.927 array("urgentInline", value)
+  r = self~nUrgentInline(value)
+  if r[1] \== "OK" then do
+    self~failed(r)
+    raise notready description(name) additional(self)
+  end
+
+-- Urgent data and TLS: the byte would go past TLS.
+::method noTlsForUrgent private unguarded
+  expose tls name
+  use arg who
+  if tls then
+    raise syntax 48.4 array("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS")
 
 /* ---- input -------------------------------------------------------------- */
 
@@ -1129,7 +1245,7 @@ halted:
 /** host:port, as given or as accepted ("[::1]:8888" for IPv6). */
 /** readable([timeout [, mode]]): .true when the socket is ready, waiting
     for it up to timeout seconds (.nil, the default: as long as it takes;
-    0: no wait). mode as in Network~select: "R" (default), "L", "W". */
+    0: no wait). mode as in Network~select: "R" (default), "L", "W", "U". */
 ::method readable unguarded
   signal on halt name halted
   use strict arg timeout = .nil, mode = "R"
@@ -1146,6 +1262,7 @@ halted:
   expose buffer atEnd closed st inputShut
   use arg mode
   if atEnd | closed | inputShut | st == "ERROR" then return .true
+  if mode == "U" then return .false          -- the system's to say (P5)
   if mode \== "W", self~readBusy then return .false  -- what arrives is that read's
   if mode == "R" then return buffer \== ""
   if mode == "L" then return buffer~pos("0a"x) > 0
@@ -1519,6 +1636,7 @@ badLinger:
     when "TCP_KEEPIDLE" then return "keepAliveIdle"
     when "TCP_KEEPINTVL" then return "keepAliveInterval"
     when "TCP_KEEPCNT" then return "keepAliveCount"
+    when "SO_OOBINLINE" then return "urgentInline"
     otherwise return ""
   end
 
@@ -2969,6 +3087,17 @@ halted:
   return .nil
 ::attribute keepAliveCount set unguarded
   raise syntax 88.938 array("keepAliveCount", "a UnixSocket", "a TCPSocket")
+-- TCP's urgent data (P5), the same
+::attribute urgentInline get unguarded
+  return .nil
+::attribute urgentInline set unguarded
+  raise syntax 88.938 array("urgentInline", "a UnixSocket", "a TCPSocket")
+::method sendUrgent unguarded
+  raise syntax 88.938 array("sendUrgent", "a UnixSocket", "a TCPSocket")
+::method readUrgent unguarded
+  raise syntax 88.938 array("readUrgent", "a UnixSocket", "a TCPSocket")
+::method atUrgentMark unguarded
+  raise syntax 88.938 array("atUrgentMark", "a UnixSocket", "a TCPSocket")
 
 -- option's names of TCP and IP are not a UnixSocket's, on any system
 -- (macOS reads TCP_NODELAY of one, Linux refuses it, NetBSD's IP_TOS is
@@ -4737,7 +4866,9 @@ halted:
                      server socket has a client to accept; a UDP or DTLS
                      socket has a datagram to receive;
       "L"            as "R", but a TCPSocket needs a whole line (or its end);
-      "W"            a connected socket takes more data without waiting.
+      "W"            a connected socket takes more data without waiting;
+      "U"            a TCPSocket has urgent data (readUrgent), or its
+                     connection has ended, failed or been closed (P5).
     The collection itself is not changed. */
 ::method select class unguarded
   signal on halt name halted
@@ -4755,8 +4886,8 @@ halted:
   list = sockets~makeArray
   timeout = checkTimeout(timeout, who, "timeout")
   mode = mode~string~upper
-  if \.array~of("R", "L", "W")~hasItem(mode) then
-    raise syntax 88.916 array("mode", '"R", "L", "W"', mode)
+  if \.array~of("R", "L", "W", "U")~hasItem(mode) then
+    raise syntax 88.916 array("mode", '"R", "L", "W", "U"', mode)
   kinds = ""
   do i = 1 to list~items
     o = list[i]
@@ -4767,7 +4898,7 @@ halted:
         raise syntax 88.917 array("sockets", "item" i "must be a socket; found" o)
     end
   end
-  reading = mode \== "W"
+  reading = mode == "R" | mode == "L"
   nativeMode = mode
   if mode == "L" then nativeMode = "R"
   left = timeout
