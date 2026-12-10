@@ -81,8 +81,6 @@
 #define UNSET_FLAG  3
 #define MAX_VALUE   1280
 
-extern int putflag;
-
 // a thread that writes INPUT data to the command pipe
 class InputWriterThread : public SysThread
 {
@@ -327,22 +325,26 @@ static inline bool isEscape(char c)
 }
 
 
-/* Handle "export" command in same process */
+/**
+ * Handle an "export", "set" or "unset" command in the same process.
+ *
+ * "export NAME=value" and "set NAME=value" set the variable, with the value
+ * expanded as a shell would (see expandExportValue()); "unset NAME" removes
+ * it. The environment is changed only through setenv() and unsetenv(), which
+ * own the strings they keep: an entry is never freed here, since it may
+ * belong to setenv() (VALUE(..., 'ENVIRONMENT'), ENDLOCAL), which keeps it
+ * and may hand it out again.
+ *
+ * @param context The exit context.
+ * @param cmd     The command, from its keyword on.
+ * @param rc      Where the return code goes.
+ * @param flag    EXPORT_FLAG, SET_FLAG or UNSET_FLAG.
+ *
+ * @return true if the command was handled here, false if it is left to the shell.
+ */
 bool sys_process_export(RexxExitContext *context, const char * cmd, RexxObjectPtr &rc, int flag)
 {
-    char *Env_Var_String = NULL;         /* Environment variable string for   */
-    size_t size;                         /* size of the string                */
-    char      **Environment;             /* environment pointer               */
-    char  *np;
-    size_t i, iLength;
-    char   namebufcurr[1281];             /* buf for extracted name            */
-    char   cmd_name[1281];                /* name of the envvariable setting   */
-    char   *array;
     const char *st;
-    char   name[1281];                    /* is the name + value + =           */
-    char  *del = NULL;                    /* ptr to old unused memory          */
-
-    Environment = getEnvironment();       /* get the environment               */
     if (flag == EXPORT_FLAG)
     {
         st = &cmd[6];
@@ -359,124 +361,75 @@ bool sys_process_export(RexxExitContext *context, const char * cmd, RexxObjectPt
     {
         st++;
     }
-    strcpy(name, st);
-    iLength = strlen(st) + 1;
 
-/* if string == EXPORT_FLAG or string == SET and only blanks are delivered */
-
-    if ( ((flag == EXPORT_FLAG) || (flag == SET_FLAG)) &&  (iLength == 1) )
+    // "export" or "set" with only blanks: the shell lists the variables
+    if (((flag == EXPORT_FLAG) || (flag == SET_FLAG)) && (*st == '\0'))
     {
         return false;
     }
 
-    if (!putflag)
-    {                        /* first change in the environment ? */
-        /* copy all entries to dynamic memory                                   */
-        for (;*Environment != NULL; Environment++)
-        {                                  /*for all entries in the env         */
-            size = strlen(*Environment)+1;   /* get the size of the string        */
-            Env_Var_String = (char *)malloc(size); /* and alloc space for it      */
-            memcpy(Env_Var_String,*Environment,size);/* copy the string           */
-            putenv(Env_Var_String);          /* and chain it in                   */
-        }
-    }
-    putflag = 1;                         /* prevent do it again               */
-    Environment = getEnvironment();      /* reset the environment pointer     */
+    const char *equal = strchr(st, '=');
 
-/* do we have a assignment operator? If not return true           */
-/* The operating system treads this like no command, and so do we */
-
-    if ( !(strchr(name, '=')) && (flag != UNSET_FLAG) ) /*only set and export */
+    // no assignment operator: the operating system treats this like no
+    // command, and so do we (unless it redirects its output)
+    if ((equal == NULL) && (flag != UNSET_FLAG))
     {
-/* we do not have a assignment operator, but maybe a '|' for a    */
-/* controlled output                                              */
-        if ( (strchr(name, '|'))  || (strchr(name, '>')) || (strstr(name, ">>")) )
+        if ((strchr(st, '|')) || (strchr(st, '>')))
         {
             return false;
         }
-        else
+        rc = context->False();
+        return true;
+    }
+
+    // an '=' for unset: leave it to the shell, which gives the error message
+    if ((equal != NULL) && (flag == UNSET_FLAG))
+    {
+        return false;
+    }
+
+    int result = 0;
+    if (flag == UNSET_FLAG)
+    {
+        // a name that unsetenv() refuses (empty) is not set, so nothing to do
+        if (*st != '\0')
         {
-            // this worked ok (well, sort of)
-            rc = context->False();
-            return true;
+            result = unsetenv(st);
         }
     }
-
-/* no '=' for unset, so force a shell error message               */
-
-    if ( (strchr(name, '=')) && (flag == UNSET_FLAG) )
+    else
     {
-        return false;
-    }
+        // no name before the '=': leave it to the shell, which gives the error message
+        size_t nameLength = (size_t)(equal - st);
+        if (nameLength == 0)
+        {
+            return false;
+        }
+        char *name = (char *)malloc(nameLength + 1);
+        if (name == NULL)
+        {
+            return false;
+        }
+        memcpy(name, st, nameLength);
+        name[nameLength] = '\0';
 
-    for (i=0; (i<iLength) && (name[i]!='='); i++)
-    {
-        cmd_name[i] = name[i];
-    }
-
-/* lets try handling variables in the assignment string */
-
-    cmd_name[i]  = '\0';                /* copy the terminator           */
-
-    i++;                                /* the place after'=' */
-
-/* build "name=value", with the value expanded as a shell would do it */
-
-    char *expanded = expandExportValue(&(name[i]));
-    if (expanded == NULL)
-    {
-        return false;
-    }
-    size = strlen(cmd_name) + 1 + strlen(expanded) + 1;
-    array = (char *) malloc(size);
-    if (array == NULL)
-    {
+        // the value expanded as a shell would do it
+        char *expanded = expandExportValue(equal + 1);
+        if (expanded == NULL)
+        {
+            free(name);
+            return false;
+        }
+        result = setenv(name, expanded, 1);
         free(expanded);
-        return false;
-    }
-    snprintf(array, size, "%s=%s", cmd_name, expanded);
-    free(expanded);
-
-    Environment = getEnvironment();     /* get the beginning of the environment*/
-
-    for (;*Environment != NULL;Environment++)
-    {
-        np = *Environment;
-
-        for (i=0;(*np!='=')&&(i<255);np++,i++)
-        {
-            memcpy(&(namebufcurr[i]),np,1);  /* copy the character                */
-        }
-
-        namebufcurr[i] = '\0';                 /* copy the terminator          */
-
-        if (!strcmp(cmd_name,namebufcurr))/* have a match ?         */
-        {
-            del = *Environment;              /* remember it for deletion          */
-        }
-    }
-    /* find the entry in the environ     */
-    if (flag != UNSET_FLAG)
-    {
-        size = strlen(array)+1;
-        Env_Var_String = (char *)malloc(size);/* get the memory                    */
-        memcpy(Env_Var_String, array, size);
-        int errCode = putenv(Env_Var_String);
-        if (errCode != 0)
-        {
-            // non-zero is an error condition
-            context->RaiseCondition("ERROR", context->String(cmd), NULL, context->WholeNumberToObject(HOST_ERRNO(errno)));
-        }
-        else
-        {
-            rc = context->False();
-        }
+        free(name);
     }
 
-    free(array);
-    if (del)                              /* if there was a old one            */
+    if (result != 0)
     {
-        free(del);                         /* free it                           */
+        // an ERROR condition, as the shell would give a non-zero return code
+        context->RaiseCondition("ERROR", context->String(cmd), NULL, context->WholeNumberToObject(HOST_ERRNO(errno)));
+        return true;
     }
     rc = context->False();
     return true;

@@ -87,8 +87,6 @@ typedef struct _ENVENTRY {                  /* setlocal/endlocal structure    */
      size_t   size;                            /* size of the saved memory       */
 } ENVENTRY;
 
-int putflag = 0;                            /* static or dynamic env memory   */
-
 
 /******************************************************************************/
 /* Name:       SysExternalFunction                                            */
