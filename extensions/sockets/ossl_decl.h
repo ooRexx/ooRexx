@@ -151,6 +151,7 @@ void SSL_CTX_set_cookie_generate_cb(SSL_CTX *ctx,
          int (*app_gen_cookie_cb)(SSL *ssl, unsigned char *cookie, unsigned int *cookie_len));
 void SSL_CTX_set_cookie_verify_cb(SSL_CTX *ctx,
          int (*app_verify_cookie_cb)(SSL *ssl, const unsigned char *cookie, unsigned int cookie_len));
+void SSL_CTX_set_cert_cb(SSL_CTX *c, int (*cb)(SSL *ssl, void *arg), void *arg);
 int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
 int SSL_CTX_set_ex_data(SSL_CTX *ssl, int idx, void *data);
 int SSL_CTX_set_num_tickets(SSL_CTX *ctx, size_t num_tickets);
@@ -182,6 +183,8 @@ int SSL_peek_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_read_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_set1_host(SSL *s, const char *hostname);
 SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx);
+int SSL_use_PrivateKey(SSL *ssl, EVP_PKEY *pkey);
+int SSL_use_certificate(SSL *ssl, X509 *x);
 void SSL_set_accept_state(SSL *s);
 void SSL_set_bio(SSL *s, BIO *rbio, BIO *wbio);
 void SSL_set_connect_state(SSL *s);
@@ -199,6 +202,8 @@ int X509_STORE_set_flags(X509_STORE *ctx, unsigned long flags);
 int X509_VERIFY_PARAM_set1_ip_asc(X509_VERIFY_PARAM *param, const char *ipasc);
 int X509_cmp(const X509 *a, const X509 *b);
 void X509_free(X509 *a);
+struct X509_name_st *X509_get_issuer_name(const X509 *a);
+struct X509_name_st *X509_get_subject_name(const X509 *a);
 const char *X509_verify_cert_error_string(long n);
 PKCS12 *d2i_PKCS12(PKCS12 **a, const unsigned char **in, long len);
 X509 *d2i_X509(X509 **a, const unsigned char **in, long len);
@@ -258,6 +263,7 @@ int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
 #define DTLS_CTRL_GET_TIMEOUT                        73
 #define DTLS_CTRL_HANDLE_TIMEOUT                     74
 #define SSL_CTRL_EXTRA_CHAIN_CERT                    14
+#define SSL_CTRL_CHAIN_CERT                          89
 #define SSL_CTRL_MODE                                33
 #define SSL_CTRL_SET_TLSEXT_SERVERNAME_CB            53
 #define SSL_CTRL_SET_TLSEXT_SERVERNAME_ARG           54
@@ -309,6 +315,8 @@ int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
     SSL_CTX_ctrl((ctx), SSL_CTRL_SET_MIN_PROTO_VERSION, (version), NULL)
 #define SSL_CTX_add_extra_chain_cert(ctx, x509) \
     SSL_CTX_ctrl((ctx), SSL_CTRL_EXTRA_CHAIN_CERT, 0, (char *)(x509))
+#define SSL_add1_chain_cert(s, x509) \
+    SSL_ctrl((s), SSL_CTRL_CHAIN_CERT, 1, (char *)(x509))
 #define SSL_set_tlsext_host_name(s, name) \
     SSL_ctrl((s), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, (void *)(name))
 #define SSL_CTX_set_tlsext_servername_callback(ctx, cb) \

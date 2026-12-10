@@ -1637,6 +1637,26 @@ static bool sniMatches(const std::string &pattern, const std::string &host)
     return h == pattern;
 }
 
+// Which of a client's certificates (P20 (e)) to present to a server that
+// asks for one: the first whose chain (each certificate's issuer and
+// subject, DER: names) has one of the authorities the server named (DER);
+// the first one when none has, or the server named none (Schannel shows a
+// TLS 1.3 server's none).
+static size_t clientChoose(const std::vector<std::vector<std::string>> &names, const std::vector<std::string> &named)
+{
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        for (const std::string &n : names[i])
+        {
+            if (std::find(named.begin(), named.end(), n) != named.end())
+            {
+                return i;
+            }
+        }
+    }
+    return 0;
+}
+
 #ifdef _WIN32
 // HELLO-PARSER-BEGIN
 // What a client's first flight says that a Schannel server must know before
@@ -2624,6 +2644,7 @@ static bool isAddress(const std::string &host)
 static bool winLoadCertificates(const std::string &data, const char *password, std::vector<std::string> &ders,
                                 std::string &why);
 static bool winCheckIdentity(const char *file, const char *password, std::string &der, std::string &why);
+static bool schClientChoose(Sch *c, std::string &why);
 static bool useSchannel();
 #endif
 
@@ -2878,6 +2899,12 @@ struct Sch
     // Schannel reads it); the name the client asked for (SNI); the protocol
     // chosen for it (ALPN), the only one Schannel is offered.
     std::string alpnWire;
+    // P20 (e). A client with several certificates: all of them, none in its
+    // credentials until the server asks (schClientChoose); and what its
+    // credentials were acquired with, to acquire them again with one.
+    std::vector<TlsIdentity> clientIds;
+    DWORD credEnabled = 0;
+    bool credLegacy = false;
     std::shared_ptr<SchCred> first;
     bool helloRead = false;
     std::string serverName;
@@ -3450,6 +3477,18 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
         if (st == SEC_I_INCOMPLETE_CREDENTIALS || st == SEC_I_CONTINUE_NEEDED || st == SEC_E_OK)
         {
             schIssuerNames(c);                // the authorities the server named, if it asked
+        }
+        if (st == SEC_I_INCOMPLETE_CREDENTIALS && !c->clientIds.empty() && !c->identity)
+        {
+            // the server asks for a certificate of ours, and we have several
+            // (P20 (e)): the one for the authorities it named; asked again
+            std::string why;
+            c->out += tok;
+            if (!schClientChoose(c, why))
+            {
+                c->failed = SEC_E_NO_CREDENTIALS;
+            }
+            continue;
         }
         if (st == SEC_I_INCOMPLETE_CREDENTIALS && rounds < 16)
         {
@@ -4859,6 +4898,23 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
                                             std::string &why)
 {
     DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+    if (t.ids.size() > 1)
+    {
+        // several (P20 (e)): chosen when the server asks (schClientChoose)
+        for (const TlsIdentity &one : t.ids)
+        {
+            std::string der;
+            if (!winCheckIdentity(one.file.c_str(), one.password.c_str(), der, why))
+            {
+                why = "cannot use " + one.file + ": " + why;
+                return SEC_E_NO_CREDENTIALS;
+            }
+        }
+        c->clientIds = t.ids;
+        c->credEnabled = enabled;
+        c->credLegacy = legacyOnly;
+        return schCredentials(SECPKG_CRED_OUTBOUND, flags, enabled, nullptr, c->cred, legacyOnly);
+    }
     if (t.file.empty())
     {
         return schCredentials(SECPKG_CRED_OUTBOUND, flags, enabled, nullptr, c->cred, legacyOnly);
@@ -4880,6 +4936,50 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
     }
     c->identity = id;
     return st;
+}
+
+// The server asks a client with several certificates for one (P20 (e)):
+// the one for the authorities it named (c->issuers: TLS 1.2's; Schannel
+// shows none of TLS 1.3's), in new credentials. False and why if it cannot
+// be used.
+static bool schClientChoose(Sch *c, std::string &why)
+{
+    std::vector<std::vector<std::string>> names;
+    for (const TlsIdentity &one : c->clientIds)
+    {
+        std::vector<std::string> n;
+        std::string data;
+        WinIdentity id;
+        if (readFile(one.file.c_str(), data, why) && winIdentity(data, one.password.c_str(), false, id, why))
+        {
+            PCCERT_CONTEXT x = nullptr;
+            while ((x = CertEnumCertificatesInStore(id.store, x)) != nullptr)
+            {
+                n.push_back(std::string((const char *)x->pCertInfo->Issuer.pbData, x->pCertInfo->Issuer.cbData));
+                n.push_back(std::string((const char *)x->pCertInfo->Subject.pbData, x->pCertInfo->Subject.cbData));
+            }
+        }
+        names.push_back(n);
+    }
+    const TlsIdentity &one = c->clientIds[clientChoose(names, c->issuers)];
+    std::string data;
+    std::shared_ptr<WinIdentity> id = std::make_shared<WinIdentity>();
+    if (!readFile(one.file.c_str(), data, why) || !winIdentity(data, one.password.c_str(), true, *id, why))
+    {
+        why = "cannot use " + one.file + ": " + why;
+        return false;
+    }
+    DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+    std::shared_ptr<SchCred> cred;
+    SECURITY_STATUS st = schCredentials(SECPKG_CRED_OUTBOUND, flags, c->credEnabled, id->cert, cred, c->credLegacy);
+    if (st != SEC_E_OK)
+    {
+        why = "cannot use " + one.file + ": Schannel cannot use it: " + secText(st);
+        return false;
+    }
+    c->cred = cred;
+    c->identity = id;
+    return true;
 }
 
 // TLSOptions~certificate's check, by Windows: the file has a certificate and
@@ -4993,6 +5093,8 @@ static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, RexxArrayObject t
 
 static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, std::string &why);
 
+static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &why);
+
 // A client's context: the server's certificate is checked (setTrust), and
 // the client's own (TLSOptions~certificate), if it has one, is there for a
 // server that asks for it; nullptr and why if that one cannot be used.
@@ -5011,6 +5113,17 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
     if (!alpn.empty())
     {
         SSL_CTX_set_alpn_protos(ctx, (const unsigned char *)alpn.data(), (unsigned int)alpn.size());
+    }
+    if (t.ids.size() > 1)
+    {
+        // several (P20 (e)): the one for the authorities the server names,
+        // chosen when it asks (clientCertSelect)
+        if (!clientIdentities(ctx, t, why))
+        {
+            SSL_CTX_free(ctx);
+            return nullptr;
+        }
+        return ctx;
     }
     if (!t.file.empty() && !useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
     {
@@ -5152,16 +5265,34 @@ static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, st
 // with it): the protocols it speaks (ALPN, as alpnWire makes them); and,
 // on the context of its first certificate, every certificate's names and
 // the contexts of the others (SNI), each of which it holds a reference to.
+struct ClientIdentity
+{
+    X509 *leaf = nullptr;
+    EVP_PKEY *key = nullptr;
+    std::vector<X509 *> chain;
+    std::vector<std::string> names;    // every certificate's issuer and subject (DER)
+};
+
 struct CtxExtra
 {
     std::string alpn;
     std::vector<TlsIdentity> ids;      // [0] this context's
     std::vector<SSL_CTX *> others;     // ids[1], ids[2], ...
+    std::vector<ClientIdentity> clients;   // a client's several certificates (P20 (e))
     ~CtxExtra()
     {
         for (SSL_CTX *c : others)
         {
             SSL_CTX_free(c);
+        }
+        for (ClientIdentity &c : clients)
+        {
+            X509_free(c.leaf);
+            EVP_PKEY_free(c.key);
+            for (X509 *x : c.chain)
+            {
+                X509_free(x);
+            }
         }
     }
 };
@@ -5316,6 +5447,93 @@ static SSL_CTX *serverContext(RexxMethodContext *context, const TlsSettings &t, 
     SSL_CTX_set_tlsext_servername_callback(ctx, sniSelect);
     SSL_CTX_set_tlsext_servername_arg(ctx, x);
     return ctx;
+}
+
+// A certificate's issuer and subject, DER, for clientChoose.
+static void sslCertNames(X509 *x, std::vector<std::string> &names)
+{
+    const struct X509_name_st *both[2] = { X509_get_issuer_name(x), X509_get_subject_name(x) };
+    for (const struct X509_name_st *n : both)
+    {
+        unsigned char *der = nullptr;
+        int len = n != nullptr ? i2d_X509_NAME(n, &der) : 0;
+        if (len > 0)
+        {
+            names.push_back(std::string((const char *)der, (size_t)len));
+            OPENSSL_free(der);
+        }
+    }
+}
+
+// A client asked for a certificate, with several (P20 (e)): the one for the
+// authorities the server named, its key and its chain, on this connection.
+static int clientCertSelect(SSL *ssl, void *arg)
+{
+    CtxExtra *x = (CtxExtra *)arg;
+    if (x->clients.empty())
+    {
+        return 1;
+    }
+    std::vector<std::string> named;
+    sslIssuerNames(ssl, named);
+    std::vector<std::vector<std::string>> names;
+    for (const ClientIdentity &c : x->clients)
+    {
+        names.push_back(c.names);
+    }
+    const ClientIdentity &c = x->clients[clientChoose(names, named)];
+    if (SSL_use_certificate(ssl, c.leaf) != 1 || SSL_use_PrivateKey(ssl, c.key) != 1)
+    {
+        return 0;
+    }
+    for (X509 *ch : c.chain)
+    {
+        SSL_add1_chain_cert(ssl, ch);
+    }
+    return 1;
+}
+
+// A client's several certificates, read (each one checked as useIdentity
+// checks it), kept in the context's CtxExtra for clientCertSelect. False
+// and why ("cannot use file: ...") if one cannot be used.
+static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &why)
+{
+    CtxExtra *x = new CtxExtra();
+    SSL_CTX_set_ex_data(ctx, ctxExtraIndex(), x);       // freed with ctx
+    for (const TlsIdentity &id : t.ids)
+    {
+        SSL_CTX *check = SSL_CTX_new(TLS_client_method());
+        bool ok = useIdentity(check, id.file.c_str(), id.password.c_str(), why);
+        SSL_CTX_free(check);
+        std::string data;
+        std::vector<X509 *> certs;
+        EVP_PKEY *key = nullptr;
+        if (!ok || !readFile(id.file.c_str(), data, why) || !loadCertificates(data, id.password.c_str(), certs, &key, why)
+            || certs.empty() || key == nullptr)
+        {
+            for (X509 *c : certs)
+            {
+                X509_free(c);
+            }
+            EVP_PKEY_free(key);
+            why = "cannot use " + id.file + ": " + (why.empty() ? std::string("no certificate") : why);
+            return false;
+        }
+        ClientIdentity c;
+        c.leaf = certs[0];
+        c.key = key;
+        for (size_t i = 0; i < certs.size(); i++)
+        {
+            sslCertNames(certs[i], c.names);
+            if (i > 0)
+            {
+                c.chain.push_back(certs[i]);
+            }
+        }
+        x->clients.push_back(c);
+    }
+    SSL_CTX_set_cert_cb(ctx, clientCertSelect, x);
+    return true;
 }
 
 // TLSOptions~nCheckIdentity(file, password): "OK" and the certificate (DER)

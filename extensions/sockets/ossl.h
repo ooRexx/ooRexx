@@ -100,6 +100,7 @@
     X(SSL_CTX_up_ref) X(SSL_CTX_use_PrivateKey) X(SSL_CTX_use_certificate) \
     X(SSL_ctrl) X(SSL_do_handshake) X(SSL_free) X(SSL_get0_param) \
     X(SSL_get0_alpn_selected) X(SSL_get_servername) X(SSL_set_SSL_CTX) \
+    X(SSL_CTX_set_cert_cb) X(SSL_use_PrivateKey) X(SSL_use_certificate) X(X509_get_issuer_name) X(X509_get_subject_name) \
     X(SSL_get1_peer_certificate) X(SSL_get_peer_cert_chain) X(SSL_get_client_CA_list) \
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
@@ -501,6 +502,7 @@ static bool osslLoad(std::string &why)
 #define SSL_CTX_new (ossl.SSL_CTX_new)
 #define SSL_CTX_set_alpn_protos (ossl.SSL_CTX_set_alpn_protos)
 #define SSL_CTX_set_alpn_select_cb (ossl.SSL_CTX_set_alpn_select_cb)
+#define SSL_CTX_set_cert_cb (ossl.SSL_CTX_set_cert_cb)
 #define SSL_CTX_set_cert_verify_callback (ossl.SSL_CTX_set_cert_verify_callback)
 #define SSL_CTX_set_cookie_generate_cb (ossl.SSL_CTX_set_cookie_generate_cb)
 #define SSL_CTX_set_cookie_verify_cb (ossl.SSL_CTX_set_cookie_verify_cb)
@@ -540,6 +542,8 @@ static bool osslLoad(std::string &why)
 #define SSL_set_connect_state (ossl.SSL_set_connect_state)
 #define SSL_set_ex_data (ossl.SSL_set_ex_data)
 #define SSL_shutdown (ossl.SSL_shutdown)
+#define SSL_use_PrivateKey (ossl.SSL_use_PrivateKey)
+#define SSL_use_certificate (ossl.SSL_use_certificate)
 #define SSL_write_ex (ossl.SSL_write_ex)
 #define TLS_client_method (ossl.TLS_client_method)
 #define TLS_server_method (ossl.TLS_server_method)
@@ -552,6 +556,8 @@ static bool osslLoad(std::string &why)
 #define X509_VERIFY_PARAM_set1_ip_asc (ossl.X509_VERIFY_PARAM_set1_ip_asc)
 #define X509_cmp (ossl.X509_cmp)
 #define X509_free (ossl.X509_free)
+#define X509_get_issuer_name (ossl.X509_get_issuer_name)
+#define X509_get_subject_name (ossl.X509_get_subject_name)
 #define X509_verify_cert_error_string (ossl.X509_verify_cert_error_string)
 #define d2i_PKCS12 (ossl.d2i_PKCS12)
 #define d2i_X509 (ossl.d2i_X509)

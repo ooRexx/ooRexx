@@ -1121,7 +1121,6 @@ halted:
   if peerPort == "" then where = "(" || host || ")"   -- a UnixSocket (P16)
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
-  call clientSettings options, who
   if timeout == .nil then timeout = -1
   r = self~nStartTLS(host, options~settings, timeout)
   loop while r[1] == "AGAIN"
@@ -1826,7 +1825,6 @@ badValue:
   use strict arg host, port, options = .nil, connectTimeout = .nil, localAddress = "", localPort = 0
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
-  if options \== .nil then call clientSettings options, "TLSSocket~new"
   if host~isA(.Collection) then
     raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "TCPSocket~new, then startTLS with the name the server's certificate has")
   timeout = checkTimeout(connectTimeout, "TLSSocket~new", "connectTimeout")
@@ -1906,7 +1904,11 @@ halted:
     example.org); without names, the DNS names among the certificate's own
     alternative names. To each client it presents the one for the name the
     client asked for (SNI, serverName), the first given when the client
-    asked for none, or for a name none of them has. A client has one. */
+    asked for none, or for a name none of them has. A client may be given
+    several too: to a server that asks for one, it presents the first whose
+    chain has one of the authorities the server names (acceptedIssuers);
+    the first given when none has, or the server names none, or the system
+    does not show them (Windows' own TLS with TLS 1.3). */
 ::method certificate
   expose identities
   use strict arg file, password = "", names = .nil
@@ -3428,7 +3430,6 @@ halted:
   timeout = checkTimeout(connectTimeout, "DTLSSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
   if options == .nil then options = .TLSOptions~new
-  call clientSettings options, "DTLSSocket~new"
   where = "(" || host || ", port" port")"
   settings = options~settings
   -- The host's lookup, within the timeout, or, without one, within
@@ -5062,14 +5063,6 @@ halted:
 /*============================================================================*/
 /* Helpers                                                                    */
 /*============================================================================*/
-
--- What a client's options may not say: a client presents one certificate
--- (the server has asked for it; which of several would be a guess).
-::routine clientSettings
-  use arg options, who
-  if options~identityCount > 1 then
-    raise syntax 88.938 array("Several certificates (TLSOptions~certificate)", who, "one")
-  return
 
 -- The names a certificate is for that a client can ask for (SNI: DNS
 -- names, not addresses), from Certificate's names, lowercase.
