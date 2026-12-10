@@ -37,6 +37,8 @@ target_link_options(rexximage PRIVATE
     -sNODERAWFS=1
     # passwd entry of the current user (see SysProcess.cpp)
     -Wl,--wrap=getpwnam,--wrap=getpwuid
+    # rxsock (whole-archive librexx) imports orxNodeResolve
+    "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/platform/emscripten/node-resolve.js"
     -sEXIT_RUNTIME=1
     -sSTACK_SIZE=8388608
     -sINITIAL_MEMORY=67108864
@@ -58,6 +60,8 @@ target_link_options(rexx_exe PRIVATE
     # (each new worker loads the whole module); timing-sensitive tests
     # (GUARD, TRACE of REPLY) depend on it
     -sPTHREAD_POOL_SIZE=4
+    # rxsock (whole-archive librexx) imports orxNodeResolve
+    "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/platform/emscripten/node-resolve.js"
     -sFORCE_FILESYSTEM=1
     -sEXIT_RUNTIME=1
     -sSTACK_SIZE=8388608
@@ -92,8 +96,9 @@ foreach (orx_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LI
 endforeach ()
 get_target_property(orx_node_link rexx_exe LINK_OPTIONS)
 list(FILTER orx_node_link EXCLUDE REGEX "--preload-file|^-sENVIRONMENT=|^-sFORCE_FILESYSTEM=")
-target_link_options(rexx_node PRIVATE ${orx_node_link} -sNODERAWFS=1 -sENVIRONMENT=node
-    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/node/node-pre.js")
+target_link_options(rexx_node PRIVATE ${orx_node_link} -sNODERAWFS=1 -sNODERAWSOCKETS=1 -sENVIRONMENT=node
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/node/node-pre.js"
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/node/node-sockets-pre.js")
 add_dependencies(rexx_node rexx_img)
 set(orx_node_files
     ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img

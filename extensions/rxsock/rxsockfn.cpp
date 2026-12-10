@@ -73,8 +73,12 @@
 #include <sys/time.h>
 #include <unistd.h>
 #if defined(__EMSCRIPTEN__)
-// Emscripten's sockets: blocking semantics restored (RxSockEmscripten.hpp)
+// Emscripten's sockets: blocking semantics restored and the host's name
+// resolution (RxSockEmscripten.hpp)
 #include "platform/emscripten/RxSockEmscripten.hpp"
+#define gethostbyname(name)            wasmGetHostByName(name)
+#define gethostbyaddr(addr, len, type) wasmGetHostByAddr(addr, len, type)
+#define gethostname(name, len)         wasmGetHostName(name, len)
 #endif
 
 #if defined( HAVE_SYS_SELECT_H )
@@ -148,6 +152,14 @@ RexxRoutine2(int, SockAccept, int, sock, OPTIONAL_RexxObjectPtr, stemSource)
     nameLen = sizeof(addr);
     // (int) cast avoids C4244 on Windows 64-bit
     int rc = (int)accept(sock, (struct sockaddr *)&addr, &nameLen);
+#if defined(__EMSCRIPTEN__)
+    double deadline = -1;
+    while (rc < 0 && wasmBlockingRetry(sock, deadline))
+    {
+        nameLen = sizeof(addr);
+        rc = (int)accept(sock, (struct sockaddr *)&addr, &nameLen);
+    }
+#endif
 
     // set the errno variables
     setErrno(context, rc >= 0);
@@ -345,6 +357,16 @@ RexxRoutine2(int, SockGetHostByName, CSTRING, name, RexxObjectPtr, stemSource)
 RexxRoutine0(RexxStringObject, SockGetHostId)
 {
     in_addr ia;
+#if defined(__EMSCRIPTEN__)
+    // getifaddrs() is not available: ask the host (RxSockEmscripten.hpp)
+    char wasmAddr[INET_ADDRSTRLEN + 1];
+    int wasmRc = wasmGetHostId(wasmAddr, sizeof(wasmAddr));
+    if (wasmRc != -2)
+    {
+        setErrno(context, wasmRc >= 0);
+        return context->String(wasmRc >= 0 ? wasmAddr : "0.0.0.0");
+    }
+#endif
 #ifdef WIN32
     char     pszBuff[256];                   // hostnames should be 255 chars or less
     PHOSTENT pHostEnt;                       // ptr to hostent structure
@@ -835,6 +857,14 @@ RexxRoutine5(int, SockRecvFrom, int, sock, CSTRING, var, int, dataLen, RexxObjec
      * call function
      *---------------------------------------------------------------*/
     int rc = recvfrom(sock,pBuffer,dataLen,flags,(struct sockaddr *)&addr,&addr_size);
+#if defined(__EMSCRIPTEN__)
+    double deadline = -1;
+    while (rc < 0 && wasmBlockingRetry(sock, deadline))
+    {
+        addr_size = sizeof(addr);
+        rc = recvfrom(sock,pBuffer,dataLen,flags,(struct sockaddr *)&addr,&addr_size);
+    }
+#endif
 
     // set the errno information
     setErrno(context, rc >= 0);
