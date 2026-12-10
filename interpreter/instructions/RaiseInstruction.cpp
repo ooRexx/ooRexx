@@ -173,6 +173,11 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
     RexxString *_description = OREF_NULL;
     RexxObject *rc = OREF_NULL;
     RexxObject *_result = OREF_NULL;
+    // what is made here, not by an expression (which the eval stack keeps),
+    // kept from the garbage collector while the rest is evaluated: the
+    // ARRAY items, ADDITIONAL and RESULT can run one
+    ProtectedObject protectedRc;
+    ProtectedObject protectedAdditional;
 
     // and start evaluating
     // extra RC information (SYNTAX, ERROR, and FAILURE only)
@@ -196,6 +201,7 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
         // THROW for a THROW)
         wholenumber_t msgNum = Interpreter::syntaxErrorNumber(rc, instructionFlags[raise_throw]);
         rc = new_integer(msgNum);
+        protectedRc = rc;
     }
 
     // Reasonable defaults are set up, now see if we have explicit things given
@@ -284,6 +290,7 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
         {
             // get the array version, and it must be single dimension.
             _additional = _additional->requestArray();
+            protectedAdditional = _additional;
             if (_additional == TheNilObject || ((ArrayClass *)_additional)->isMultiDimensional())
             {
                 reportException(Error_Execution_syntax_additional);
