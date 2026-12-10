@@ -163,6 +163,7 @@
 
 #ifdef __APPLE__
   #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
+  #include <libproc.h>                     // proc_pidfdinfo: whether a socket listens (P13)
   #include <Security/Security.h>
   // An older SDK (SourceForge's macOS 10 builder) does not declare what came
   // with macOS 10.14: SecTrustEvaluateWithError. It is called only when the SDK
@@ -11072,6 +11073,259 @@ RexxMethod3(RexxArrayObject, mcast_option, CSELF, cself, CSTRING, name, CSTRING,
 }
 
 /*----------------------------------------------------------------------------*/
+/* Native handles (P13)                                                       */
+/*                                                                            */
+/* handle: the system's socket of an object, as a whole number (a file        */
+/* descriptor; on Windows a SOCKET), for a program that hands it to another   */
+/* library; handles: all of them, for an object that is several sockets (on   */
+/* a name, or a MulticastSocket in two). adopt: an object made of a socket    */
+/* the program got from elsewhere (inetd, systemd's LISTEN_FDS, another       */
+/* library), checked for its kind; detach: the socket, given up by its        */
+/* object without being closed.                                               */
+/*----------------------------------------------------------------------------*/
+
+static std::string handleText(sock_t fd)
+{
+    return std::to_string((unsigned long long)fd);
+}
+
+// A handle as a program gives it: a whole number that a socket can be.
+static bool parseHandle(const char *text, sock_t &fd)
+{
+    if (text == nullptr || *text == '\0')
+    {
+        return false;
+    }
+    for (const char *c = text; *c != '\0'; c++)
+    {
+        if (*c < '0' || *c > '9')
+        {
+            return false;
+        }
+    }
+    errno = 0;
+    unsigned long long v = strtoull(text, nullptr, 10);
+    if (errno != 0)
+    {
+        return false;
+    }
+    fd = (sock_t)v;
+#ifdef _WIN32
+    return fd != BAD_SOCKET && (unsigned long long)fd == v;
+#else
+    return v <= (unsigned long long)INT_MAX;
+#endif
+}
+
+// What a socket is: its family, type, whether it listens, whether it is
+// connected. 0, or the system's error (not a socket, no such handle).
+struct HandleKind
+{
+    int family = 0;
+    int type = 0;
+    bool listening = false;
+    bool connected = false;
+    std::string peer;                  // a Unix domain socket's path: the peer's, or its own (listening)
+};
+
+static int handleKind(sock_t fd, HandleKind &k)
+{
+    int type = 0;
+    socklen_type len = sizeof(type);
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, (char *)&type, &len) != 0)
+    {
+        return lastError();
+    }
+    k.type = type;
+    struct sockaddr_storage me;
+    memset(&me, 0, sizeof(me));
+    socklen_type meLen = sizeof(me);
+    if (getsockname(fd, (struct sockaddr *)&me, &meLen) != 0)
+    {
+        return lastError();
+    }
+    k.family = me.ss_family;
+    int on = 0;
+    len = sizeof(on);
+    if (type == SOCK_STREAM && getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, (char *)&on, &len) == 0)
+    {
+        k.listening = on != 0;
+    }
+#ifdef __APPLE__
+    // macOS answers SO_ACCEPTCONN with 0 for a socket that listens
+    // (measured, CI, 10/12/2026); the kernel's own view of the socket says.
+    if (type == SOCK_STREAM && !k.listening)
+    {
+        struct socket_fdinfo info;
+        if (proc_pidfdinfo(getpid(), (int)fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info)) == (int)sizeof(info))
+        {
+            k.listening = (info.psi.soi_options & SO_ACCEPTCONN) != 0;
+        }
+    }
+#endif
+    struct sockaddr_storage peer;
+    memset(&peer, 0, sizeof(peer));
+    socklen_type peerLen = sizeof(peer);
+    k.connected = !k.listening && getpeername(fd, (struct sockaddr *)&peer, &peerLen) == 0;
+    if (k.family == AF_UNIX)
+    {
+        int port = 0;
+        addressText(k.listening ? (const struct sockaddr *)&me : (const struct sockaddr *)&peer, k.peer, port);
+    }
+    return 0;
+}
+
+// What a socket is, in words: "an IPv4 stream socket that listens".
+static std::string handleWords(const HandleKind &k)
+{
+    std::string family = k.family == AF_INET ? "IPv4" : k.family == AF_INET6 ? "IPv6" :
+                         k.family == AF_UNIX ? "Unix domain" : "family " + std::to_string(k.family);
+    std::string type = k.type == SOCK_STREAM ? "stream" : k.type == SOCK_DGRAM ? "datagram" :
+                       k.type == SOCK_RAW ? "raw" : "type " + std::to_string(k.type);
+    std::string what = (family == "IPv4" ? "an " : "a ") + family + " " + type + " socket";
+    if (k.type == SOCK_STREAM)
+    {
+        what += k.listening ? " that listens" : k.connected ? " that is connected" : " neither connected nor listening";
+    }
+    return what;
+}
+
+// nAdoptHandle(handle, kind): "OK", a pointer for the class's init, and a
+// Unix domain socket's path ("" for others); "WRONG" and what the socket is;
+// or an error (not a socket). kind: "TCP" (a connected TCP socket), "UNIX"
+// (a connected Unix domain stream socket), "TCPSERVER", "UNIXSERVER" (one
+// that listens), "UDP".
+RexxMethod2(RexxArrayObject, sock_adopt_handle, CSTRING, handle, CSTRING, kind)
+{
+    sock_t fd;
+    if (!parseHandle(handle, fd))
+    {
+        return statusResult(context, "WRONG", context->String("not a handle"));
+    }
+    HandleKind k;
+    int err = handleKind(fd, k);
+    if (err != 0)
+    {
+        // not "socket is closed", errInfo's text for these
+        RexxArrayObject r = errorResult(context, err);
+#ifdef _WIN32
+        bool none = err == WSAENOTSOCK;
+#else
+        bool none = err == EBADF || err == ENOTSOCK;
+#endif
+        if (none)
+        {
+            const char *text = "not a socket";
+            context->ArrayPut(r, context->String(text), 2);
+        }
+        return r;
+    }
+    std::string want = kind;
+    bool inet = k.family == AF_INET || k.family == AF_INET6;
+    bool ok = want == "TCP" ? inet && k.type == SOCK_STREAM && k.connected :
+              want == "UNIX" ? k.family == AF_UNIX && k.type == SOCK_STREAM && k.connected :
+              want == "TCPSERVER" ? inet && k.type == SOCK_STREAM && k.listening :
+              want == "UNIXSERVER" ? k.family == AF_UNIX && k.type == SOCK_STREAM && k.listening :
+              want == "UDP" ? inet && k.type == SOCK_DGRAM : false;
+    if (!ok)
+    {
+        std::string what = handleWords(k);
+        return statusResult(context, "WRONG", context->String(what.c_str(), what.size()));
+    }
+    prepareSocket(fd);
+    setBlocking(fd, false);
+    Sock *s = new Sock(fd);
+    if (want == "UDP")
+    {
+        datagramBuffers(fd);           // as every UDP socket of ours: only made larger
+        connReset(fd, k.connected);
+        s->connected = k.connected;
+    }
+    RexxArrayObject r = statusResult(context, "OK", context->NewPointer(s));
+    context->ArrayAppendString(r, k.peer.c_str(), k.peer.size());
+    return r;
+}
+
+// nHandles: the handles of a TCPSocket, a TCPServerSocket, a UDPSocket (and
+// their subclasses), the first one the object's own (fd); none once it is
+// closed.
+RexxMethod1(RexxArrayObject, sock_handles, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    RexxArrayObject r = context->NewArray(1);
+    if (s == nullptr)
+    {
+        return r;
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    if (s->fd == BAD_SOCKET)
+    {
+        return r;
+    }
+    std::vector<sock_t> all(1, s->fd);
+    for (sock_t l : s->listeners)
+    {
+        if (l != BAD_SOCKET)
+        {
+            all.push_back(l);
+        }
+    }
+    if (s->helper != BAD_SOCKET)
+    {
+        all.push_back(s->helper);
+    }
+    for (sock_t fd : all)
+    {
+        std::string t = handleText(fd);
+        context->ArrayAppendString(r, t.c_str(), t.size());
+    }
+    return r;
+}
+
+// "the socket is <n> sockets of the system": detach gives one, or none.
+static RexxArrayObject severalSockets(RexxMethodContext *context, size_t n)
+{
+    return errorArray(context, "it is " + std::to_string(n) + " sockets of the system: see handles", "EINVAL",
+#ifdef _WIN32
+                      WSAEINVAL,
+#else
+                      EINVAL,
+#endif
+                      "", "SOCKET");
+}
+
+// nDetach: "OK" and the handle, which the object gives up without closing
+// it (TLS's state is dropped, nothing is sent); or an error.
+RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr)
+    {
+        return closedResult(context);
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    if (s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    size_t n = 1 + (s->helper != BAD_SOCKET ? 1 : 0);
+    for (sock_t l : s->listeners)
+    {
+        n += l != BAD_SOCKET ? 1 : 0;
+    }
+    if (n > 1)
+    {
+        return severalSockets(context, n);
+    }
+    sock_t fd = s->fd;
+    s->fd = BAD_SOCKET;
+    s->closing = true;
+    s->unixPath.clear();               // a UnixServerSocket's file stays
+    std::string t = handleText(fd);
+    return statusResult(context, "OK", context->String(t.c_str(), t.size()));
+}
+
+/*----------------------------------------------------------------------------*/
 /* DTLS: TLS over UDP                                                         */
 /*                                                                            */
 /* OpenSSL does DTLS 1.2, as it does TLS, and trust is decided as for TLS.    */
@@ -12542,9 +12796,74 @@ static RexxArrayObject clientStep(RexxMethodContext *context, DtlsHandle *h, dou
 // "TIMEOUT"; "SOCKET", text,
 // name, number (no socket to the host: resolving, creating); or "ERROR",
 // text, name, number (the handshake, the client's own certificate).
-RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
-            double, timeout, double, lookupLeft)
+// An adopted UDP socket for DTLS (P13): connected for a client, not for a
+// server. NULLOBJECT and fd, or what to answer ("WRONG", or an error).
+static RexxArrayObject adoptDatagram(RexxMethodContext *context, const char *handle, bool client, sock_t &fd)
 {
+    fd = BAD_SOCKET;
+    sock_t h;
+    if (!parseHandle(handle, h))
+    {
+        return statusResult(context, "WRONG", context->String("not a handle"));
+    }
+    HandleKind k;
+    int err = handleKind(h, k);
+    if (err != 0)
+    {
+        RexxArrayObject r = errorResult(context, err);
+        context->ArrayPut(r, context->String("SOCKET"), 1);
+        context->ArrayPut(r, context->String("not a socket"), 2);
+        return r;
+    }
+    if (!(k.family == AF_INET || k.family == AF_INET6) || k.type != SOCK_DGRAM || k.connected != client)
+    {
+        std::string what = handleWords(k) + (k.type == SOCK_DGRAM ? (k.connected ? " that is connected" :
+                                                                    " that is not connected") : "");
+        return statusResult(context, "WRONG", context->String(what.c_str(), what.size()));
+    }
+    prepareSocket(h);
+    fd = h;
+    return NULLOBJECT;
+}
+
+// Whether a socket is bound to every address of its family (in6addr_any,
+// INADDR_ANY).
+static bool boundToEvery(sock_t fd)
+{
+    struct sockaddr_storage me;
+    memset(&me, 0, sizeof(me));
+    socklen_type len = sizeof(me);
+    if (getsockname(fd, (struct sockaddr *)&me, &len) != 0)
+    {
+        return false;
+    }
+    if (me.ss_family == AF_INET6)
+    {
+        return IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)&me)->sin6_addr);
+    }
+    return me.ss_family == AF_INET && ((struct sockaddr_in *)&me)->sin_addr.s_addr == htonl(INADDR_ANY);
+}
+
+// handle (P13): "" or an adopted socket's (UDP, connected): no lookup and
+// no socket of its own; host is then only the name the certificate must
+// have. "WRONG" and what the socket is, if it is not one.
+RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
+            double, timeout, double, lookupLeft, CSTRING, handle)
+{
+    sock_t adopted = BAD_SOCKET;
+    if (handle[0] != '\0')
+    {
+        RexxArrayObject bad = adoptDatagram(context, handle, true, adopted);
+        if (bad != NULLOBJECT)
+        {
+            return bad;
+        }
+    }
+    struct AdoptedGuard                  // closed if the connection is not made
+    {
+        sock_t &fd;
+        ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
+    } adoptedGuard{adopted};
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
 #ifdef _WIN32
@@ -12593,7 +12912,11 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     Clock::time_point lookupDeadline = hasDeadline ? deadline : deadlineFrom(lookupLeft >= 0 ? lookupLeft : 0);
     Question question = addressQuestion(host, port, SOCK_DGRAM, IPPROTO_UDP, 0);
     std::shared_ptr<Lookup> list;
-    int looked = lookupStep(question, true, hasLookupDeadline, lookupDeadline, list);
+    int looked = 1;
+    if (adopted == BAD_SOCKET)
+    {
+        looked = lookupStep(question, true, hasLookupDeadline, lookupDeadline, list);
+    }
     if (looked == 0)
     {
         return statusResult(context, "TIMEOUT");
@@ -12618,6 +12941,29 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         SSL_CTX *&c;
         ~ClientCtxGuard() { if (c != nullptr) { SSL_CTX_free(c); } }
     } clientCtxGuard{clientCtx};
+    struct sockaddr_storage peer;
+    memset(&peer, 0, sizeof(peer));
+    socklen_type peerLen = sizeof(peer);
+    sock_t fd = adopted;
+    std::string hostName = host;
+    if (adopted != BAD_SOCKET)
+    {
+        if (getpeername(fd, (struct sockaddr *)&peer, &peerLen) != 0)
+        {
+            int err = lastError();     // the guard closes it
+            RexxArrayObject r = errorResult(context, err);
+            context->ArrayPut(r, context->String("SOCKET"), 1);
+            return r;
+        }
+        if (hostName.empty())
+        {
+            // adopted without a host: the certificate must have the peer's address
+            int peerPort = 0;
+            addressText((const struct sockaddr *)&peer, hostName, peerPort);
+        }
+    }
+    else
+    {
     if (list->rc != 0 || list->found.empty())
     {
         RexxArrayObject r = gaiErrorResult(context, list->rc != 0 ? list->rc : EAI_NONAME);
@@ -12638,7 +12984,7 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     {
         pick = &list->found[0];
     }
-    sock_t fd = socket(pick->family, SOCK_DGRAM, IPPROTO_UDP);
+    fd = socket(pick->family, SOCK_DGRAM, IPPROTO_UDP);
     int err = fd == BAD_SOCKET ? lastError() : 0;
     if (fd != BAD_SOCKET)
     {
@@ -12650,15 +12996,14 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
             fd = BAD_SOCKET;
         }
     }
-    struct sockaddr_storage peer;
-    memset(&peer, 0, sizeof(peer));
-    socklen_type peerLen = pick->len;
+    peerLen = pick->len;
     memcpy(&peer, &pick->addr, pick->len);
     if (fd == BAD_SOCKET)
     {
         RexxArrayObject r = errorResult(context, err);
         context->ArrayPut(r, context->String("SOCKET"), 1);
         return r;
+    }
     }
     datagramBuffers(fd);
     connReset(fd, true);
@@ -12668,6 +13013,7 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     h->ep = std::make_shared<DtlsEndpoint>();
     DtlsEndpoint *ep = h->ep.get();
     ep->fd = fd;
+    adopted = BAD_SOCKET;                // the endpoint's from now on
 #ifdef _WIN32
     if (bySchannel)
     {
@@ -12675,7 +13021,7 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         c->ep = ep;
         memcpy(&c->peer, &peer, sizeof(peer));
         c->peerLen = peerLen;
-        c->host = host;
+        c->host = hostName;
         c->accepted = true;              // it belongs to its DTLSSocket
         std::string why;
         SECURITY_STATUS st = schDtlsClient(c, context, t, why);
@@ -12703,7 +13049,7 @@ RexxMethod5(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     clientCtx = nullptr;                 // the endpoint's from now on
     SSL_CTX_set_options(ep->ctx, SSL_OP_NO_RENEGOTIATION);
     DtlsConn *c = newConn(ep, peer, peerLen);
-    c->host = host;
+    c->host = hostName;
     c->accepted = true;                  // it belongs to its DTLSSocket
     setPeerName(c->ssl, c->host);
     SSL_set_connect_state(c->ssl);
@@ -12733,9 +13079,25 @@ RexxMethod2(RexxArrayObject, dtls_more, CSELF, cself, double, timeout)
 // nListen(port, address, settings): a DTLS server on a UDP port. settings:
 // TLSOptions~settings. "OK"; "SOCKET", text, name, number; or "ERROR", text
 // (the certificate).
-RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxArrayObject, settings,
-            double, left)
+// handle (P13): "" or an adopted socket's (UDP): no lookup and no socket
+// of its own. "WRONG" and what the socket is, if it is not one.
+RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxArrayObject, settings,
+            double, left, CSTRING, handle)
 {
+    sock_t adopted = BAD_SOCKET;
+    if (handle[0] != '\0')
+    {
+        RexxArrayObject bad = adoptDatagram(context, handle, false, adopted);
+        if (bad != NULLOBJECT)
+        {
+            return bad;
+        }
+    }
+    struct AdoptedGuard                  // closed if the server is not made
+    {
+        sock_t &fd;
+        ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
+    } adoptedGuard{adopted};
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
     if (!opensslHere())
@@ -12784,13 +13146,22 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     // "UDPSocket on a name"); the cookie exchange is made on all of them,
     // and each connection uses the socket its client came to.
     std::vector<sock_t> fds(1, BAD_SOCKET);
+    int err = 0;
+    if (adopted != BAD_SOCKET)
+    {
+        fds[0] = adopted;
+        adopted = BAD_SOCKET;            // the server's from now on
+    }
+    else
+    {
 #ifdef MCAST_SPLIT
-    int err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
-                                 : openDatagramPair(port, fds);
+    err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
+                             : openDatagramPair(port, fds);
 #else
-    int err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
-                                 : openDatagram(port, false, false, fds[0]);
+    err = address[0] != '\0' ? bindOnEvery(looked->found, atoi(port), -1, false, fds)
+                             : openDatagram(port, false, false, fds[0]);
 #endif
+    }
     if (err != 0)
     {
         SSL_CTX_free(ctx);
@@ -12798,19 +13169,22 @@ RexxMethod4(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         context->ArrayPut(r, context->String("SOCKET"), 1);
         return r;
     }
+    // on every address (P26); an adopted socket, if it is bound to every
+    // address of its family
+    bool every = handle[0] != '\0' ? boundToEvery(fds[0]) : address[0] == '\0';
     for (sock_t fd : fds)
     {
         datagramBuffers(fd);
         connReset(fd, false);
         setBlocking(fd, false);
-        if (address[0] == '\0')
+        if (every)
         {
-            wantDestination(fd);             // on every address (P26)
+            wantDestination(fd);
         }
     }
     DtlsHandle *h = new DtlsHandle();
     h->ep = std::make_shared<DtlsEndpoint>();
-    h->ep->wantDest = address[0] == '\0';
+    h->ep->wantDest = every;
     h->ep->fd = fds[0];
     h->ep->more.assign(fds.begin() + 1, fds.end());
     h->ep->server = true;
@@ -13380,6 +13754,30 @@ RexxMethod1(RexxObjectPtr, dtls_close, CSELF, cself)
         closeHandle(h);
     }
     return NULLOBJECT;
+}
+
+// nHandles (P13): the endpoint's sockets, fd first; none once closed. An
+// accepted DTLSSocket's are its server's.
+RexxMethod1(RexxArrayObject, dtls_handles, CSELF, cself)
+{
+    RexxArrayObject r = context->NewArray(1);
+    DtlsHandle *h = handleOf(cself);
+    if (h == nullptr)
+    {
+        return r;
+    }
+    DtlsEndpoint *ep = h->ep.get();
+    std::lock_guard<std::mutex> guard(ep->mu);
+    if (ep->closing || (h->conn != nullptr && h->conn->state == DtlsConn::CLOSED))
+    {
+        return r;
+    }
+    for (sock_t fd : epSockets(ep))
+    {
+        std::string t = handleText(fd);
+        context->ArrayAppendString(r, t.c_str(), t.size());
+    }
+    return r;
 }
 
 // uninit
@@ -14161,6 +14559,10 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(unix_drop,       unix_drop),
     REXX_METHOD(unix_listen,     unix_listen),
     REXX_METHOD(server_adopt,    server_adopt),
+    REXX_METHOD(sock_adopt_handle, sock_adopt_handle),
+    REXX_METHOD(sock_handles,    sock_handles),
+    REXX_METHOD(sock_detach,     sock_detach),
+    REXX_METHOD(dtls_handles,    dtls_handles),
     REXX_METHOD(socket_recv,     socket_recv),
     REXX_METHOD(socket_peek,     socket_peek),
     REXX_METHOD(socket_send,     socket_send),

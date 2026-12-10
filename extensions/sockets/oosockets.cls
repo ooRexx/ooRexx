@@ -108,6 +108,9 @@
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
 ::method nAcceptedIssuers private unguarded external "LIBRARY oosockets socket_accepted_issuers"
+::method nHandles  private unguarded external "LIBRARY oosockets sock_handles"
+::method nDetach   private unguarded external "LIBRARY oosockets sock_detach"
+::method nAdoptHandle class private external "LIBRARY oosockets sock_adopt_handle"
 
 /* ---- class methods ------------------------------------------------------ */
 
@@ -164,6 +167,7 @@
     if unixPath \== .nil then do                -- a UnixSocket (P16): known by its path
       peerHost = unixPath; peerPort = ""
       name = unixPath
+      if name == "" then name = "a Unix domain socket without a path"   -- adopted (P13)
       return
     end
     peerHost = self~remoteAddress; peerPort = self~remotePort
@@ -234,6 +238,72 @@ halted:
 
 ::method uninit
   self~nFree
+
+/* ---- native handles (P13) ------------------------------------------------ */
+
+/** adopt(handle) (class method): a TCPSocket of a connected TCP socket that
+    the program got from elsewhere (inetd's standard input, another
+    library): its handle, a whole number (see handle). From then on the
+    TCPSocket has it, and closes it. A handle that is no socket is a SYNTAX
+    condition, 48.3; a socket of another kind, 88.917. */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "TCP")
+  call adoptFailed r, handle, "a connected TCP socket"
+  return self~new(r[2])
+
+/** handle: the system's socket, a whole number (a file descriptor; on
+    Windows, a SOCKET), for a program that hands it to another library or
+    process; .nil once closed. The TCPSocket still has it, and closes it.
+    What is read from it or written to it directly goes past the TCPSocket:
+    past what it has read and not given yet, past what bufferOutput keeps,
+    and, once TLS is on, past TLS (in the clear, which breaks the
+    connection). */
+::method handle unguarded
+  h = self~nHandles
+  if h~items == 0 then return .nil
+  return h[1]
+
+/** handles: an Array of the system's sockets (see handle): one for a
+    TCPSocket; empty once closed. */
+::method handles unguarded
+  return self~nHandles
+
+/** detach: the handle (see handle), which the TCPSocket gives up without
+    closing it: the TCPSocket is closed, the socket is not. What
+    bufferOutput kept is sent first. A SYNTAX condition if the TCPSocket is
+    closed, or has read bytes it has not given yet (they would be lost), or
+    has TLS on (its state cannot go with the handle): 48.3. */
+::method detach unguarded
+  expose closed st desc buffer tls name
+  signal on halt name halted
+  self~enterRead
+  do
+    self~enterWrite
+    do
+      if closed then
+        raise syntax 48.3 array("the socket is closed (" || name || ")", "EBADF", 0, "", "SOCKET")
+      if tls then
+        raise syntax 48.3 array("cannot detach a connection that has TLS on (" || name || ")", "EINVAL", 0, "", "SOCKET")
+      if buffer \== "" then
+        raise syntax 48.3 array("cannot detach: the socket has read" buffer~length "bytes not taken yet (" || name || ")", "EINVAL", 0, "", "SOCKET")
+      if \self~sendKept("HELD") then
+        raise syntax 48.3 array("cannot detach: what bufferOutput kept could not be sent (" || name || ")", "EIO", 0, "", "SOCKET")
+      r = self~nDetach
+      if r[1] \== "OK" then
+        raise syntax 48.3 array(r[2] "(" || name || ")", r[3], r[4], r[5], r[6])
+      closed = .true
+      st = "UNKNOWN"; desc = "UNKNOWN:"
+    finally
+      self~leaveWrite
+    end
+  finally
+    self~leaveRead
+  end
+  return r[2]
+halted:
+  raise propagate
 
 /* ---- input -------------------------------------------------------------- */
 
@@ -547,9 +617,12 @@ halted:
     reading the end of the stream. "READY:". Harmless on a closed socket. */
 ::method abort unguarded
   expose closed st desc
-  self~nAbort
+  -- The state first: a read or a write waiting in another activity fails
+  -- once the socket goes (nAbort), and says so (ERROR:); set after it, the
+  -- state could come last and hide that (Windows, bugs chain, 10/12/2026).
   closed = .true
   st = "UNKNOWN"; desc = "UNKNOWN:"
+  self~nAbort
   self~dropKept                 -- a write under way drops it itself as it fails
   return "READY:"
 
@@ -1837,6 +1910,30 @@ badValue:
 halted:
   raise propagate
 
+/** adopt(handle [, host [, options [, connectTimeout]]]) (class method): a
+    TLSSocket of a connected TCP socket the program got from elsewhere (see
+    TCPSocket~adopt), with the handshake made at once, as startTLS makes
+    it: host, the name the server's certificate must have (without it, the
+    peer's address); options, a TLSOptions; connectTimeout, in seconds, the
+    handshake's limit (without it, none). A handshake that fails is a
+    SYNTAX condition, 48.4, and the socket is closed. */
+::method adopt class
+  signal on halt name halted
+  use strict arg handle, host = .nil, options = .nil, connectTimeout = .nil
+  if options \== .nil, \options~isA(.TLSOptions) then
+    raise syntax 88.914 array("options", "TLSOptions")
+  timeout = checkTimeout(connectTimeout, "TLSSocket~adopt", "connectTimeout")
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "TCP")
+  call adoptFailed r, handle, "a connected TCP socket"
+  s = self~new(r[2])
+  s~readTimeout = timeout                    -- the handshake's
+  s~startTLS(host, options)
+  s~readTimeout = .nil
+  return s
+halted:
+  raise propagate
+
 
 /*============================================================================*/
 /* TLSOptions: optional settings for TLS                                      */
@@ -2433,6 +2530,9 @@ notOne:
 
 ::method nListen private external "LIBRARY oosockets server_listen"
 ::method nServerAdopt private external "LIBRARY oosockets server_adopt"
+::method nHandles private unguarded external "LIBRARY oosockets sock_handles"
+::method nDetach  private unguarded external "LIBRARY oosockets sock_detach"
+::method nAdoptHandle class private external "LIBRARY oosockets sock_adopt_handle"
 ::method nAccept private unguarded external "LIBRARY oosockets server_accept"
 ::method nClose  private unguarded external "LIBRARY oosockets sock_close"
 ::method nFree   private external "LIBRARY oosockets sock_free"
@@ -2448,11 +2548,17 @@ notOne:
 ::method init
   expose port closed acceptTimeout where
   signal on halt name halted
-  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- a UnixServerSocket's (P16)
-    use strict arg pointer, unixPath
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- a UnixServerSocket's (P16), or adopted (P13)
+    use strict arg pointer, unixPath = .nil
     self~nServerAdopt(pointer)
     port = 0; closed = .false; acceptTimeout = .nil
-    where = unixPath
+    if unixPath \== .nil then do
+      where = unixPath
+      if where == "" then where = "a Unix domain socket without a path"
+      return
+    end
+    port = self~localPort
+    where = "port" port
     return
   end
   use strict arg port, address = "", backlog = 0
@@ -2484,6 +2590,53 @@ halted:
 
 ::method uninit
   self~nFree
+
+/** adopt(handle) (class method): a TCPServerSocket of a TCP socket that
+    listens, that the program got from elsewhere (inetd, systemd's socket
+    activation: LISTEN_FDS, the handles from 3 on): its handle, a whole
+    number (see handle). From then on the TCPServerSocket has it, and
+    closes it. A handle that is no socket is a SYNTAX condition, 48.3; a
+    socket of another kind, 88.917. */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "TCPSERVER")
+  call adoptFailed r, handle, "a TCP socket that listens"
+  return self~new(r[2])
+
+/** handle: the system's socket the server listens on, a whole number (a
+    file descriptor; on Windows, a SOCKET); .nil once closed. On a name
+    with several addresses, the first one's: see handles. */
+::method handle unguarded
+  h = self~nHandles
+  if h~items == 0 then return .nil
+  return h[1]
+
+/** handles: an Array of the system's sockets it listens on: one, or one
+    for each address of a name; empty once closed. */
+::method handles unguarded
+  return self~nHandles
+
+/** detach: the handle, which the server gives up without closing it (see
+    TCPSocket~detach): the server is closed, the socket is not. Of a server
+    on several sockets (see handles), a SYNTAX condition, 48.3. */
+::method detach unguarded
+  expose closed where
+  signal on halt name halted
+  self~enterRead                             -- not under an accept
+  do
+    if closed then
+      raise syntax 48.3 array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
+    r = self~nDetach
+    if r[1] \== "OK" then
+      raise syntax 48.3 array("cannot detach:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    closed = .true
+  finally
+    self~leaveRead
+  end
+  return r[2]
+halted:
+  raise propagate
 
 /** accept: waits for a client and returns its .TCPSocket. With an
     acceptTimeout that expires, returns .nil. */
@@ -2666,9 +2819,15 @@ halted:
 ::method nTLS private external "LIBRARY oosockets server_tls"
 
 ::method init
-  use strict arg port, options, address = "", backlog = 0
-  settings = serverSettings(options, "TLSServerSocket~new")
-  self~init:super(port, address, backlog)
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
+    use strict arg pointer, settings
+    self~init:super(pointer)
+  end
+  else do
+    use strict arg port, options, address = "", backlog = 0
+    settings = serverSettings(options, "TLSServerSocket~new")
+    self~init:super(port, address, backlog)
+  end
   r = self~nTLS(settings)
   if r[1] \== "OK" then do
     self~close
@@ -2678,6 +2837,18 @@ halted:
 ::method accepted private
   use arg pointer
   return .TLSSocket~new(pointer)
+
+/** adopt(handle, options) (class method): a TLSServerSocket of a TCP
+    socket that listens, that the program got from elsewhere (see
+    TCPServerSocket~adopt); options, a TLSOptions with the server's
+    certificate, as for new. */
+::method adopt class
+  use strict arg handle, options
+  settings = serverSettings(options, "TLSServerSocket~adopt")
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "TCPSERVER")
+  call adoptFailed r, handle, "a TCP socket that listens"
+  return self~new(r[2], settings)
 
 ::method string unguarded
   return "a TLSServerSocket on port" self~localPort
@@ -2708,6 +2879,16 @@ halted:
 ::method nUnixDrop        private external "LIBRARY oosockets unix_drop"
 ::method optionWho  private unguarded
   return "UnixSocket"
+
+/** adopt(handle) (class method): a UnixSocket of a connected Unix domain
+    stream socket that the program got from elsewhere (see TCPSocket~adopt):
+    known by its peer's path, if it has one. */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "UNIX")
+  call adoptFailed r, handle, "a connected Unix domain stream socket"
+  return self~new(r[2], r[3])
 
 /** new(path [, connectTimeout]): connects to the UnixServerSocket on path.
     connectTimeout in seconds (fractions allowed); without it, as long as
@@ -2832,6 +3013,11 @@ halted:
 ::method init
   expose path
   signal on halt name halted
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
+    use strict arg pointer, path
+    self~init:super(pointer, path)
+    return
+  end
   use strict arg path, replace = .false, backlog = 0
   path = checkPath(path)
   if replace \== .true & replace \== .false then
@@ -2853,6 +3039,17 @@ halted:
   expose path
   use arg pointer
   return .UnixSocket~new(pointer, path)
+
+/** adopt(handle) (class method): a UnixServerSocket of a Unix domain
+    stream socket that listens, that the program got from elsewhere (see
+    TCPServerSocket~adopt), known by its path. Its close leaves the path's
+    file where it is: the UnixServerSocket did not make it. */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "UNIXSERVER")
+  call adoptFailed r, handle, "a Unix domain stream socket that listens"
+  return self~new(r[2], r[3])
 
 /** The values of a new UnixServerSocket's options on this system (see
     TCPSocket~options). */
@@ -2909,6 +3106,10 @@ halted:
 ::method nClose     private unguarded external "LIBRARY oosockets sock_close"
 ::method nFree      private external "LIBRARY oosockets sock_free"
 ::method nAddress   private unguarded external "LIBRARY oosockets sock_address"
+::method nAdopt     private external "LIBRARY oosockets socket_adopt"
+::method nHandles   private unguarded external "LIBRARY oosockets sock_handles"
+::method nDetach    private unguarded external "LIBRARY oosockets sock_detach"
+::method nAdoptHandle class private external "LIBRARY oosockets sock_adopt_handle"
 
 /** new([port [, address]]): a UDP socket on port (without it, or 0, one
     the system chooses: see localPort). Without an address, on every
@@ -2920,6 +3121,15 @@ halted:
 ::method init
   expose port closed peer receiveTimeout
   signal on halt name halted
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
+    use strict arg pointer
+    self~nAdopt(pointer)
+    closed = .false; peer = .nil; receiveTimeout = .nil
+    port = self~localPort
+    r = self~nAddress("R")                   -- connected: its peer
+    if r[1] == "OK" then peer = .array~of(r[2], r[3])
+    return
+  end
   use strict arg port = 0, address = ""
   port = port~string; address = address~string
   if \port~dataType("W") then
@@ -3069,6 +3279,54 @@ halted:
   closed = .true                -- first: a receive it wakes must see it
   self~nClose
   return "READY:"
+
+/* ---- native handles (P13) ------------------------------------------------ */
+
+/** adopt(handle) (class method): a UDPSocket (or a MulticastSocket) of a
+    UDP socket that the program got from elsewhere (inetd, systemd, another
+    library): its handle, a whole number (see handle); connected, if the
+    socket is. From then on it has it, and closes it. A handle that is no
+    socket is a SYNTAX condition, 48.3; a socket of another kind, 88.917. */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "UDP")
+  call adoptFailed r, handle, "a UDP socket"
+  return self~new(r[2])
+
+/** handle: the system's socket, a whole number (a file descriptor; on
+    Windows, a SOCKET); .nil once closed. Of a UDPSocket on a name with
+    several addresses, or a MulticastSocket in two (NetBSD), the first
+    one's: see handles. */
+::method handle unguarded
+  h = self~nHandles
+  if h~items == 0 then return .nil
+  return h[1]
+
+/** handles: an Array of the system's sockets: one, or one for each address
+    of a name (or two, on NetBSD, for every address); empty once closed. */
+::method handles unguarded
+  return self~nHandles
+
+/** detach: the handle, which the UDPSocket gives up without closing it: it
+    is closed, the socket is not. Of one on several sockets (see handles), a
+    SYNTAX condition, 48.3. */
+::method detach unguarded
+  expose closed port
+  signal on halt name halted
+  self~enterRead                             -- not under a receive
+  do
+    self~checkOpen
+    r = self~nDetach
+    if r[1] \== "OK" then
+      raise syntax 48.3 array("cannot detach:" r[2] "(port" port")", r[3], r[4], r[5], r[6])
+    closed = .true
+  finally
+    self~leaveRead
+  end
+  return r[2]
+halted:
+  raise propagate
 
 /** Seconds receive may wait; .nil, the default: as long as it takes. */
 ::attribute receiveTimeout get unguarded
@@ -3278,6 +3536,10 @@ halted:
   expose timeToLive loopback networkInterface
   forward class (super) continue
   timeToLive = 1; loopback = .true; networkInterface = ""
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopted (P13): as a new one
+    self~groupOption("TTL", 1)
+    self~groupOption("LOOP", 1)
+  end
 
 /** joinGroup(group [, interface]): receives, from now on, what is sent to
     group (an IPv4 address from 224.0.0.0 to 239.255.255.255, or an IPv6
@@ -3406,6 +3668,7 @@ halted:
 ::method nFree    private external "LIBRARY oosockets dtls_free"
 ::method nOption     private unguarded external "LIBRARY oosockets dtls_option"
 ::method nBufferSize private unguarded external "LIBRARY oosockets dtls_buffer_size"
+::method nHandles    private unguarded external "LIBRARY oosockets dtls_handles"
 ::method optionWho   private unguarded
   return "DTLSSocket"
 
@@ -3420,36 +3683,55 @@ halted:
     host = self~remoteAddress; port = self~remotePort
     return
   end
-  use strict arg host, port, options = .nil, connectTimeout = .nil
-  host = host~string
-  if host == "" then
-    raise syntax 88.908 array("host")
-  port = checkPort(port, "DTLSSocket~new")
+  handle = ""
+  if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
+    use strict arg adopted, host, options, connectTimeout
+    handle = adopted~handle
+    if host == .nil then host = ""           -- the peer's address (the native's)
+    host = host~string
+    port = ""
+  end
+  else do
+    use strict arg host, port, options = .nil, connectTimeout = .nil
+    host = host~string
+    if host == "" then
+      raise syntax 88.908 array("host")
+    port = checkPort(port, "DTLSSocket~new")
+  end
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   timeout = checkTimeout(connectTimeout, "DTLSSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
   if options == .nil then options = .TLSOptions~new
   where = "(" || host || ", port" port")"
+  if handle \== "" then where = "(handle" handle || ")"
   settings = options~settings
   -- The host's lookup, within the timeout, or, without one, within
   -- Network~lookupTimeout: see "Lookups" in oosockets.cpp
   if timeout >= 0 then do
-    r = self~nConnect(host, port, settings, timeout, -1)
+    r = self~nConnect(host, port, settings, timeout, -1, handle)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, r[2], -1)
+      r = self~nConnect(host, port, settings, r[2], -1, handle)
     end
   end
   else do
-    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft)
+    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft, handle)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, -1, r[2])
+      r = self~nConnect(host, port, settings, -1, r[2], handle)
     end
+  end
+  if r[1] == "WRONG" then do
+    closed = .true
+    raise syntax 88.917 array("handle", "must be a connected UDP socket; found" r[2] "(handle" handle")")
   end
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nMore(r[2])
   end
   if r[1] == "OK" then do
+    if handle \== "" then do                -- adopted: known by its peer
+      if host == "" then host = self~remoteAddress
+      port = self~remotePort
+    end
     -- TLSOptions~pin, as a TLSSocket's
     if options~pinned(self~nPeerCertificates) then return
     self~nClose; closed = .true
@@ -3464,6 +3746,33 @@ halted:
 
 ::method uninit
   self~nFree
+
+/** adopt(handle [, host [, options [, connectTimeout]]]) (class method): a
+    DTLSSocket of a connected UDP socket that the program got from elsewhere
+    (see UDPSocket~adopt), with the handshake made at once, as new makes it:
+    host, the name the server's certificate must have (without it, the
+    peer's address). From then on the DTLSSocket has the socket, and
+    closes it. A handle that is no socket is a SYNTAX condition, 48.4; a
+    socket of another kind, 88.917. */
+::method adopt class
+  signal on halt name halted
+  use strict arg handle, host = .nil, options = .nil, connectTimeout = .nil
+  return self~new(.DTLSAdopted~new(checkHandle(handle)), host, options, connectTimeout)
+halted:
+  raise propagate
+
+/** handle: the system's socket, a whole number (a file descriptor; on
+    Windows, a SOCKET); .nil once closed. Of a DTLSSocket a server
+    accepted, its server's socket, which all its clients share. What is
+    written to it directly goes past DTLS, in the clear. */
+::method handle unguarded
+  h = self~nHandles
+  if h~items == 0 then return .nil
+  return h[1]
+
+/** handles: an Array of the system's sockets (see handle). */
+::method handles unguarded
+  return self~nHandles
 
 /** send(data): data as one datagram, encrypted, to the peer. On a client
     a DTLSServerSocket accepted, the first send (or receive) waits for its
@@ -3837,24 +4146,42 @@ halted:
 ::method nFree    private external "LIBRARY oosockets dtls_free"
 ::method nOption     private unguarded external "LIBRARY oosockets dtls_option"
 ::method nBufferSize private unguarded external "LIBRARY oosockets dtls_buffer_size"
+::method nHandles    private unguarded external "LIBRARY oosockets dtls_handles"
 ::method optionWho   private unguarded
   return "DTLSServerSocket"
 
 ::method init
   expose port closed acceptTimeout
   signal on halt name halted
-  use strict arg port, options, address = ""
-  port = port~string; address = address~string
-  if \port~dataType("W") then
-    raise syntax 88.903 array("port", port)
-  if port < 0 | port > 65535 then
-    raise syntax 88.907 array("port", 0, 65535, port)
-  settings = serverSettings(options, "DTLSServerSocket~new")
-  port = port + 0
+  handle = ""
+  if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
+    use strict arg adopted, options
+    handle = adopted~handle
+    port = 0; address = ""
+    settings = serverSettings(options, "DTLSServerSocket~adopt")
+  end
+  else do
+    use strict arg port, options, address = ""
+    port = port~string; address = address~string
+    if \port~dataType("W") then
+      raise syntax 88.903 array("port", port)
+    if port < 0 | port > 65535 then
+      raise syntax 88.907 array("port", 0, 65535, port)
+    settings = serverSettings(options, "DTLSServerSocket~new")
+    port = port + 0
+  end
   closed = .false; acceptTimeout = .nil
-  r = self~nListen(port, address, settings, .Network~lookupLeft)
+  r = self~nListen(port, address, settings, .Network~lookupLeft, handle)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nListen(port, address, settings, r[2])
+    r = self~nListen(port, address, settings, r[2], handle)
+  end
+  if r[1] == "WRONG" then do
+    closed = .true
+    raise syntax 88.917 array("handle", "must be a UDP socket that is not connected; found" r[2] "(handle" handle")")
+  end
+  if r[1] \== "OK", handle \== "" then do
+    closed = .true
+    raise syntax 48.4 array(r[2] "(handle" handle")", r[3], r[4], r[5], r[6])
   end
   if r[1] \== "OK" then do
     where = "port" port
@@ -3870,6 +4197,29 @@ halted:
 
 ::method uninit
   self~nFree
+
+/** adopt(handle, options) (class method): a DTLSServerSocket of a UDP
+    socket that is not connected, that the program got from elsewhere
+    (inetd, systemd's socket activation, another library): its handle, a
+    whole number; options, a TLSOptions with the server's certificate, as
+    for new. From then on the DTLSServerSocket has it, and closes it. A
+    handle that is no socket is a SYNTAX condition, 48.4; a socket of
+    another kind, 88.917. */
+::method adopt class
+  use strict arg handle, options
+  return self~new(.DTLSAdopted~new(checkHandle(handle)), options)
+
+/** handle: the system's socket the server receives on, a whole number;
+    .nil once closed. On a name with several addresses, or on every address
+    on NetBSD, the first one's: see handles. */
+::method handle unguarded
+  h = self~nHandles
+  if h~items == 0 then return .nil
+  return h[1]
+
+/** handles: an Array of the system's sockets the server receives on. */
+::method handles unguarded
+  return self~nHandles
 
 /** accept: waits for a client (one that has sent the cookie back) and
     returns its .DTLSSocket; its handshake ends on its first receive or
@@ -5273,8 +5623,35 @@ halted:
 -- failed; the plain classes 48.3, "Socket error: ..." (Rony, 29/10/2026;
 -- ooRexx's own messages, not 48.900: bug #2203). additional[5] says where
 -- it failed, "SOCKET" or "TLS".
+-- A handle for adopt (P13): a whole number, 0 or more.
+::routine checkHandle
+  use arg handle
+  if \handle~isA(.String) then
+    raise syntax 88.917 array("handle", "must be a socket's handle, a whole number; found" handle)
+  handle = handle~string
+  if handle == "" | handle~verify("0123456789") > 0 | handle~length > 20 then
+    raise syntax 88.917 array("handle", "must be a socket's handle, a whole number; found" handle)
+  handle = handle~strip("L", "0")
+  if handle == "" then handle = 0
+  return handle
+
+-- What adopt's native answered: "OK"; else the SYNTAX condition.
+::routine adoptFailed
+  use arg r, handle, wanted
+  if r[1] == "OK" then return
+  if r[1] == "WRONG" then
+    raise syntax 88.917 array("handle", "must be" wanted"; found" r[2] "(handle" handle")")
+  raise syntax 48.3 array(r[2] "(handle" handle")", r[3], r[4], r[5], r[6])
+
 ::routine errorCode
   use arg o
   if o~isA(.TLSSocket) | o~isA(.TLSServerSocket) then return 48.4
   if o~isA(.DTLSSocket) | o~isA(.DTLSServerSocket) then return 48.4
   return 48.3
+
+-- A handle for DTLSSocket's and DTLSServerSocket's init, from adopt (P13).
+::class DTLSAdopted private
+::attribute handle get
+::method init
+  expose handle
+  use strict arg handle
