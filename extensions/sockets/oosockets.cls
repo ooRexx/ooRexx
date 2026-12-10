@@ -4200,9 +4200,10 @@ halted:
   expose serverTimeout
   use strict arg value
   if value \== .nil then do
+    -- one rule for 0 and below (Rony, 10/12/2026)
+    if value~dataType("N"), value <= 0 then
+      raise syntax 88.917 array("nameServerTimeout", "must be .nil or a number of seconds above 0; found" value)
     value = checkTimeout(value, "Network~nameServerTimeout=", "value")
-    if value = 0 then
-      raise syntax 88.917 array("nameServerTimeout", "must be .nil or a number of seconds above 0; found 0")
   end
   serverTimeout = value
 
