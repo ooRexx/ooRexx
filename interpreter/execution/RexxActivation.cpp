@@ -399,6 +399,7 @@ void RexxActivation::live(size_t liveMark)
     memory_mark(notifyObject);
     memory_mark(environmentList);
     memory_mark(conditionQueue);
+    memory_mark(heldTraps);
     memory_mark(contextObject);
     memory_mark(catchBlock);
     memory_mark(catchClause);
@@ -438,6 +439,7 @@ void RexxActivation::liveGeneral(MarkReason reason)
     memory_mark_general(notifyObject);
     memory_mark_general(environmentList);
     memory_mark_general(conditionQueue);
+    memory_mark_general(heldTraps);
     memory_mark_general(contextObject);
     memory_mark_general(catchBlock);
     memory_mark_general(catchClause);
@@ -895,15 +897,16 @@ RexxObject* RexxActivation::run(RexxObject *_receiver, RexxString *name, RexxObj
                     {
                         bool caught = processTraps();
                         // a condition might have raised an error because of a missing label
-                        // go process it now
-                        if (caught && !conditionQueue->isEmpty())
+                        // go process it now (an EXIT in a handler may have
+                        // dropped the queue)
+                        if (caught && conditionQueue != OREF_NULL && !conditionQueue->isEmpty())
                         {
                             processTraps();
                         }
                         // processing the traps might have deferred handling until clause
                         // termination (CALL ON conditions)...turn on the clauseBoundary
                         // flag to check for them after instruction completion.
-                        if (!conditionQueue->isEmpty())
+                        if (conditionQueue != OREF_NULL && !conditionQueue->isEmpty())
                         {
                             clauseBoundary = true;
                         }
@@ -1006,16 +1009,24 @@ bool RexxActivation::processTraps()
                 std::rethrow_exception(ex);
             }
             // an EXIT in a CALL ON handler ends the program: nothing else
-            // pending is taken (ANSI 8.3.8, bug #2212)
-            if (executionState == RETURNED)
+            // pending is taken (ANSI 8.3.8, bug #2212), also when the EXIT
+            // runs the FINALLY clauses of the active blocks first
+            if (executionState == RETURNED || runningFinallyFor(FINALLY_EXIT))
             {
+                discardTraps();
                 return caught;
             }
             // a SIGNAL ON trap ends the clause: the CALL ON handlers still
             // pending are taken at the end of the first clause at the label
-            // (ANSI 8.4.1 and 8.2.4, bug #2212)
+            // (ANSI 8.4.1 and 8.2.4, bug #2212).  When the jump runs the
+            // FINALLY clauses of the active blocks first, they are held
+            // until it reaches the label
             if (trapHandler->isSignal())
             {
+                if (runningFinallyFor(FINALLY_SIGNAL_TRAP))
+                {
+                    holdTraps();
+                }
                 return caught;
             }
         }
@@ -1096,6 +1107,61 @@ size_t RexxActivation::trapGroup(ArrayClass *pending)
         }
     }
     return 5;
+}
+
+
+/**
+ * Is the code of a FINALLY clause running because the given
+ * instruction or trap is leaving the blocks (RFE #31)?
+ *
+ * @param action What is leaving: FINALLY_EXIT, FINALLY_SIGNAL_TRAP...
+ *
+ * @return true if the innermost block is running its FINALLY clause
+ *         for that action.
+ */
+bool RexxActivation::runningFinallyFor(FinallyAction action)
+{
+    return doStack != OREF_NULL && doStack->isInFinally() && doStack->getPendingAction() == action;
+}
+
+
+/**
+ * Drop the pending traps: an EXIT in a CALL ON handler ends the
+ * program, and nothing else pending is taken (bug #2212).
+ */
+void RexxActivation::discardTraps()
+{
+    conditionQueue = OREF_NULL;
+    heldTraps = OREF_NULL;
+}
+
+
+/**
+ * A SIGNAL ON trap has started the FINALLY clauses of the active
+ * blocks: the CALL ON handlers still pending wait until the jump
+ * reaches the label, and are taken at the end of the first clause
+ * after it, as without the blocks (bug #2212).  The conditions raised
+ * in the FINALLY clauses are handled there, as usual.
+ */
+void RexxActivation::holdTraps()
+{
+    if (conditionQueue == OREF_NULL || conditionQueue->isEmpty())
+    {
+        return;
+    }
+    if (heldTraps == OREF_NULL)
+    {
+        heldTraps = conditionQueue;
+    }
+    else
+    {
+        while (!conditionQueue->isEmpty())
+        {
+            heldTraps->append(conditionQueue->pull());
+        }
+    }
+    conditionQueue = OREF_NULL;
+    releaseHeldTraps = false;
 }
 
 
@@ -2513,6 +2579,13 @@ void RexxActivation::signalTo(RexxInstruction *target, bool trapped)
         setLocalVariable(GlobalNames::SIGL, VARIABLE_SIGL, new_integer(lineNum));
         // the target is the next instruction we execute.
         next = target;
+        // the CALL ON handlers held while the FINALLY clauses ran go back
+        // to the queue at the label (see processClauseBoundary())
+        if (heldTraps != OREF_NULL)
+        {
+            releaseHeldTraps = true;
+            clauseBoundary = true;
+        }
         doStack = OREF_NULL;
         blockNest = 0;
         finallyRunning = 0;
@@ -3811,7 +3884,7 @@ RexxObject* RexxActivation::handleNovalueEvent(RexxString *name, RexxObject *def
  */
 bool RexxActivation::isErrorPending(TrapHandler *handler, DirectoryClass *condition)
 {
-    if (conditionQueue == OREF_NULL || handler->isSignal())
+    if ((conditionQueue == OREF_NULL && heldTraps == OREF_NULL) || handler->isSignal())
     {
         return false;
     }
@@ -3820,10 +3893,31 @@ bool RexxActivation::isErrorPending(TrapHandler *handler, DirectoryClass *condit
     {
         return false;
     }
-    size_t count = conditionQueue->items();
+    // the occurrences held while FINALLY clauses run for a SIGNAL ON trap
+    // are waiting too (see holdTraps())
+    return isQueuedFor(conditionQueue, handler) || isQueuedFor(heldTraps, handler);
+}
+
+
+/**
+ * Is there an occurrence for a trap handler in a queue of pending
+ * traps?
+ *
+ * @param queue   The queue (can be OREF_NULL).
+ * @param handler The trap handler.
+ *
+ * @return true if one of the occurrences in the queue is for that handler.
+ */
+bool RexxActivation::isQueuedFor(QueueClass *queue, TrapHandler *handler)
+{
+    if (queue == OREF_NULL)
+    {
+        return false;
+    }
+    size_t count = queue->items();
     for (size_t i = 1; i <= count; i++)
     {
-        ArrayClass *pending = (ArrayClass *)conditionQueue->get(i);
+        ArrayClass *pending = (ArrayClass *)queue->get(i);
         if (pending->get(1) == handler)
         {
             return true;
@@ -5245,6 +5339,12 @@ RexxString *RexxActivation::formatTrace(RexxInstruction *instruction, PackageCla
  */
 void RexxActivation::processClauseBoundary()
 {
+    // a SIGNAL ON trap that ran FINALLY clauses has reached its label: the
+    // CALL ON handlers held meanwhile are pending again (bug #2212)
+    if (releaseHeldTraps && current != OREF_NULL && current->isType(KEYWORD_LABEL))
+    {
+        mergeHeldTraps();
+    }
     // do we have any pending CALL ON conditions?  Dispatch those
     // now.  Not after a label: after a SIGNAL ON trap, the CALL ON handlers
     // still pending are taken at the end of the first clause at the label
@@ -5308,7 +5408,31 @@ void RexxActivation::processClauseBoundary()
 
     // now set the boundary flag based on whether we still have pending stuff for
     // next go around.
-    clauseBoundary = settings.haveClauseExits() || !(conditionQueue == OREF_NULL || conditionQueue->isEmpty());
+    clauseBoundary = settings.haveClauseExits() || !(conditionQueue == OREF_NULL || conditionQueue->isEmpty()) ||
+        releaseHeldTraps;
+}
+
+
+/**
+ * Put the CALL ON handlers held while FINALLY clauses ran for a SIGNAL
+ * ON trap back in the queue, before any raised since (see holdTraps()).
+ */
+void RexxActivation::mergeHeldTraps()
+{
+    releaseHeldTraps = false;
+    if (heldTraps == OREF_NULL)
+    {
+        return;
+    }
+    if (conditionQueue != OREF_NULL)
+    {
+        while (!conditionQueue->isEmpty())
+        {
+            heldTraps->append(conditionQueue->pull());
+        }
+    }
+    conditionQueue = heldTraps;
+    heldTraps = OREF_NULL;
 }
 
 

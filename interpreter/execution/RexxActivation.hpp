@@ -317,6 +317,11 @@ class RexxActivation : public ActivationBase
    bool              processTraps();
    void              orderTraps();
    size_t            trapGroup(ArrayClass *);
+   bool              runningFinallyFor(FinallyAction);
+   void              discardTraps();
+   void              holdTraps();
+   void              mergeHeldTraps();
+   bool              isQueuedFor(QueueClass *, TrapHandler *);
    void              mergeTraps(QueueClass *);
    bool              isErrorPending(TrapHandler *, DirectoryClass *);
    uint64_t          getRandomSeed(RexxInteger *);
@@ -712,6 +717,8 @@ class RexxActivation : public ActivationBase
     QueueClass          *environmentList;
                                         // queue of trapped conditions
     QueueClass          *conditionQueue;// queue of trapped conditions
+    QueueClass          *heldTraps;     // pending CALL ON traps held while FINALLY clauses run for a SIGNAL ON trap
+    bool                 releaseHeldTraps; // the SIGNAL has been taken: release them at the label
     uint64_t             randomSeed;    // random number seed
     bool                 randomSet;     // random seed has been set
     size_t               blockNest;     // block instruction nesting level
