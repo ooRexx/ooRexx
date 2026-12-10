@@ -132,10 +132,62 @@ static size_t windowsRootLength(const char *name)
 
 
 /**
+ * What Windows does to the names of a path when it normalizes it
+ * (GetFullPathName(), and every function that opens a file), and Node does
+ * not (it gives Windows every name with \\?\, which skips this): a name
+ * that ends in one period loses it ("d.\x" is d\x, but "d..\x" stays), and
+ * the last name loses every period and space at its end ("a. ." is a,
+ * "x\..." is x\).  The path is what follows the root, with forward
+ * slashes.  common/platform/node/node-pre.js does the same to the names
+ * that go to Node.
+ */
+static void trimNames(FileNameBuffer &path)
+{
+    size_t to = 0;
+    size_t from = 0;
+    for (;;)
+    {
+        size_t start = from;
+        while (path.at(from) != '\0' && path.at(from) != '/')
+        {
+            from++;
+        }
+        size_t end = from;
+        size_t length = end - start;
+        bool relative = (length == 1 && path.at(start) == '.') ||
+                        (length == 2 && path.at(start) == '.' && path.at(start + 1) == '.');
+        if (!relative && path.at(from) == '\0')
+        {
+            while (end > start && (path.at(end - 1) == '.' || path.at(end - 1) == ' '))
+            {
+                end--;
+            }
+        }
+        else if (!relative && length >= 2 && path.at(end - 1) == '.' && path.at(end - 2) != '.')
+        {
+            end--;
+        }
+        for (size_t i = start; i < end; i++)
+        {
+            path.at(to++) = path.at(i);
+        }
+        if (path.at(from) == '\0')
+        {
+            break;
+        }
+        path.at(to++) = path.at(from++);
+    }
+    path.at(to) = '\0';
+}
+
+
+/**
  * canonicalizeName(): the name gets the current directory, or the current
  * drive (\dir), and . and .. are removed after the root part (C: with its
  * letter in upper case, or \\server\share): C:\dir\file.  The work is done
  * with forward slashes, as the platform's normalizePathName() wants them.
+ * A period or a space at the end of a name goes as Windows takes it
+ * (trimNames()), but in a name that starts with \\?\.
  *
  * @param name   The current working name.
  *
@@ -147,6 +199,8 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
     {
         return false;
     }
+    // \\?\ asks Windows to take the name as it is (with backslashes only)
+    bool asItIs = name.startsWith("\\\\?\\");
     setDelimiters(name, '/');
 
     FileNameBuffer full;
@@ -221,6 +275,10 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
     else if (!SysFileSystem::normalizePathName(((const char *)full) + root, rest))
     {
         return false;
+    }
+    else if (!asItIs)
+    {
+        trimNames(rest);
     }
     name.set(full, root);
     if (root == 2)
