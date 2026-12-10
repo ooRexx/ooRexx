@@ -177,8 +177,12 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
         else if (currentRoot == 2 && toupper((unsigned char)current.at(0)) == toupper((unsigned char)name.at(0)))
         {
             full = current;
-            full += '/';
-            full += ((const char *)name) + 2;
+            // C: alone is the current directory itself
+            if (name.at(2) != '\0')
+            {
+                full += '/';
+                full += ((const char *)name) + 2;
+            }
         }
         else
         {
@@ -192,23 +196,27 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
         full = name;
     }
 
-    root = windowsRootLength(full);
-    // one delimiter between names (a directory that ends with one and gets
-    // another: the platform's normalizePathName() does not take "a//.." as
-    // it takes "a/..")
-    size_t to = root;
-    for (size_t from = root; full.at(from) != '\0'; from++)
+    // one delimiter between names, but for the two of a UNC name's start
+    // (a directory that ends with one and gets another: the platform's
+    // normalizePathName() does not take "a//.." as it takes "a/.."; and
+    // \\server\\share is \\server\share, as Windows takes it)
+    size_t start = (full.at(0) == '/' && full.at(1) == '/') ? 2 : 0;
+    size_t to = start;
+    for (size_t from = start; full.at(from) != '\0'; from++)
     {
-        if (full.at(from) != '/' || to == root || full.at(to - 1) != '/')
+        if (full.at(from) != '/' || to == start || full.at(to - 1) != '/')
         {
             full.at(to++) = full.at(from);
         }
     }
     full.at(to) = '\0';
+    root = windowsRootLength(full);
     FileNameBuffer rest;
     if (full.at(root) == '\0')
     {
-        rest = "/";
+        // a drive's root is C:\; a UNC root (\\server, \\server\share,
+        // \\?\) stays as it is, as Windows gives it
+        rest = root == 2 ? "/" : "";
     }
     else if (!SysFileSystem::normalizePathName(((const char *)full) + root, rest))
     {
