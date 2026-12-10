@@ -87,6 +87,7 @@
 #include <unordered_map>
 #if defined(ORX_WASM)
 #include "SysWasmHost.hpp"
+#include "OutputMarkHosted.hpp"
 #endif
 
 
@@ -1963,6 +1964,11 @@ void Activity::display(DirectoryClass *exobj)
         }
     }
 
+#if defined(ORX_WASM)
+    // what follows is an error message (the host may tell it from trace)
+    OutputMark errorMark(0, 2);
+#endif
+
     // get the error code, and format a message header
     RexxString *rc = (RexxString *)exobj->get(GlobalNames::RC);
     wholenumber_t errorCode = Interpreter::messageNumber(rc);
@@ -2020,6 +2026,10 @@ void Activity::display(DirectoryClass *exobj)
  */
 void Activity::displayDebug(DirectoryClass *exobj)
 {
+#if defined(ORX_WASM)
+    OutputMark errorMark(0, 2);
+#endif
+
     // see display()
     FlagSetter displaying(displayingCondition);
     FlagSetter failed(traceTargetFailed, false);
@@ -3791,6 +3801,10 @@ class TraceOutputDispatcher : public ConditionTrappingDispatcher
  */
 void Activity::traceOutput(RexxActivation *activation, RexxString *line, StringTable *traceObject)
 {
+#if defined(ORX_WASM)
+    OutputMark traceMark(0, 1);
+#endif
+
     if (callTraceExit(activation, line))
     {
         // if in profiling mode we only let collect the traceObjects,
@@ -3883,6 +3897,9 @@ void Activity::sayOutput(RexxActivation *activation, RexxString *line)
 RexxString* Activity::traceInput(RexxActivation *activation)
 {
     RexxString *value;
+#if defined(ORX_WASM)
+    OutputMark debugMark(1, 1);
+#endif
 
     if (callDebugInputExit(activation, value))
     {

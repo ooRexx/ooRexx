@@ -181,3 +181,10 @@ ooRexx on multiple platforms (Windows, Linux, macOS etc) using CMake.
 
      cmake --build . --target rexx_node
      bin-node/rexx program.rex
+
+   The browser runtime, for web pages, is a target of its own too, in the
+   bin-web subdirectory: rexx.js, rexx.wasm and rexx.data made to run in a
+   Web Worker, with interactive standard input, and the page's API,
+   ooRexx.js (with ooRexx-worker.js, see platform/browser/ooRexx.js):
+
+     cmake --build . --target rexx_web

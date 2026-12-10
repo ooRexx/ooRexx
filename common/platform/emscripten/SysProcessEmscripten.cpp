@@ -50,7 +50,22 @@ EM_JS(int, wasmScriptDirectory, (char *buf, int size), {
  */
 extern "C" int orxWasmLibraryDirectory(char *buf, int size)
 {
-    return wasmScriptDirectory(buf, size);
+    if (wasmScriptDirectory(buf, size) && access(buf, F_OK) == 0)
+    {
+        return 1;
+    }
+    // The browser runtime (the target rexx_web) cannot see rexx.js: the executable
+    // (rexx.wasm and rexx.js) was loaded from a URL, or the browser's cache,
+    // not from the program's file system, so there is no File to give for it
+    // (.RexxInfo~executable stays .nil).  Its library is the directory it
+    // preloads the extension classes into, which is in that file system.
+    const char *preloaded = "/usr/lib/ooRexx/";
+    if (access(preloaded, F_OK) == 0 && (int)strlen(preloaded) < size)
+    {
+        strcpy(buf, preloaded);
+        return 1;
+    }
+    return 0;
 }
 
 

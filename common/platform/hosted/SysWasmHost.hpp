@@ -118,6 +118,15 @@ int orxWasmNativeStackLow(void) __attribute__((weak));
 // .endOfLine and .RexxInfo~endOfLine are ("\r\n" on a Windows host; NULL, or
 // no function: "\n")
 const char *orxWasmLineEnd(void) __attribute__((weak));
+/**
+ * Tells the host what the calling thread is doing, for a host that shows the
+ * interpreter's output by kind (a page: the browser runtime).  which = 0: the
+ * kind of what it writes to standard output and error (0 plain, 1 trace
+ * output, 2 an error message); which = 1: 1 while it reads interactive
+ * debug input.  A value < 0 only asks.  Returns the previous value; the
+ * marks are per thread (NULL: nothing marked).
+ */
+int orxWasmOutputMark(int which, int value) __attribute__((weak));
 }
 
 // A host whose file names, command shell or RexxAPI daemon are its own says

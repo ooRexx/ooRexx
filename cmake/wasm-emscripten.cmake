@@ -23,8 +23,9 @@ target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSup
 # far less often (4 sites instead of 52), so a Rexx error raised in cold
 # code, e.g. on a new thread, no longer kills the run there.
 # Needs Chrome 137, Firefox 131, Safari 18.4, Node 22.
-# Every object with exceptions must use the same encoding (wasm/build-web.sh
-# compiles web-jdor.cpp with it too): Chromium rejects a module that mixes.
+# Every object with exceptions must use the same encoding (the targets
+# rexx_node and rexx_web compile their extra sources with it too): Chromium
+# rejects a module that mixes.
 set(ORX_WASM_EH -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
 target_compile_options(rexx PRIVATE -pthread ${ORX_WASM_EH})
 # SysNodeConnection.cpp (platform/node) is also the daemon: the server
@@ -140,3 +141,76 @@ foreach (ORX_NODE_TOOL rexx rexxc rxqueue rxsubcom)
   file(COPY ${CMAKE_BINARY_DIR}/node-launchers/${ORX_NODE_TOOL} DESTINATION ${ORX_NODE_DIR}
        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endforeach ()
+
+# The browser runtime (bin-web): rexx_exe linked again as a modular runtime
+# (createOoRexx) meant to run inside a Web Worker
+# (platform/browser/ooRexx-worker.js), with interactive standard input
+# (common/platform/browser/web-stdin.cpp and web-pre.js) and every portable
+# extension class preloaded into /usr/lib/ooRexx.  The page API,
+# platform/browser/ooRexx.js, is copied next to it.
+set(ORX_WEB_DIR ${CMAKE_BINARY_DIR}/bin-web)
+# The most the memory may grow to.  Every run creates a shared
+# WebAssembly.Memory, and WebKit charges its declared maximum, not its size,
+# against a budget of the whole page process when the memory is created; on
+# iOS that budget is about 6 GiB, so with Emscripten's default maximum (2 GiB)
+# a page could make only a few runs before new ones failed with "RangeError:
+# Out of memory" until the browser was restarted.  512 MiB is far more than
+# the test suite needs, and lets many more runs coexist with memories not yet
+# reclaimed.
+set(ORX_WASM_WEB_MAX_MEMORY 536870912 CACHE STRING "The most the browser runtime's memory may grow to (bytes)")
+get_target_property(orx_web_sources rexx_exe SOURCES)
+add_executable(rexx_web ${orx_web_sources})
+set_target_properties(rexx_web PROPERTIES OUTPUT_NAME rexx RUNTIME_OUTPUT_DIRECTORY ${ORX_WEB_DIR})
+foreach (orx_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+  get_target_property(orx_value rexx_exe ${orx_property})
+  if (orx_value)
+    set_target_properties(rexx_web PROPERTIES ${orx_property} "${orx_value}")
+  endif ()
+endforeach ()
+get_target_property(orx_web_link rexx_exe LINK_OPTIONS)
+list(FILTER orx_web_link EXCLUDE REGEX "--preload-file|^-sENVIRONMENT=")
+# what the browser adds, linked whole after the libraries: the interactive
+# standard input and the output marks (web-stdin.cpp, which wraps read() and
+# write())
+add_library(rexx_web_extra STATIC common/platform/browser/web-stdin.cpp)
+target_include_directories(rexx_web_extra PRIVATE ${build_api_dir} ${build_api_platform_dir} ${CMAKE_BINARY_DIR})
+target_compile_definitions(rexx_web_extra PRIVATE HAVE_CONFIG_H OPSYS_EMSCRIPTEN)
+target_compile_options(rexx_web_extra PRIVATE -UNDEBUG -std=gnu++11 -pthread ${ORX_WASM_EH})
+target_link_libraries(rexx_web "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexx_web_extra>")
+# Emscripten's default list of the Module properties a page may set, plus
+# mainScriptUrlOrBlob: the pthreads must load rexx.js, not the worker script
+# that hosts the runtime
+set(orx_web_incoming "[ENVIRONMENT,arguments,canvas,dynamicLibraries,elementPointerLock,instantiateWasm,locateFile,monitorRunDependencies,noExitRuntime,noInitialRun,onAbort,onExit,onRuntimeInitialized,postRun,preInit,preRun,print,printErr,setStatus,statusMessage,stderr,stdin,stdout,thisProgram,wasm,websocket,mainScriptUrlOrBlob]")
+set(orx_web_prejs ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/browser/web-pre.js)
+target_link_options(rexx_web PRIVATE ${orx_web_link}
+    -Wl,--wrap=read,--wrap=write
+    -sMAXIMUM_MEMORY=${ORX_WASM_WEB_MAX_MEMORY}
+    -sENVIRONMENT=web,worker -sMODULARIZE=1 -sEXPORT_NAME=createOoRexx
+    "-sINCOMING_MODULE_JS_API=${orx_web_incoming}"
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/browser/web-pre.js"
+    # the image, the portable extension classes (not ncurses: no native
+    # library here), the Rexx Parser and its utilities
+    "SHELL:--preload-file ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img@/rexx.img"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/socket.cls@/usr/lib/ooRexx/socket.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/streamsocket.cls@/usr/lib/ooRexx/streamsocket.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/mime.cls@/usr/lib/ooRexx/mime.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxsock/smtp.cls@/usr/lib/ooRexx/smtp.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxftp/rxftp.cls@/usr/lib/ooRexx/rxftp.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxregexp/rxregexp.cls@/usr/lib/ooRexx/rxregexp.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/json/json.cls@/usr/lib/ooRexx/json.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/yaml/yaml.cls@/usr/lib/ooRexx/yaml.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls@/usr/lib/ooRexx/logicalwrapper.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls@/usr/lib/ooRexx/csvStream.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/dateparser/dateparser.cls@/usr/lib/ooRexx/dateparser.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser.cls@/usr/lib/ooRexx/parser.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser@/usr/lib/ooRexx/parser"
+    "SHELL:--preload-file ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/highlight.rex@/usr/lib/ooRexx/highlight.rex"
+    "SHELL:--preload-file ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rexxcheck.rex@/usr/lib/ooRexx/rexxcheck.rex"
+    "SHELL:--preload-file ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fencedcode.rex@/usr/lib/ooRexx/fencedcode.rex")
+set_property(TARGET rexx_web APPEND PROPERTY LINK_DEPENDS ${orx_web_prejs})
+add_dependencies(rexx_web rexx_img)
+add_custom_command(TARGET rexx_web POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/browser/ooRexx.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/browser/ooRexx-worker.js
+        ${ORX_WEB_DIR})
