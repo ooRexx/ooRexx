@@ -175,7 +175,7 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
     RexxObject *_result = OREF_NULL;
     // what is made here, not by an expression (which the eval stack keeps),
     // kept from the garbage collector while the rest is evaluated: the
-    // ARRAY items, ADDITIONAL and RESULT can run one
+    // DESCRIPTION, the ARRAY items, ADDITIONAL and RESULT can run one
     ProtectedObject protectedRc;
     ProtectedObject protectedAdditional;
 
@@ -194,6 +194,7 @@ void RexxInstructionRaise::execute(RexxActivation *context, ExpressionStack *sta
     {
         // give this a default additional information of an empty array
         _additional = new_array();
+        protectedAdditional = _additional;
         // The description is a null string
         _description = GlobalNames::NULLSTRING;
         // convert this to decimal, then create an integer object
