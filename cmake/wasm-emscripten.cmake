@@ -214,3 +214,38 @@ add_custom_command(TARGET rexx_web POST_BUILD
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/browser/ooRexx.js
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/browser/ooRexx-worker.js
         ${ORX_WEB_DIR})
+
+# The test builds (bin-node-test, bin-web-test): rexx_node and rexx_web
+# linked again with the test suite's native libraries (testbinaries/,
+# platform/hosted/TestLibrariesHosted.cmake), for the API test groups of the
+# test suite; the Node one also has the programs the suite runs as commands
+# (rexxinstance, detach_root_terminate) as tools, with their launchers.  For
+# testing only: built only when asked for (cmake --build BUILD --target
+# rexx_node_test), and never installed.  Each starts as a copy of its
+# runtime's directory, whose rexx.js and rexx.wasm it then replaces.
+foreach (ORX_TEST_RUNTIME node web)
+  set(orx_test_base rexx_${ORX_TEST_RUNTIME})
+  set(orx_test_target ${orx_test_base}_test)
+  set(orx_test_dir ${CMAKE_BINARY_DIR}/bin-${ORX_TEST_RUNTIME}-test)
+  get_target_property(orx_test_sources ${orx_test_base} SOURCES)
+  add_executable(${orx_test_target} EXCLUDE_FROM_ALL ${orx_test_sources})
+  set_target_properties(${orx_test_target} PROPERTIES OUTPUT_NAME rexx RUNTIME_OUTPUT_DIRECTORY ${orx_test_dir})
+  foreach (orx_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS LINK_DEPENDS)
+    get_target_property(orx_value ${orx_test_base} ${orx_property})
+    if (orx_value)
+      set_target_properties(${orx_test_target} PROPERTIES ${orx_property} "${orx_value}")
+    endif ()
+  endforeach ()
+  target_link_libraries(${orx_test_target} "$<LINK_LIBRARY:WHOLE_ARCHIVE,orxtest_libraries>")
+  add_dependencies(${orx_test_target} ${orx_test_base})
+  add_custom_command(TARGET ${orx_test_target} PRE_LINK
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/bin-${ORX_TEST_RUNTIME} ${orx_test_dir})
+endforeach ()
+target_link_libraries(rexx_node_test "$<LINK_LIBRARY:WHOLE_ARCHIVE,orxtest_tools>")
+# the launchers of the tools, written at configure time as rexx_node's are
+# (the copy of bin-node keeps them)
+foreach (ORX_NODE_TOOL rexxinstance detach_root_terminate)
+  set(ORX_NODE_OPTION "--orx-wasm-${ORX_NODE_TOOL} ")
+  configure_file(platform/node/launcher.in ${CMAKE_BINARY_DIR}/bin-node-test/${ORX_NODE_TOOL} @ONLY
+                 FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endforeach ()

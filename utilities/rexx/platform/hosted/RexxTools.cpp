@@ -24,8 +24,9 @@ extern char **environ;
 // the host's RexxAPI daemon, run as a process of its own: rexx --orx-wasm-rxapi
 // (SysHostApiDaemon.hpp); a weak symbol, NULL where the host has no daemon
 int orxWasmRxapiMain() __attribute__((weak));
-// more tools a particular build links in (wasm/build-test.sh: the test
-// suite's rexxinstance); a weak symbol, NULL in the builds that have none.
+// more tools a particular build links in (the test builds: the test suite's
+// rexxinstance and detach_root_terminate, testbinaries/platform/hosted/
+// TestToolsHosted.cpp); a weak symbol, NULL in the builds that have none.
 // Returns true, with the tool's return code in *rc, if it knows the tool.
 extern "C" bool orxWasmExtraTool(const char *tool, int argc, char **argv, int *rc) __attribute__((weak));
 

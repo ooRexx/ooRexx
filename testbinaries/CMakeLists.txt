@@ -45,6 +45,13 @@ cmake_minimum_required (VERSION 2.8.12...99.99)
 #/*----------------------------------------------------------------------------*/
 project (oorexxtest)
 
+# On the platforms that run inside a host there is no dlopen: the libraries
+# are linked into a test build of the rexx executable instead
+if (ORX_WASM)
+   include(${PROJECT_SOURCE_DIR}/platform/hosted/TestLibrariesHosted.cmake)
+   return()
+endif ()
+
 # handy macro for generating test executable targets
 macro (generate_test_library target extension)
    if (WIN32 AND ${ARGC} GREATER 2)
