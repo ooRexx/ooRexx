@@ -277,6 +277,9 @@ struct HostLookup
     int rc[3] = {0, 0, 0};
     bool waiting = false;              // IPv4's answer waits for IPv6's (until waitEnd)
     std::chrono::steady_clock::time_point waitEnd;
+    // when this connect asked its questions: a kept answer (LOOKUP_KEEP_MS)
+    // came before it, and the resolution delay counts from here then
+    std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
     bool done = false;                 // every part has ended
     bool hadAddr = false;
     int err = 0;                       // when done without addresses: the error
@@ -6521,7 +6524,10 @@ static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool 
                     // addresses wait a little for IPv6's, which are tried
                     // first; then they are tried, and IPv6's join them
                     // when they come. The delay is counted from IPv4's
-                    // answer, not from when it is seen (Rony, 11/12/2026).
+                    // answer, not from when it is seen (Rony, 11/12/2026),
+                    // and, for an answer kept from an earlier connect,
+                    // from when this one asked (Rony, the same day: a
+                    // kept answer had used the delay up before).
                     Clock::time_point now = Clock::now();
                     if (!h.waiting)
                     {
@@ -6531,6 +6537,10 @@ static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool 
                         if (answered == Clock::time_point() || answered > now)
                         {
                             answered = now;    // answered without a thread
+                        }
+                        if (answered < h.asked)
+                        {
+                            answered = h.asked;
                         }
                         h.waitEnd = answered + std::chrono::milliseconds(delay > 0 ? delay : RESOLUTION_DELAY_MS);
                     }
@@ -9770,6 +9780,22 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
 static void noteBound(Sock *s, sock_t fd);
 static int disconnectSocket(sock_t fd, const struct sockaddr_storage &bound, socklen_type boundLen);
 
+// A UDP socket that the system has connected to itself (it gave the socket
+// the very port it connects to: nobody is there, and the socket would
+// receive its own datagrams): the connect is undone and refused, as TCP's
+// and DTLS's are (Rony, 11/12/2026, udpself.rex). bound: what it was bound
+// to before (noteBound).
+static bool udpSelfRefused(sock_t fd, const struct sockaddr_storage &bound, socklen_type boundLen)
+{
+    if (!connectedToItself(fd))
+    {
+        return false;
+    }
+    disconnectSocket(fd, bound, boundLen);
+    connReset(fd, false);
+    return true;
+}
+
 RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, port, double, left)
 {
     Sock *s = (Sock *)cself;
@@ -9810,6 +9836,11 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         {
             return errorResult(context, lastError());
         }
+        if (udpSelfRefused(fd, s->bound, s->boundLen))
+        {
+            s->connected = false;
+            return errorResult(context, refusedError());
+        }
         s->connIndex = index;
         s->connected = true;
         connReset(fd, true);
@@ -9847,6 +9878,12 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         {
             return errorResult(context, lastError());
         }
+        if (v4 ? udpSelfRefused(s->helper, s->helperBound, s->helperBoundLen)
+               : udpSelfRefused(s->fd, s->bound, s->boundLen))
+        {
+            s->connected = false;
+            return errorResult(context, refusedError());
+        }
         s->only = v4 ? 4 : 6;
         s->connected = true;
         return statusResult(context, "OK");
@@ -9859,6 +9896,11 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     if (connect(s->fd, (struct sockaddr *)&to, toLen) != 0)
     {
         return errorResult(context, lastError());
+    }
+    if (udpSelfRefused(s->fd, s->bound, s->boundLen))
+    {
+        s->connected = false;
+        return errorResult(context, refusedError());
     }
     s->connected = true;
     connReset(s->fd, true);
