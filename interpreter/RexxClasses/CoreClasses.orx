@@ -2422,13 +2422,13 @@ nomethod:
   syntax:
   raise syntax 88.918 array("date", date)
 
-::ATTRIBUTE weekStart       class  private
-::ATTRIBUTE localeWeekStart class  private
+::ATTRIBUTE weekStarts      class  private
 ::METHOD init               class
-expose weekStart localeWeekStart
+expose weekstarts
 
-  weekStart       = 1    -- default from ISO8601 (Monday)
-  localeWeekStart = .nil
+  weekstarts = .stringtable~new
+  weekstarts['DEFAULT']=1
+  weekstarts['ISO']=1
 
   self~init:super
 
@@ -2446,7 +2446,7 @@ expose weekStart localeWeekStart
 ::METHOD init
 expose weekstart
 
-  weekStart = self~class~weekStart
+  weekStart = self~class~weekStarts['DEFAULT']
 
   numeric digits 18    -- need higher digits for time calculations
 
@@ -3091,30 +3091,33 @@ expose weekstart
       parse arg year
       return (year + year % 4 - year % 100 + year % 400 ) // 7
 
+
 -- allow caller to specify which day of week the week starts on
 -- for use in startOf and endOf methods
-::METHOD SetStartOfWeek
+::METHOD SetStartOfWeek                                              private
 expose weekstart
-Use arg StartofWeek = 1, scope = 'Instance'
+Use strict arg StartofWeek, scope = 'Instance'
 
   wkDays      = .array~of('MON','TUE','WED','THU','FRI','SAT','SUN')
   wkDaysIndex = wkdays~index(startofWeek~left(3)~upper)
   select
      when StartofWeek~upper = 'LOCALE'
         then do
-           if self~class~localeWeekStart~isNil
-           then self~class~localeWeekStart = self~fetchLocalefirstDayOfWeek()
-           weekStart = self~class~localeWeekStart
+           if \self~class~weekstarts~hasIndex('LOCALE')
+           then self~class~weekstarts['LOCALE']= self~fetchLocalefirstDayOfWeek()
+           weekStart = self~class~weekstarts['LOCALE']
         end /* DO */
+     when startOfWeek = 'ISO'
+        then weekstart = self~class~weekstarts['ISO']
      when \wkDaysIndex~isNil
         then weekstart = wkDaysIndex
      when startofWeek~datatype('w') & startOfWeek <= 7
         then weekStart = startofWeek
      otherwise
-        RAISE syntax 88.916 array ("1", wkDays~makestring('l',', ')||", 1, 2, 3, 4, 5, 6, 7 or Locale", startofWeek)
+        RAISE syntax 88.916 array ("1", wkDays~makestring('l',', ')||", 1, 2, 3, 4, 5, 6, 7, ISO or Locale", startofWeek)
   end /* select */
 
-  if 'Class'~caselessAbbrev(scope,1) then self~class~weekstart = weekStart
+  if 'Class'~caselessAbbrev(scope,1) then self~class~weekstarts['DEFAULT'] = weekStart
 
 RETURN weekstart
 
@@ -3170,11 +3173,21 @@ RETURN weekstart
 
 RETURN 0
 
+
 ::method startOf
 expose weekstart
-use arg period, shift = 0, timeoption = 'S'
+                                            -- arg 4 & 5 ignored unless period is 'Week'
+use arg period, shift = 0, timeoption = 'S' -- startOfWeek, scope
 
    .validate~wholeNumber('startOf_shift',shift)
+
+   if arg(4,'e'), 'Week'~caselessAbbrev(period,1) -- set start of week - only processed if period = 'Week'
+   then do
+      if arg(5,'e'), arg(5)~upper = 'CLASS'
+      then scope = 'class'
+      else scope = 'instance'
+      weekstart = self~setStartOfWeek(arg(4),scope)
+   end /* DO */
 
 signal on syntax
 
@@ -3216,21 +3229,33 @@ syntax:
 
 
 ::method endOf
+expose weekstart
 use arg period, shift = 0, TimeOption = 'E'
+
+   if arg(4,'e'), 'Week'~caselessAbbrev(period,1) -- set start of week - only processed if period = 'Week'
+   then do
+      if arg(5,'e'), arg(5)~upper = 'CLASS'
+      then scope = 'class'
+      else scope = 'instance'
+      weekstart = self~setStartOfWeek(arg(4),scope)
+   end /* DO */
 
    .validate~wholeNumber('endOf_shift',shift)
 
    select
-      when 'MINute'~caselessAbbrev(period,3)     then RETURN self~startOf('MInute',shift)~addMinutes(1)~addMicroseconds(-1)
-      when 'Hour'~caselessAbbrev(period,1)       then RETURN self~startOf('Hour'  ,shift)~addHours(1)~addMicroseconds(-1)
-      when 'Day'~caselessAbbrev(period,2)        then RETURN self~startOf('Day'   ,shift)~addDays(1)~addMicroseconds(-1)
-      when 'Week'~caselessAbbrev(period,1)       then RETURN self~timeOption(self~startOf('Wee',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'MOnth'~caselessAbbrev(period,2)      then RETURN self~timeOption(self~startof('Mon',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'Quarter'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Qua',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'Year'~caselessAbbrev(period,1)       then RETURN self~timeOption(self~startOf('Yea',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'DEcade'~caselessAbbrev(period,2)     then RETURN self~timeOption(self~startOf('DEc',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'Century'~caselessAbbrev(period,1)    then RETURN self~timeOption(self~startOf('Cen',shift + 1, 'R')~addDays(-1), timeOption)
-      when 'MILlennium'~caselessAbbrev(period,3) then RETURN self~timeOption(self~startOf('MIL',shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Week'~caselessAbbrev(      period, 1) & arg(4,'e')                -- pass on a setStartOfWeek request
+         then RETURN self~timeOption(self~startOf(period, shift + 1, 'R',weekstart,scope)~addDays(-1), timeOption)
+
+      when 'MINute'~caselessAbbrev(    period, 3) then RETURN self~startOf(period, shift)~addMinutes(1)~addMicroseconds(-1)
+      when 'Hour'~caselessAbbrev(      period, 1) then RETURN self~startOf(period, shift)~addHours(  1)~addMicroseconds(-1)
+      when 'Day'~caselessAbbrev(       period, 2) then RETURN self~startOf(period, shift)~addDays(   1)~addMicroseconds(-1)
+      when 'Week'~caselessAbbrev(      period, 1) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'MOnth'~caselessAbbrev(     period, 2) then RETURN self~timeOption(self~startof(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Quarter'~caselessAbbrev(   period, 1) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Year'~caselessAbbrev(      period, 1) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'DEcade'~caselessAbbrev(    period, 2) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'Century'~caselessAbbrev(   period, 1) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
+      when 'MILlennium'~caselessAbbrev(period, 3) then RETURN self~timeOption(self~startOf(period, shift + 1, 'R')~addDays(-1), timeOption)
       otherwise RAISE syntax 88.916 array ("1 'period'", "MInute, Hour, Day, Week, MOnth, Quarter, Year, DEcade, Century or MILlennium", period)
    end /* select */
 
@@ -3242,8 +3267,7 @@ syntax:
    else RAISE Propagate
 
 
-
--- when dealing with a period of a day or longer then set the time component apropriately
+-- when dealing with a period longer than a day then set the time component apropriately
 ::method TimeOption                                                  Private
 Use arg dt, opt = ''
 
