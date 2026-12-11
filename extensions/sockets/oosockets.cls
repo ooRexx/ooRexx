@@ -3242,7 +3242,7 @@ halted:
 
 ::method string unguarded
   expose path
-  return "a UnixServerSocket on" path
+  return "a UnixServerSocket on" unixShown(path)
 
 
 /*============================================================================*/
@@ -3714,11 +3714,14 @@ halted:
 /** new([path [, replace]]): a socket on path, a new file of the file
     system, removed again by close (as a UnixServerSocket's: a socket's file
     left there is taken over if replace is .true; anything else on path, a
-    SYNTAX condition, 48.3). Without a path, on none. */
+    SYNTAX condition, 48.3). Without a path, on a name of the system's
+    choice, so that it can be answered: on Linux an abstract name ("@" and
+    five hexadecimal digits), elsewhere a path in the temporary directory
+    (TMPDIR, or /tmp), removed by close. */
 ::method init
-  expose path peerPath closed
+  expose path peerPath closed sendTimeout
   signal on halt name halted
-  closed = .false; peerPath = .nil
+  closed = .false; peerPath = .nil; sendTimeout = .nil
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- pair, adopt
     use strict arg pointer, path = ""
     self~init:super(pointer)
@@ -3735,6 +3738,7 @@ halted:
   if r[1] \== "OK" then
     raise syntax 48.3 array(r[2] unixWhere(path), r[3], r[4], r[5], r[6])
   self~init:super(r[2])
+  if path == "" then path = self~localAddress  -- the system's choice
   return
 halted:
   raise propagate
@@ -3764,9 +3768,9 @@ halted:
 
 /** send(data, path): data as one datagram to the socket on path. On a
     connected socket, send(data). Waits while the receiver's queue is
-    full. */
+    full, for sendTimeout seconds at most. */
 ::method send unguarded
-  expose peerPath
+  expose peerPath sendTimeout
   signal on halt name halted
   if peerPath == .nil then do
     use strict arg data, to
@@ -3780,7 +3784,9 @@ halted:
   end
   self~checkOpen
   data = data~string
-  r = self~nUnixSend(data, unixName(to), unixAbstract(to), -1)
+  limit = -1
+  if sendTimeout \== .nil then limit = sendTimeout
+  r = self~nUnixSend(data, unixName(to), unixAbstract(to), limit)
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     r = self~nUnixSend(data, unixName(to), unixAbstract(to), r[2])
   end
@@ -3788,6 +3794,16 @@ halted:
   self~raiseError(r, to)
 halted:
   raise propagate
+
+/** Seconds send may wait while the receiver's queue is full; .nil, the
+    default: as long as it takes (HALT ends the wait). When they are over,
+    a SYNTAX condition, 48.3 "timed out", and the datagram is not sent.
+    0: not at all. A UDPSocket never waits there, and has none. */
+::attribute sendTimeout get unguarded
+::attribute sendTimeout set unguarded
+  expose sendTimeout
+  use strict arg value
+  sendTimeout = checkTimeout(value, "UnixDatagramSocket~sendTimeout=", "value")
 
 /** connect(path): from now on send(data) goes there, and only its
     datagrams are received. */
@@ -3864,9 +3880,12 @@ halted:
   return unixOutside()~wordPos(name) > 0
 
 ::method optionOfMine private unguarded
+  expose sendTimeout
   use arg name, set, value
   if self~optionOutside(name) then
     raise syntax 88.938 array(name, "a UnixDatagramSocket", "a UDPSocket")
+  if name == "SO_SNDTIMEO" then
+    return optionMilliseconds("UnixDatagramSocket", name, set, sendTimeout, "sendTimeout")
   forward class (super)
 
 ::method optionAttribute private unguarded
@@ -5988,7 +6007,7 @@ halted:
   if path == "" then raise syntax 88.908 array("path")
   -- a NUL first: Linux's abstract name (P16's rest)
   if path~pos("00"x, 2) > 0 then
-    raise syntax 88.917 array("path", "must not contain a null byte, but as its first character (an abstract name)")
+    raise syntax 88.917 array("path", "must not contain a null byte except as its first character (an abstract name)")
   if path == "00"x then raise syntax 88.917 array("path", "must have a name after its null byte")
   return path
 
