@@ -353,59 +353,71 @@ void sockAddrToStem(RexxCallContext *context, sockaddr_in *pSockAddr, StemManage
 }
 
 /*------------------------------------------------------------------
- * convert a hostent to a stemmed variable
+ * serialise use of the non-reentrant resolver calls
  *------------------------------------------------------------------*/
-void hostEntToStem(RexxCallContext *context, struct hostent *pHostEnt, StemManager &stem)
+std::mutex &resolverLock()
 {
-    char     szBuffer[20];
-    int      count;
-    in_addr  addr;
+    static std::mutex lock;
+    return lock;
+}
 
-    /*---------------------------------------------------------------
-     * set family
-     *---------------------------------------------------------------*/
-    stem.setValue("NAME", context->String(pHostEnt->h_name));
+/*------------------------------------------------------------------
+ * copy a hostent out of resolver static storage
+ * (caller holds resolverLock(); no interpreter API calls in here)
+ *------------------------------------------------------------------*/
+void copyHostEnt(const struct hostent *pHostEnt, HostEntCopy &copy)
+{
+    copy.name = pHostEnt->h_name != NULL ? pHostEnt->h_name : "";
 
-    /*---------------------------------------------------------------
-     * set aliases
-     *---------------------------------------------------------------*/
-    for (count=0; pHostEnt->h_aliases[count]; count++)
+    for (int i = 0; pHostEnt->h_aliases != NULL && pHostEnt->h_aliases[i] != NULL; i++)
     {
-        snprintf(szBuffer, sizeof(szBuffer), "ALIAS.%d", count + 1);
-        stem.setValue(szBuffer, context->String(pHostEnt->h_aliases[count]));
+        copy.aliases.push_back(pHostEnt->h_aliases[i]);
     }
 
+    if (pHostEnt->h_length == (int)sizeof(uint32_t))
+    {
+        for (int i = 0; pHostEnt->h_addr_list != NULL && pHostEnt->h_addr_list[i] != NULL; i++)
+        {
+            uint32_t a;
+            memcpy(&a, pHostEnt->h_addr_list[i], sizeof(a));
+            copy.addrs.push_back(a);
+        }
+    }
+}
+
+/*------------------------------------------------------------------
+ * convert a copied hostent to a stemmed variable
+ *------------------------------------------------------------------*/
+void hostEntToStem(RexxCallContext *context, const HostEntCopy &host, StemManager &stem)
+{
+    char     szBuffer[20];
+    size_t   count;
+    in_addr  addr;
+
+    stem.setValue("NAME", context->String(host.name.c_str()));
+
+    for (count = 0; count < host.aliases.size(); count++)
+    {
+        snprintf(szBuffer, sizeof(szBuffer), "ALIAS.%d", (int)count + 1);
+        stem.setValue(szBuffer, context->String(host.aliases[count].c_str()));
+    }
     stem.setValue("ALIAS.0", context->WholeNumber(count));
 
-    /*---------------------------------------------------------------
-     * set addrtype
-     *---------------------------------------------------------------*/
     stem.setValue("ADDRTYPE", context->String("AF_INET"));
 
     /*---------------------------------------------------------------
-     * set addr
+     *  variablename.addr is the first address (kept for compatibility);
+     *  variablename.addr.0 is the count and variablename.addr.n each one
      *---------------------------------------------------------------*/
-    addr.s_addr = (*(uint32_t *)pHostEnt->h_addr);
+    addr.s_addr = host.addrs.empty() ? 0 : host.addrs[0];
     stem.setValue("ADDR", context->String(inet_ntoa(addr)));
 
-    /*---------------------------------------------------------------
-     *  the stem variable variablename.addr.0  contains count of available
-     *  addresses and variablename.addr.n is each address.
-     *
-     *  the original form is also returned to preserve compatability
-     *  with old applications.
-     *---------------------------------------------------------------
-     *---------------------------------------------------------------
-     * set addresses (note there can be many)
-     *---------------------------------------------------------------*/
-    for (count=0; pHostEnt->h_addr_list[count]; count++)
+    for (count = 0; count < host.addrs.size(); count++)
     {
-        snprintf(szBuffer, sizeof(szBuffer), "ADDR.%d", count + 1);
-        addr.s_addr = (*(uint32_t *)pHostEnt->h_addr_list[count]);
-
+        snprintf(szBuffer, sizeof(szBuffer), "ADDR.%d", (int)count + 1);
+        addr.s_addr = host.addrs[count];
         stem.setValue(szBuffer, context->String(inet_ntoa(addr)));
     }
-
     stem.setValue("ADDR.0", context->WholeNumber(count));
 }
 

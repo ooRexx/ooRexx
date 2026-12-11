@@ -299,19 +299,27 @@ RexxRoutine3(int, SockGetHostByAddr, CSTRING, addrArg, RexxObjectPtr, stemSource
     /*---------------------------------------------------------------
      * call function
      *---------------------------------------------------------------*/
-    pHostEnt = gethostbyaddr((char*)&addr, sizeof(addr), domain);
-    // set the errno information
-    setErrno(context, pHostEnt != NULL);
+    HostEntCopy host;
+    bool found;
+    {
+        std::lock_guard<std::mutex> guard(resolverLock());
+        pHostEnt = gethostbyaddr((char*)&addr, sizeof(addr), domain);
+        found = pHostEnt != NULL;
+        if (found)
+        {
+            copyHostEnt(pHostEnt, host);
+        }
+    }
+    // set the errno information (only after the lock is released:
+    // interpreter API calls may block waiting for the kernel)
+    setErrno(context, found);
 
-    if (!pHostEnt)
+    if (!found)
     {
         return 0;
     }
-    else
-    {
-        hostEntToStem(context, pHostEnt, stem);
-        return 1;
-    }
+    hostEntToStem(context, host, stem);
+    return 1;
 }
 
 /*-/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\-*/
@@ -333,19 +341,27 @@ RexxRoutine2(int, SockGetHostByName, CSTRING, name, RexxObjectPtr, stemSource)
     /*---------------------------------------------------------------
      * call function
      *---------------------------------------------------------------*/
-    pHostEnt = gethostbyname(name);
-    // set the errno information
-    setErrno(context, pHostEnt != NULL);
+    HostEntCopy host;
+    bool found;
+    {
+        std::lock_guard<std::mutex> guard(resolverLock());
+        pHostEnt = gethostbyname(name);
+        found = pHostEnt != NULL;
+        if (found)
+        {
+            copyHostEnt(pHostEnt, host);
+        }
+    }
+    // set the errno information (only after the lock is released:
+    // interpreter API calls may block waiting for the kernel)
+    setErrno(context, found);
 
-    if (!pHostEnt)
+    if (!found)
     {
         return 0;
     }
-    else
-    {
-        hostEntToStem(context, pHostEnt, stem);
-        return 1;
-    }
+    hostEntToStem(context, host, stem);
+    return 1;
 }
 
 /*-/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\-*/
@@ -395,12 +411,21 @@ RexxRoutine0(RexxStringObject, SockGetHostId)
       return context->String("0.0.0.0");
     }
 
-    for(struct ifaddrs* tia = tifaddrs; tia->ifa_next != NULL; tia = tia->ifa_next) {
+    // the first IPv4 address that is not a loopback one; if there is none,
+    // the first loopback address; with no IPv4 address at all, 0.0.0.0
+    bool loopback = false;
+    ia.s_addr = htonl(INADDR_ANY);
+    for (struct ifaddrs* tia = tifaddrs; tia != NULL; tia = tia->ifa_next) {
       if (tia->ifa_addr != NULL && tia->ifa_addr->sa_family == AF_INET) {
         struct sockaddr_in* si = (struct sockaddr_in*)tia->ifa_addr;
-        if(memcmp("127", inet_ntoa(si->sin_addr), 3)) { /* filter out loopbacks */
+        bool isLoopback = (ntohl(si->sin_addr.s_addr) >> 24) == 127;
+        if (!isLoopback) {
           ia.s_addr = si->sin_addr.s_addr;
           break;
+        }
+        if (!loopback) {
+          ia.s_addr = si->sin_addr.s_addr;
+          loopback = true;
         }
       }
     }
@@ -420,14 +445,20 @@ RexxRoutine0(RexxStringObject, SockGetHostId)
         return context->String("0.0.0.0");
     }
     pszBuff[255] = '\0';                     // belt and braces
-    pHostEnt = gethostbyname(pszBuff);       // get our ip address
+    {
+        std::lock_guard<std::mutex> guard(resolverLock());
+        pHostEnt = gethostbyname(pszBuff);   // get our ip address
+        if (pHostEnt)
+        {
+            ia.s_addr = (*(uint32_t *)pHostEnt->h_addr);// in network byte order already
+        }
+    }
     // set the errno information
     if (!pHostEnt)
     {
         setErrno(context, false);
         return context->String("0.0.0.0");
     }
-    ia.s_addr = (*(uint32_t *)pHostEnt->h_addr);// in network byte order already
     return context->String(inet_ntoa(ia));
 #else
     ia.s_addr = htonl(gethostid());

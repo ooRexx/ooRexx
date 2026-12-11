@@ -41,6 +41,9 @@
 /***************************************************************************/
 
 #include "oorexxapi.h"
+#include <mutex>
+#include <string>
+#include <vector>
 
 /*------------------------------------------------------------------
  * typedef for struct
@@ -83,7 +86,19 @@ void sockAddrToStem(RexxCallContext *context, sockaddr_in *pSockAddr, StemManage
 /*------------------------------------------------------------------
  * convert a hostent to a stemmed variable
  *------------------------------------------------------------------*/
-void hostEntToStem(RexxCallContext *context, struct hostent *pHostEnt, StemManager &stem);
+// gethostbyname()/gethostbyaddr() return a pointer to static storage that the
+// next call from any thread overwrites or reallocates.  Native routines run
+// without the interpreter kernel lock, so the result must be copied while
+// resolverLock() is held, and only the copy may be used after that.
+struct HostEntCopy
+{
+    std::string              name;
+    std::vector<std::string> aliases;
+    std::vector<uint32_t>    addrs;     // IPv4, network byte order
+};
+std::mutex &resolverLock();
+void copyHostEnt(const struct hostent *pHostEnt, HostEntCopy &copy);
+void hostEntToStem(RexxCallContext *context, const HostEntCopy &host, StemManager &stem);
 
 /*------------------------------------------------------------------
  * convert a string sock option to an integer
