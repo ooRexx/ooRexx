@@ -870,6 +870,13 @@ static double secondsLeft(bool hasDeadline, Clock::time_point deadline)
 static std::mutex lookupsMu;
 static std::map<std::string, std::shared_ptr<Lookup> > lookups;
 static std::atomic<int> lookupThreads{0};
+// The lookups' threads that have ended, counted, and a condition each one
+// signals as it ends: so that a connect that waits for a name's lookups
+// wakes when any of them answers, not only the one it waits on (RFC 8305's
+// resolution delay: see connectLookups).
+static std::mutex lookupsEndedMu;
+static std::condition_variable lookupsEndedCv;
+static unsigned long lookupsEnded = 0;
 // More lookups than MAX_LOOKUPS at a time are refused (EAI_AGAIN, "too many
 // lookups under way"): each has a thread, and the threads of lookups that
 // were given up are still there.
@@ -960,7 +967,27 @@ static void lookupThread(std::shared_ptr<Lookup> l)
         l->doneAt = Clock::now();
     }
     l->cv.notify_all();
+    {
+        std::lock_guard<std::mutex> guard(lookupsEndedMu);
+        lookupsEnded++;
+    }
+    lookupsEndedCv.notify_all();
     lookupThreads--;
+}
+
+// The number of lookups ended so far (see lookupsEnded).
+static unsigned long lookupsEndedSoFar()
+{
+    std::lock_guard<std::mutex> guard(lookupsEndedMu);
+    return lookupsEnded;
+}
+
+// Waits until a lookup ends after seen lookups had ended, or until the time
+// given.
+static void waitLookupEnded(unsigned long seen, Clock::time_point until)
+{
+    std::unique_lock<std::mutex> lock(lookupsEndedMu);
+    lookupsEndedCv.wait_until(lock, until, [seen] { return lookupsEnded != seen; });
 }
 
 // A lookup's thread may outlive the interpreter that started it (a program
@@ -6353,30 +6380,30 @@ static void takeAddresses(Sock *s, size_t host, const std::vector<Found> &found)
 // taken before the local address has its own.
 // need false: only a look, no wait; NULLOBJECT, or "TIMEOUT", or the local
 // address's error.
-// need true (nothing to try and nothing under way): waits for the first
-// lookup still under way, a slice at most. NULLOBJECT when there is an
-// address to try, or when no lookup is under way any more and some host had
-// addresses (they all failed: connectStep says how); else "AGAIN" and the
-// seconds left, "TIMEOUT", or a lookup's error.
+// need true (nothing to try and nothing under way): waits, a slice at most,
+// until any of the lookups under way answers (lookupsEnded) or a resolution
+// delay ends, and looks again. NULLOBJECT when there is an address to try,
+// or when no lookup is under way any more and some host had addresses (they
+// all failed: connectStep says how); else "AGAIN" and the seconds left,
+// "TIMEOUT", or a lookup's error.
 static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool hasDeadline,
                                       Clock::time_point deadline, bool need)
 {
     bool hasLimit = hasDeadline || s->hasLookupLimit;
     Clock::time_point limit = hasDeadline ? deadline : s->lookupLimit;
-    // The earliest end of a host's resolution delay: no wait goes past it.
-    bool hasWait = false;
-    Clock::time_point waitEnd;
-    for (int pass = 0; pass < 3; pass++)
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
+    for (;;)
     {
-        bool wait = pass == 1;         // the first lookup under way is waited for
+        // Read before looking, so that a lookup that ends between the look
+        // and the wait is not missed.
+        unsigned long seen = lookupsEndedSoFar();
+        // The earliest end of a host's resolution delay: no wait goes past it.
+        bool hasWait = false;
+        Clock::time_point waitEnd;
         bool pending = false;
         if (s->hasLocalQ && !s->localDone)
         {
-            int st = lookupStep(s->localQ, wait, hasLimit, limit, s->localA);
-            if (st != 1)
-            {
-                wait = false;          // it was waited for
-            }
+            int st = lookupStep(s->localQ, false, hasLimit, limit, s->localA);
             if (st == 0)
             {
                 return statusResult(context, "TIMEOUT");
@@ -6423,16 +6450,7 @@ static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool 
                 {
                     continue;
                 }
-                int ms = SLICE_MS;
-                if (hasWait)
-                {
-                    ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(waitEnd - Clock::now()).count();
-                }
-                int st = lookupStep(h.q[k], wait, hasLimit, limit, h.a[k], ms);
-                if (st != 1)
-                {
-                    wait = false;      // it was waited for
-                }
+                int st = lookupStep(h.q[k], false, hasLimit, limit, h.a[k]);
                 if (st == 0 && hasDeadline)
                 {
                     return statusResult(context, "TIMEOUT");
@@ -6470,13 +6488,19 @@ static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool 
                     // RFC 8305's resolution delay (section 3): IPv4's
                     // addresses wait a little for IPv6's, which are tried
                     // first; then they are tried, and IPv6's join them
-                    // when they come.
+                    // when they come. The delay is counted from IPv4's
+                    // answer, not from when it is seen (Rony, 11/12/2026).
                     Clock::time_point now = Clock::now();
                     if (!h.waiting)
                     {
                         h.waiting = true;
                         int delay = testMs("OOSOCKETS_TEST_RESOLUTION_DELAY");
-                        h.waitEnd = now + std::chrono::milliseconds(delay > 0 ? delay : RESOLUTION_DELAY_MS);
+                        Clock::time_point answered = h.a[1]->doneAt;
+                        if (answered == Clock::time_point() || answered > now)
+                        {
+                            answered = now;    // answered without a thread
+                        }
+                        h.waitEnd = answered + std::chrono::milliseconds(delay > 0 ? delay : RESOLUTION_DELAY_MS);
                     }
                     if (now < h.waitEnd)
                     {
@@ -6536,18 +6560,25 @@ static RexxArrayObject connectLookups(RexxMethodContext *context, Sock *s, bool 
         {
             break;
         }
-        if (pass == 1 && hasWait)
+        Clock::time_point now = Clock::now();
+        if (hasDeadline && now >= deadline)
         {
-            continue;                  // a resolution delay may have ended: another look
+            return statusResult(context, "TIMEOUT");
         }
-        if (pass >= 1)
+        if (now >= sliceEnd)
         {
-            if (hasDeadline && Clock::now() >= deadline)
-            {
-                return statusResult(context, "TIMEOUT");
-            }
             return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
         }
+        Clock::time_point until = sliceEnd;
+        if (hasWait && waitEnd < until)
+        {
+            until = waitEnd;
+        }
+        if (hasLimit && limit < until)
+        {
+            until = limit;
+        }
+        waitLookupEnded(seen, until);
     }
     if (s->hadAddr)
     {
@@ -13175,6 +13206,16 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         if (connect(fd, (const struct sockaddr *)&pick->addr, pick->len) != 0)
         {
             err = lastError();
+            closesock(fd);
+            fd = BAD_SOCKET;
+        }
+        else if (connectedToItself(fd))
+        {
+            // The system gave the socket the very port it connects to, free
+            // since nobody is there: its ClientHello would come back to it
+            // ("handshake failed: unexpected message", seen in the CI on
+            // Linux, 11/12/2026). Nobody's, as TCP's: connection refused.
+            err = refusedError();
             closesock(fd);
             fd = BAD_SOCKET;
         }
