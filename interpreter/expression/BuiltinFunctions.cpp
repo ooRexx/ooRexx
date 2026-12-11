@@ -3212,6 +3212,14 @@ bool BuiltinFunctionSupport::filespec(char option, const char *name, const char 
     const char *pathStart = SysFileSystem::getPathStart(name);
     const char *pathEnd = SysFileSystem::getPathEnd(name);
 
+    // a drive that ends after the last directory delimiter (Windows: the
+    // first colon, as in a\b:c or \\?\C:) has no path after it, and the
+    // name follows the drive
+    if (pathEnd != NULL && pathEnd < pathStart)
+    {
+        pathEnd = NULL;
+    }
+
     // pathEnd is made one character past the end of the path, so that the
     // length is pathEnd - pathStart even when there is no path
     pathEnd = pathEnd == NULL ? pathStart : pathEnd + 1;
