@@ -9,10 +9,13 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 /**
- * External commands under Node: they run as processes of the host.
+ * External commands under Node: they run as processes of the host; on
+ * Windows, through cmd.exe.
  */
 
 #include "RexxCore.h"
+#include "SystemCommandsHosted.hpp"
+#include "SysProcessNode.hpp"
 #include "SysWasmHost.hpp"
 #include "Utilities.hpp"
 #include <emscripten.h>
@@ -82,17 +85,73 @@ EM_JS(int, wasmNodeCommandRun, (char **argv, char **envp, const char *cwd,
 
     var file = args[0];
     var rest = args.slice(1);
-    if (flags & 8)
+    var win = process.platform === 'win32';
+    var same = null;                           // Windows: the file for OUTPUT+ERROR
+    if (win && !(flags & 16))
+    {   // Windows, a program run directly (ADDRESS PATH, or a shell such as
+        // bash): Node finds an .exe in PATH, but a .cmd or .bat (npm's
+        // command shims, rexx.cmd ...) only runs through cmd.exe.  Look the
+        // name up as cmd.exe would (current directory, PATH, PATHEXT); no
+        // backslashes or double quotes in regular expressions in EM_JS code
+        var pth = require('path'), bs = String.fromCharCode(92), dq = String.fromCharCode(34);
+        var exts = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';');
+        var named = file.indexOf('/') >= 0 || file.indexOf(bs) >= 0 || file.indexOf(':') >= 0;
+        var dirs = named ? [''] : [dir || process.cwd()].concat((env.PATH || '').split(';'));
+        var found = null;
+        for (var di = 0; di < dirs.length && !found; di++)
+        {
+            if (!named && !dirs[di]) continue;
+            var cands = (pth.extname(file) ? [''] : []).concat(exts);
+            for (var ei = 0; ei < cands.length && !found; ei++)
+            {
+                var c = dirs[di] ? pth.join(dirs[di], file + cands[ei]) : file + cands[ei];
+                try { if (fs.statSync(c).isFile()) found = c; } catch (e) { }
+            }
+        }
+        var low = found ? found.toLowerCase() : '';
+        if (found && (low.endsWith('.cmd') || low.endsWith('.bat')))
+        {
+            var quote = function(a) {
+                var special = ' &|<>^()%!,;=' + dq + String.fromCharCode(9);
+                var need = a.length === 0;
+                for (var i = 0; i < a.length && !need; i++) need = special.indexOf(a.charAt(i)) >= 0;
+                return need ? dq + a.split(dq).join(dq + dq) + dq : a;
+            };
+            rest = ['/d', '/s', '/c', dq + [found].concat(rest).map(quote).join(' ') + dq];
+            file = env.COMSPEC || 'cmd.exe';
+            flags |= 16;
+        }
+        else if (found)
+        {
+            file = found;
+        }
+    }
+    if ((flags & 8) && !win)
     {   // OUTPUT and ERROR interleaved into one target
         rest = ['-c', 'exec 2>&1; exec "$0" "$@"', file].concat(rest);
         file = '/bin/sh';
     }
+    else if (flags & 8)
+    {   // Windows has no /bin/sh: both go to one file, opened once
+        try
+        {
+            same = { name: require('path').join(os.tmpdir(), 'orx-wasm-cmd-' + process.pid + '-' +
+                                                Date.now() + '-' + Math.random().toString(36).slice(2)) };
+            same.fd = fs.openSync(same.name, 'w+');
+        }
+        catch (e)
+        {
+            return -100001;                    // WASM_CMD_NOT_STARTED
+        }
+    }
     var options = {
         cwd: dir, env: env, argv0: args[0],
         maxBuffer: 0x7fffffff,
+        windowsVerbatimArguments: !!(flags & 16),
+        windowsHide: true,
         stdio: [(flags & 1) ? 'pipe' : 'inherit',
-                (flags & 2) ? 'pipe' : 'inherit',
-                ((flags & 4) && !(flags & 8)) ? 'pipe' : 'inherit']
+                same ? same.fd : (flags & 2) ? 'pipe' : 'inherit',
+                same ? same.fd : ((flags & 4) && !(flags & 8)) ? 'pipe' : 'inherit']
     };
     if (flags & 1)
     {
@@ -110,7 +169,16 @@ EM_JS(int, wasmNodeCommandRun, (char **argv, char **envp, const char *cwd,
     }
     catch (e)
     {
+        if (same)
+        {
+            try { fs.closeSync(same.fd); fs.unlinkSync(same.name); } catch (e2) { }
+        }
         return -100001;                        // WASM_CMD_NOT_STARTED
+    }
+    if (same)
+    {
+        try { r.stdout = fs.readFileSync(same.name); } catch (e) { r.stdout = null; }
+        try { fs.closeSync(same.fd); fs.unlinkSync(same.name); } catch (e) { }
     }
     globalThis.__orxCmd = [r.stdout || null, r.stderr || null];
     if (r.error)
@@ -154,4 +222,13 @@ extern "C" int orxWasmCommandResultLength(int which)
 extern "C" void orxWasmCommandResultCopy(int which, char *buf)
 {
     wasmNodeCommandResultCopy(which, buf);
+}
+
+
+/**
+ * The host's shell (SystemCommandsHosted.hpp): on Windows, a Windows host's.
+ */
+HostShell *orxWasmShell()
+{
+    return nodeWindowsHost() ? windowsHostShell() : NULL;
 }

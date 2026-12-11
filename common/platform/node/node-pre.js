@@ -46,12 +46,21 @@
 // default.
 if (!ENVIRONMENT_IS_PTHREAD && !/^--orx-wasm-/.test(process.argv[2] || ''))
 {
-  var orxSignals = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
+  // a Windows host, as ooRexx for Windows (WinConsoleCtrlHandler()): Ctrl-C
+  // raises HALT, but ends the process if a HALT is still pending, and
+  // Ctrl-Break is ignored; console close and logoff are left to the system
+  var orxWindows = process.platform === 'win32';
+  var orxSignals = orxWindows ? { SIGINT: 2, SIGBREAK: 21 } : { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
   var orxOnSignal = function(name) {
     if (typeof _orxWasmSignal === 'function' && runtimeInitialized)
     {
-      _orxWasmSignal(orxSignals[name]);
-      return;
+      if (!orxWindows)
+      {
+        _orxWasmSignal(orxSignals[name]);
+        return;
+      }
+      if (name === 'SIGBREAK' || _orxWasmSignal(orxSignals[name])) return;
+      process.exit(-1073741510);       // STATUS_CONTROL_C_EXIT, as natively
     }
     for (var s in orxSignals) process.removeAllListeners(s);
     process.kill(process.pid, name);
@@ -60,8 +69,127 @@ if (!ENVIRONMENT_IS_PTHREAD && !/^--orx-wasm-/.test(process.argv[2] || ''))
 }
 
 Module['preRun'] = (Module['preRun'] || []).concat([function() {
-  // the host environment is the environment of the Rexx process
+  // the host environment is the environment of the Rexx process.  Windows:
+  // the names in upper case (Path -> PATH), as the interpreter's Unix code
+  // asks for them; Windows treats them case-insensitively anyway
   for (var k in process.env) ENV[k] = process.env[k];
+  // Windows: the names in upper case (Path -> PATH), as the interpreter's Unix
+  // code asks for them (SystemInterpreter::getEnvironmentVariable() upper-cases
+  // too); Windows treats them case-insensitively anyway.  Emscripten builds
+  // environ from process.env itself, whose names keep their case, so give it
+  // the list; the hidden =C: entries are left out
+  if (process.platform === 'win32' && typeof getEnvStrings === 'function')
+  {
+    var seen = {}, strings = [];
+    for (var n in process.env)
+    {
+      var u = n.toUpperCase();
+      if (u.charAt(0) === '=' || seen[u]) continue;
+      seen[u] = true;
+      strings.push(u + '=' + process.env[n]);
+    }
+    getEnvStrings.strings = strings;
+  }
+  // Windows: "file/" names a directory (ooRexx #1940 keeps the separator), as
+  // on Unix: a name ending in a separator that is not a directory is ENOTDIR,
+  // and creating anything but a directory under such a name is EISDIR.
+  // Windows ignores the separator, and would find or create "file" (on Unix
+  // the kernel answers; web-pre.js does the same for MEMFS)
+  if (process.platform === 'win32')
+  {
+    var ENOTDIR = 54, EISDIR = 31, O_CREAT = 64;
+    var trailing = function(path) {
+      if (typeof path !== 'string' || path.length < 2) return false;
+      var c = path.charAt(path.length - 1);
+      return c === '/' || c === String.fromCharCode(92);
+    };
+    var isDir = function(path) {     // undefined if it does not exist
+      try { return fs.statSync(path).isDirectory(); } catch (e) { return undefined; }
+    };
+    var origLookupPath = FS.lookupPath, origStat = FS.stat, origOpen = FS.open, origMknod = FS.mknod;
+    FS.lookupPath = function(path, opts) {
+      if (trailing(path) && !(opts && opts.parent) && isDir(path) === false) throw new FS.ErrnoError(ENOTDIR);
+      return origLookupPath(path, opts);
+    };
+    FS.stat = function(path, dontFollow) {
+      if (trailing(path) && isDir(path) === false) throw new FS.ErrnoError(ENOTDIR);
+      return origStat(path, dontFollow);
+    };
+    FS.open = function(path, flags, mode) {
+      if (trailing(path)) {
+        var d = isDir(path);
+        if (d === false) throw new FS.ErrnoError(ENOTDIR);
+        var f = typeof flags === 'string' ? (flags.indexOf('w') >= 0 || flags.indexOf('a') >= 0) : (flags & O_CREAT);
+        if (d === undefined && f) throw new FS.ErrnoError(EISDIR);
+      }
+      return origOpen(path, flags, mode);
+    };
+    FS.mknod = function(path, mode, dev) {
+      if (trailing(path) && !FS.isDir(mode)) throw new FS.ErrnoError(EISDIR);
+      return origMknod(path, mode, dev);
+    };
+  }
+  // Windows: a period or a space at the end of a name goes as Windows takes
+  // it.  Windows drops them when it normalizes a path, but Node gives it every
+  // name with \\?\, which skips that, and would make "f." or "f " (files
+  // that most programs cannot open).  A name that ends in one period loses
+  // it ("d.\x" is d\x, but "d..\x" stays), and the last name loses every
+  // period and space at its end ("a. ." is a); a name that starts with \\?\
+  // goes as it is.  The interpreter does the same to the names it qualifies
+  // (WindowsFileNames, platform/hosted/SysFileSystemWindowsHost.cpp); this is
+  // for those it does not (SysMkDir("d.")).  A device's name (NUL, COM1...)
+  // goes as \\.\NUL, which Node opens as the device
+  if (process.platform === 'win32')
+  {
+    var BACKSLASH = String.fromCharCode(92);
+    var windowsName = function(path) {
+      if (typeof path !== 'string' || path.slice(0, 4) === BACKSLASH + BACKSLASH + '?' + BACKSLASH) return path;
+      var parts = path.split(/([\\/])/);              // the names at even indices
+      var first = /^[\\/][\\/]/.test(path) ? 8 : 0;  // \\server\share stay
+      var last = parts.length - 1;
+      for (var i = first; i <= last; i += 2) {
+        var s = parts[i];
+        if (s === '' || s === '.' || s === '..') continue;
+        parts[i] = i === last ? s.replace(/[. ]+$/, '') : s.replace(/([^.])\.$/, '$1');
+      }
+      // "..." is the current directory (and "" stays "")
+      var name = parts.join('');
+      if (name === '' && path !== '') return '.';
+      // a device as the last name on a drive (dir\nul:) is the device, as
+      // WindowsFileNames::deviceName() takes it; Node would make a file NUL
+      var device = first ? null : /(?:^|[\\/:])(nul|con|aux|prn|conin\$|conout\$|com[1-9]|lpt[1-9]):?[. ]*$/i.exec(name);
+      return device ? BACKSLASH + BACKSLASH + '.' + BACKSLASH + device[1] : name;
+    };
+    // the functions of FS that take names (NODERAWFS's), and which arguments
+    var named = {lookupPath: [0], chdir: [0], mknod: [0], mkdir: [0], symlink: [1],
+                 link: [0, 1], rename: [0, 1], rmdir: [0], readdir: [0], unlink: [0],
+                 readlink: [0], stat: [0], statfs: [0], chmod: [0], chown: [0],
+                 truncate: [0], utime: [0], open: [0]};
+    Object.keys(named).forEach(function(f) {
+      var orig = FS[f], at = named[f];
+      if (typeof orig !== 'function') return;
+      FS[f] = function() {
+        var args = Array.prototype.slice.call(arguments);
+        at.forEach(function(i) { args[i] = windowsName(args[i]); });
+        return orig.apply(this, args);
+      };
+    });
+    // Windows says that a device named as a file (NUL, COM1) exists, and is
+    // a file, whether it is there or not (GetFileAttributes()); Node says a
+    // character device, or fails (CON).  The same, but for a name written
+    // as \\.\NUL, which native ooRexx does not take as a file either
+    var deviceStat = FS.stat;
+    FS.stat = function(path, dontFollow) {
+      var name = windowsName(path);
+      if (typeof name !== 'string' || name === path || name.slice(0, 4) !== BACKSLASH + BACKSLASH + '.' + BACKSLASH) {
+        return deviceStat(path, dontFollow);
+      }
+      var st = fs.statSync(process.execPath);
+      var file = Object.create(Object.getPrototypeOf(st));
+      Object.assign(file, st, {mode: 33206, size: 0, blocks: 0, nlink: 1});   // 0100666
+      return file;
+    };
+  }
   // LINES()/CHARS() on STDIN: SysFile::hasData() asks ioctl(FIONREAD), which
   // Emscripten answers 0 (success) without writing the count, so the caller
   // saw whatever its variable held (LINES() was always 1).  Answer it for the

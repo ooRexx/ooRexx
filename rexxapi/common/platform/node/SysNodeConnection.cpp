@@ -270,6 +270,10 @@ EM_JS(void, orxNetStart, (em_proxying_ctx *ctx, void *op), {
         {
             var path = UTF8ToString(i32()[p + 2]);
             var lock = path + '.lock';
+            // Windows: a named pipe, not a file; the lock goes to the
+            // temporary directory, and there is no socket file to watch
+            var win = process.platform === 'win32';
+            if (win) lock = mod('path').join(mod('os').tmpdir(), path.substring(path.lastIndexOf(String.fromCharCode(92)) + 1) + '.lock');
             var listen = function() {
                 // single daemon per service: a lock file holding our pid
                 try
@@ -305,7 +309,7 @@ EM_JS(void, orxNetStart, (em_proxying_ctx *ctx, void *op), {
                     try { fs.writeFileSync(lock, String(process.pid), { mode: 0o600 }); }
                     catch (e4) { done(-1); return; }
                 }
-                try { fs.unlinkSync(path); } catch (e) {}
+                if (!win) try { fs.unlinkSync(path); } catch (e) {}
                 var srv = { server: null, pending: [], waiter: null, path: path, lock: lock };
                 var server = net.createServer(function(sock) {
                     var sid = addSocket(sock);
@@ -318,6 +322,7 @@ EM_JS(void, orxNetStart, (em_proxying_ctx *ctx, void *op), {
                     done(-1);
                 });
                 server.listen(path, function() {
+                    if (win) { var wsid = st.next++; st.servers.set(wsid, srv); done(wsid); return; }
                     try { fs.chmodSync(path, 0o600); } catch (e) {}
                     var ino = 0;
                     try { ino = fs.statSync(path).ino; } catch (e) {}
@@ -362,7 +367,7 @@ EM_JS(void, orxNetStart, (em_proxying_ctx *ctx, void *op), {
             {
                 st.servers.delete(id);
                 try { srv.server.close(); } catch (e) {}
-                try { fs.unlinkSync(srv.path); } catch (e) {}
+                if (process.platform !== 'win32') try { fs.unlinkSync(srv.path); } catch (e) {}
                 try { fs.unlinkSync(srv.lock); } catch (e) {}
                 if (srv.waiter) { var w = srv.waiter; srv.waiter = null; w(-1); }
             }
@@ -384,7 +389,7 @@ EM_JS(void, orxNetStart, (em_proxying_ctx *ctx, void *op), {
                 }
                 var child = mod('child_process').spawn(process.execPath,
                     [script, '--orx-wasm-rxapi'],
-                    { detached: true, stdio: ['ignore', 'ignore', err], cwd: '/' });
+                    { detached: true, stdio: ['ignore', 'ignore', err], cwd: '/', windowsHide: true });
                 if (typeof err === 'number') fs.closeSync(err);
                 child.on('error', function() {});
                 child.unref();
@@ -570,6 +575,13 @@ EM_JS(int, orxNetServiceName, (char *buf, int size, int ver, int rel, int mod), 
     var user;
     try { user = os.userInfo().username; } catch (e) { user = String(process.getuid ? process.getuid() : 0); }
     var name = dir + '/.ooRexx-' + ver + '.' + rel + '.' + mod + '-wasm-' + user + '.service';
+    // Windows: Node's local sockets are named pipes, in their own namespace
+    // (no backslashes in EM_JS code: the preprocessor passes them on as is)
+    if (process.platform === 'win32')
+    {
+        var bs = String.fromCharCode(92);
+        name = bs + bs + '.' + bs + 'pipe' + bs + '.ooRexx-' + ver + '.' + rel + '.' + mod + '-wasm-' + user + '.service';
+    }
     if (lengthBytesUTF8(name) >= size) return 0;
     stringToUTF8(name, buf, size);
     return 1;

@@ -13,6 +13,7 @@ target_sources(rexx PRIVATE ${build_common_dir}/platform/emscripten/SysProcessEm
          ${build_common_dir}/platform/node/SysProcessNode.cpp)
 target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSupportEmscripten.cpp
          ${build_interpreter_dir}/platform/emscripten/NativeStackEmscripten.cpp
+         ${build_interpreter_dir}/platform/node/SysFileSystemNode.cpp
          ${build_interpreter_dir}/platform/node/SystemCommandsNode.cpp
          ${build_rexxapi_common_dir}/platform/node/SysNodeConnection.cpp)
 
@@ -132,7 +133,10 @@ add_custom_command(TARGET rexx_node POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${ORX_NODE_DIR}/parser
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser ${ORX_NODE_DIR}/parser)
 # the launchers: rexx, and the tools of the same rexx.js (rexx.js
-# --orx-wasm-TOOL, see utilities/rexx/platform/hosted/rexxc-main.cpp)
+# --orx-wasm-TOOL, see utilities/rexx/platform/hosted/rexxc-main.cpp); and
+# for Windows (cmd.exe, PowerShell) TOOL.cmd: the classes via REXX_PATH, not
+# PATH, where cmd.exe would take rexx.js for "rexx" (.JS is in PATHEXT);
+# rexx.img is found next to rexx.js
 foreach (ORX_NODE_TOOL rexx rexxc rxqueue rxsubcom)
   if (ORX_NODE_TOOL STREQUAL "rexx")
     set(ORX_NODE_OPTION "")
@@ -142,6 +146,7 @@ foreach (ORX_NODE_TOOL rexx rexxc rxqueue rxsubcom)
   configure_file(platform/node/launcher.in ${CMAKE_BINARY_DIR}/node-launchers/${ORX_NODE_TOOL} @ONLY)
   file(COPY ${CMAKE_BINARY_DIR}/node-launchers/${ORX_NODE_TOOL} DESTINATION ${ORX_NODE_DIR}
        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  configure_file(platform/node/launcher.cmd.in ${ORX_NODE_DIR}/${ORX_NODE_TOOL}.cmd @ONLY NEWLINE_STYLE CRLF)
 endforeach ()
 
 # The browser runtime (bin-web): rexx_exe linked again as a modular runtime
@@ -250,4 +255,5 @@ foreach (ORX_NODE_TOOL rexxinstance detach_root_terminate)
   set(ORX_NODE_OPTION "--orx-wasm-${ORX_NODE_TOOL} ")
   configure_file(platform/node/launcher.in ${CMAKE_BINARY_DIR}/bin-node-test/${ORX_NODE_TOOL} @ONLY
                  FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  configure_file(platform/node/launcher.cmd.in ${CMAKE_BINARY_DIR}/bin-node-test/${ORX_NODE_TOOL}.cmd @ONLY NEWLINE_STYLE CRLF)
 endforeach ()

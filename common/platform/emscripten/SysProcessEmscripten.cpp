@@ -33,8 +33,8 @@
  */
 EM_JS(int, wasmScriptDirectory, (char *buf, int size), {
     if (typeof process !== 'object' || !process.versions || !process.versions.node ||
-        typeof scriptDirectory !== 'string' || scriptDirectory.length === 0 ||
-        scriptDirectory.charAt(0) !== '/')
+        typeof scriptDirectory !== 'string' || typeof require !== 'function' ||
+        !require('path').isAbsolute(scriptDirectory))   // as the host's names are
     {
         return 0;
     }
