@@ -170,8 +170,8 @@
     tls = self~nTLSInfo[4] == 1                -- from TLSServerSocket~accept
     if unixPath \== .nil then do                -- a UnixSocket (P16): known by its path
       peerHost = unixPath; peerPort = ""
-      name = unixPath
-      if name == "" then name = "a Unix domain socket without a path"   -- adopted (P13)
+      name = unixShown(unixPath)
+      if name == "" then name = "a Unix domain socket without a path"   -- adopted (P13), a pair
       return
     end
     peerHost = self~remoteAddress; peerPort = self~remotePort
@@ -1308,7 +1308,7 @@ halted:
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   where = "(" || host || ", port" peerPort")"
-  if peerPort == "" then where = "(" || host || ")"   -- a UnixSocket (P16)
+  if peerPort == "" then where = "(" || unixShown(host) || ")"   -- a UnixSocket (P16)
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
@@ -1642,7 +1642,7 @@ badLinger:
 
 ::method optionWhere private unguarded
   expose peerHost peerPort
-  if peerPort == "" then return "(" || peerHost || ")"   -- a UnixSocket (P16)
+  if peerPort == "" then return "(" || unixShown(peerHost) || ")"   -- a UnixSocket (P16)
   return "(" || peerHost || ", port" peerPort")"
 
 -- An option could not be set: SYNTAX 48.3, 48.4 for a TLS
@@ -2671,7 +2671,7 @@ notOne:
     self~nServerAdopt(pointer)
     port = 0; closed = .false; acceptTimeout = .nil
     if unixPath \== .nil then do
-      where = unixPath
+      where = unixShown(unixPath)
       if where == "" then where = "a Unix domain socket without a path"
       return
     end
@@ -3024,7 +3024,7 @@ halted:
   path = checkPath(path)
   timeout = checkTimeout(connectTimeout, "UnixSocket~new", "connectTimeout")
   if timeout == .nil then timeout = -1
-  r = self~nUnixConnect(path, timeout)
+  r = self~nUnixConnect(unixName(path), unixAbstract(path), timeout)
   loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
     pending = r[2]
     r = self~nUnixConnectMore(pending, r[3])
@@ -3033,17 +3033,58 @@ halted:
   select
     when r[1] == "OK" then self~init:super(r[2], path)
     when r[1] == "TIMEOUT" then
-      raise syntax (errorCode(self)) array("timed out (" || path || ")", "ETIMEDOUT", 0, "", "SOCKET")
+      raise syntax (errorCode(self)) array("timed out (" || unixShown(path) || ")", "ETIMEDOUT", 0, "", "SOCKET")
     otherwise
-      raise syntax (errorCode(self)) array(r[2] "(" || path || ")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) array(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6])
   end
   return
 halted:
   if pending \== .nil then self~nUnixDrop(pending)
   raise propagate
 
-/** The path: the server's, at either end. */
+/** The path: the server's, at either end; "" for one of a pair. An
+    abstract name (Linux) has a NUL byte first, as given. */
 ::attribute path get unguarded
+
+/* ---- pairs and the peer's credentials (P16's rest) ----------------------- */
+
+::method nPair class private external "LIBRARY oosockets unix_pair"
+::method nPeer       private unguarded external "LIBRARY oosockets unix_peer"
+
+/** pair (class method): an Array of two UnixSockets connected to each
+    other, without a path (socketpair): for a program that talks to itself,
+    one end in each of its activities, or that hands one end to another
+    program (see handle). On Windows, which has no socketpair, made from a
+    connection over a path in the temporary directory, removed at once. */
+::method pair class
+  use strict arg
+  r = self~nPair("STREAM")
+  if r[1] \== "OK" then
+    raise syntax 48.3 array(r[2] "(a pair of Unix domain sockets)", r[3], r[4], r[5], r[6])
+  return .array~of(self~new(r[2], ""), self~new(r[3], ""))
+
+/** peerProcess: the id of the peer's process, a whole number, as it was
+    when the connection was made. A system that does not tell it: a SYNTAX
+    condition, 48.3. */
+::method peerProcess unguarded
+  return self~peerCredential("P")
+
+/** peerUser: the name of the peer's user ("josep"; on Windows
+    "DOMAIN\josep"), where the system has no name for its id: the id. */
+::method peerUser unguarded
+  return self~peerCredential("U")
+
+/** peerUserId: the id of the peer's user: on Unix its uid, a whole
+    number; on Windows its SID ("S-1-5-21-..."). */
+::method peerUserId unguarded
+  return self~peerCredential("I")
+
+::method peerCredential private unguarded
+  use arg what
+  r = self~nPeer(what)                       -- a closed socket: "socket is closed"
+  if r[1] \== "OK" then
+    raise syntax 48.3 array(r[2] self~optionWhere, r[3], r[4], r[5], r[6])
+  return r[2]
 
 /** The values of a new UnixSocket's options on this system (see
     TCPSocket~options): TCP's own are .nil. */
@@ -3153,9 +3194,9 @@ halted:
     raise syntax 88.927 array("replace", replace)
   if \backlog~dataType("W") | backlog < 0 then
     raise syntax 88.904 array("backlog", backlog)
-  r = self~nUnixListen(path, replace, backlog)
+  r = self~nUnixListen(unixName(path), unixAbstract(path), replace, backlog)
   if r[1] \== "OK" then
-    raise syntax (errorCode(self)) array(r[2] "(" || path || ")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) array(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6])
   self~init:super(r[2], path)
   return
 halted:
@@ -3637,6 +3678,234 @@ halted:
   if r[1] == "TIMEOUT" then                 -- a name's lookup: Network~lookupTimeout
     raise syntax 48.3 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
   raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+
+
+/*============================================================================*/
+/* UnixDatagramSocket: datagrams over Unix domain sockets (P16's rest)        */
+/*============================================================================*/
+
+/* A datagram socket on a path of the file system (or, on Linux, an abstract
+   name), for programs on one machine: a UDPSocket in everything else
+   (receive, peek, receiveTimeout, available, select), with a path in place
+   of a host and a port. A datagram is not lost on the way: a send to a
+   receiver whose queue is full waits until it has room. Linux, macOS, the
+   BSDs, Solaris and illumos; Windows' Unix domain sockets have no
+   datagrams (a SYNTAX condition, 48.3).
+
+   srv = .UnixDatagramSocket~new("/tmp/myapp.dgram")
+   c = .UnixDatagramSocket~new("/tmp/client.dgram")   -- in another program
+   c~send("ping", "/tmp/myapp.dgram")
+   d = srv~receive                     -- d~address: "/tmp/client.dgram"
+   srv~send("pong", d~address)
+
+   Without a path, a socket can send, but nobody can answer it (Linux: see
+   the chapter); pair gives two connected to each other.               */
+
+::class UnixDatagramSocket public subclass UDPSocket
+
+::method nUnixOpen       private external "LIBRARY oosockets unix_dgram_open"
+::method nUnixSend       private unguarded external "LIBRARY oosockets unix_dgram_send"
+::method nUnixConnect    private external "LIBRARY oosockets unix_dgram_connect"
+::method nUnixDisconnect private external "LIBRARY oosockets unix_dgram_disconnect"
+::method nPair class     private external "LIBRARY oosockets unix_pair"
+::method optionWho  private unguarded
+  return "UnixDatagramSocket"
+
+/** new([path [, replace]]): a socket on path, a new file of the file
+    system, removed again by close (as a UnixServerSocket's: a socket's file
+    left there is taken over if replace is .true; anything else on path, a
+    SYNTAX condition, 48.3). Without a path, on none. */
+::method init
+  expose path peerPath closed
+  signal on halt name halted
+  closed = .false; peerPath = .nil
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- pair, adopt
+    use strict arg pointer, path = ""
+    self~init:super(pointer)
+    r = self~nAddress("R")                   -- connected: its peer's path
+    if r[1] == "OK" then peerPath = r[2]
+    if path == "" then path = self~localAddress
+    return
+  end
+  use strict arg path = "", replace = .false
+  if path \== "" then path = checkPath(path)
+  if replace \== .true & replace \== .false then
+    raise syntax 88.927 array("replace", replace)
+  r = self~nUnixOpen(unixName(path), unixAbstract(path), replace)
+  if r[1] \== "OK" then
+    raise syntax 48.3 array(r[2] unixWhere(path), r[3], r[4], r[5], r[6])
+  self~init:super(r[2])
+  return
+halted:
+  raise propagate
+
+/** The path it is on ("" none). An abstract name (Linux) has a NUL byte
+    first, as given. */
+::attribute path get unguarded
+
+/** pair (class method): an Array of two UnixDatagramSockets connected to
+    each other, without a path (socketpair). */
+::method pair class
+  use strict arg
+  r = self~nPair("DGRAM")
+  if r[1] \== "OK" then
+    raise syntax 48.3 array(r[2] "(a pair of Unix domain datagram sockets)", r[3], r[4], r[5], r[6])
+  return .array~of(self~new(r[2], ""), self~new(r[3], ""))
+
+/** adopt(handle) (class method): a UnixDatagramSocket of a Unix domain
+    datagram socket that the program got from elsewhere (see
+    UDPSocket~adopt). */
+::method adopt class
+  use strict arg handle
+  handle = checkHandle(handle)
+  r = self~nAdoptHandle(handle, "UNIXDGRAM")
+  call adoptFailed r, handle, "a Unix domain datagram socket"
+  return self~new(r[2], "")
+
+/** send(data, path): data as one datagram to the socket on path. On a
+    connected socket, send(data). Waits while the receiver's queue is
+    full. */
+::method send unguarded
+  expose peerPath
+  signal on halt name halted
+  if peerPath == .nil then do
+    use strict arg data, to
+    to = checkPath(to)
+  end
+  else do
+    if arg() > 1 then
+      raise syntax 88.938 array("A path", "a UnixDatagramSocket connected to" unixPeerShown(peerPath), "send(data)")
+    use strict arg data
+    to = ""
+  end
+  self~checkOpen
+  data = data~string
+  r = self~nUnixSend(data, unixName(to), unixAbstract(to), -1)
+  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
+    r = self~nUnixSend(data, unixName(to), unixAbstract(to), r[2])
+  end
+  if r[1] == "OK" then return
+  self~raiseError(r, to)
+halted:
+  raise propagate
+
+/** connect(path): from now on send(data) goes there, and only its
+    datagrams are received. */
+::method connect
+  expose peerPath
+  use strict arg to
+  to = checkPath(to)
+  self~checkOpen
+  r = self~nUnixConnect(unixName(to), unixAbstract(to))
+  if r[1] \== "OK" then self~raiseError(r, to)
+  peerPath = to
+
+/** disconnect: undoes connect: send takes a path again, and datagrams from
+    anywhere are received. Nothing to undo: nothing done. */
+::method disconnect
+  expose peerPath closed
+  use strict arg
+  if peerPath == .nil then return
+  if closed then do
+    peerPath = .nil
+    return
+  end
+  r = self~nUnixDisconnect
+  if r[1] \== "OK" then self~raiseError(r, "")
+  peerPath = .nil
+
+::method connected unguarded
+  expose peerPath
+  return peerPath \== .nil
+
+::method close unguarded
+  expose closed
+  closed = .true
+  forward class (super)
+
+::method detach unguarded
+  expose closed
+  h = self~detach:super
+  closed = .true
+  return h
+
+-- Broadcast is an IP socket's: .nil, as in options; 88.938 to set it.
+::attribute broadcast get unguarded
+  return .nil
+::attribute broadcast set unguarded
+  raise syntax 88.938 array("broadcast", "a UnixDatagramSocket", "a UDPSocket")
+
+::method string unguarded
+  expose path
+  if path == "" then return "a UnixDatagramSocket without a path"
+  return "a UnixDatagramSocket on" unixShown(path)
+
+/** options (class method): as UDPSocket's, with the values of a new
+    UnixDatagramSocket: IP's own are .nil. */
+::method options class
+  use strict arg
+  all = self~nOptions("UNIXDGRAM", "IPv4")
+  do name over unixOutside()~makeArray(" ")
+    all[name] = .nil
+  end
+  all["SO_ERROR"] = .nil
+  all["SO_LINGER"] = "0 0"
+  all["SO_RCVTIMEO"] = 0
+  all["SO_SNDTIMEO"] = 0
+  all["SO_REUSEADDR"] = 0
+  all["SO_REUSEPORT"] = 0
+  all["SO_TYPE"] = "DGRAM"
+  return all
+
+-- IP's names (and TCP's) are not a UnixDatagramSocket's: .nil in options,
+-- 88.938 from option.
+::method optionOutside private unguarded
+  use arg name
+  return unixOutside()~wordPos(name) > 0
+
+::method optionOfMine private unguarded
+  use arg name, set, value
+  if self~optionOutside(name) then
+    raise syntax 88.938 array(name, "a UnixDatagramSocket", "a UDPSocket")
+  forward class (super)
+
+::method optionAttribute private unguarded
+  use arg name
+  if name == "SO_BROADCAST" then return ""
+  forward class (super)
+
+::method optionWhere private unguarded
+  expose path peerPath
+  if peerPath \== .nil then return unixWhere(peerPath, .true)
+  return unixWhere(path)
+
+::method checkOpen private unguarded
+  expose closed
+  if closed then
+    raise syntax 48.3 array("the Unix datagram socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET")
+
+-- 48.3 for a failure: where is the path it was about, the connected peer's,
+-- or this socket's own.
+::method raiseError private unguarded
+  use arg r, to = ""
+  self~checkOpen
+  if to \== "" then where = unixWhere(to)
+  else where = self~optionWhere
+  if r[1] == "TIMEOUT" then
+    raise syntax 48.3 array("timed out" where, "ETIMEDOUT", 0, "", "SOCKET")
+  raise syntax 48.3 array(r[2] where, r[3], r[4], r[5], r[6])
+
+-- "(path)" for messages; a socket without a path names itself.
+::routine unixWhere
+  use arg path, peer = .false
+  if path == "" & peer then return "(a Unix domain socket without a path)"
+  if path == "" then return "(a Unix domain datagram socket without a path)"
+  return "(" || unixShown(path) || ")"
+
+::routine unixPeerShown
+  use arg path
+  if path == "" then return "a Unix domain socket without a path"
+  return unixShown(path)
 
 
 /*============================================================================*/
@@ -5717,7 +5986,28 @@ halted:
   use arg path
   if \path~isA(.String) then raise syntax 88.914 array("path", "String")
   if path == "" then raise syntax 88.908 array("path")
-  if path~pos("00"x) > 0 then raise syntax 88.917 array("path", "must not contain a null byte")
+  -- a NUL first: Linux's abstract name (P16's rest)
+  if path~pos("00"x, 2) > 0 then
+    raise syntax 88.917 array("path", "must not contain a null byte, but as its first character (an abstract name)")
+  if path == "00"x then raise syntax 88.917 array("path", "must have a name after its null byte")
+  return path
+
+-- A path's name for the native layer: an abstract name without its NUL.
+::routine unixName
+  use arg path
+  if path~left(1) == "00"x then return path~substr(2)
+  return path
+
+-- Whether a path is an abstract name (Linux), a NUL first.
+::routine unixAbstract
+  use arg path
+  return path~left(1) == "00"x
+
+-- A path as messages show it: an abstract name with "@" for its NUL, as
+-- Linux's tools (ss, netstat) show it.
+::routine unixShown
+  use arg path
+  if path~left(1) == "00"x then return "@" || path~substr(2)
   return path
 
 ::routine checkTimeout
