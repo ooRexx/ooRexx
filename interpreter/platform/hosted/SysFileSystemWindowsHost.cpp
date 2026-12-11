@@ -377,18 +377,19 @@ int WindowsFileNames::roots(FileNameBuffer &roots)
 
 
 /**
- * TMPDIR, else TEMP or TMP, as Windows programs do.
+ * TMP, TEMP, USERPROFILE or the current directory, as it is, as native ooRexx
+ * on Windows does (SysFileSystem::getTemporaryPath() of platform/windows).
  */
 bool WindowsFileNames::temporaryPath(FileNameBuffer &temporary)
 {
-    if (SystemInterpreter::getEnvironmentVariable("TMPDIR", temporary) ||
-        SystemInterpreter::getEnvironmentVariable("TEMP", temporary) ||
-        SystemInterpreter::getEnvironmentVariable("TMP", temporary))
+    if (!SystemInterpreter::getEnvironmentVariable("TMP", temporary) &&
+        !SystemInterpreter::getEnvironmentVariable("TEMP", temporary) &&
+        !SystemInterpreter::getEnvironmentVariable("USERPROFILE", temporary) &&
+        !SysFileSystem::getCurrentDirectory(temporary))
     {
-        SysFileSystem::canonicalizeName(temporary);
-        return true;
+        return false;
     }
-    return false;
+    return true;
 }
 
 
