@@ -110,14 +110,14 @@ EM_JS(int, wasmNodeCommandRun, (char **argv, char **envp, const char *cwd,
     }
     catch (e)
     {
-        return 127;
+        return -100001;                        // WASM_CMD_NOT_STARTED
     }
     globalThis.__orxCmd = [r.stdout || null, r.stderr || null];
     if (r.error)
     {
         // EPIPE: the command did not read all of INPUT -- not an error
         if (r.error.code === 'EPIPE' && r.status !== null) return r.status;
-        return 127;                            // could not start: unknown command
+        return -100001;                        // could not start: WASM_CMD_NOT_STARTED
     }
     if (r.status !== null) return r.status;
     var sig = r.signal ? (os.constants.signals[r.signal] || 1) : 1;

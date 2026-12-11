@@ -91,9 +91,11 @@ RexxObjectPtr hostCommandHandler(RexxExitContext *context, CSTRING commandString
     }
     else
     {
-        // try to handle special commands like 'cd' or 'export' internally
+        // try to handle special commands like 'cd' or 'export' internally,
+        // as the host's shell would
         RexxObjectPtr rc = NULLOBJECT;
-        if (handleCommandInternally(context, (char *)commandString, rc))
+        if (hostShell() != NULL ? hostShell()->inProcess(context, commandString, rc) :
+                                  handleCommandInternally(context, (char *)commandString, rc))
         {
             return rc;
         }
@@ -122,8 +124,16 @@ RexxObjectPtr hostCommandHandler(RexxExitContext *context, CSTRING commandString
         wasmCommandDeliver(ioContext, 1);
     }
 
+    // not started: FAILURE, with the RC of the host's shell (a Unix shell's
+    // 127, which is also the status of a command it does not find)
+    if (hostShell() != NULL && rc == WASM_CMD_NOT_STARTED)
+    {
+        context->RaiseCondition("FAILURE", context->String(commandString),
+          NULLOBJECT, context->WholeNumberToObject(hostShell()->notStartedRc()));
+        return NULLOBJECT;
+    }
     // same mapping as the native code below
-    if (rc == UNKNOWN_COMMAND)
+    if (rc == WASM_CMD_NOT_STARTED || (hostShell() == NULL && rc == UNKNOWN_COMMAND))
     {
         return ErrorFailure(context, commandString);
     }

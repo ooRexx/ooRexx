@@ -39,6 +39,8 @@
 
 // orxWasmCommandRun(): the host has no processes
 #define WASM_CMD_NO_PROCESSES  (-100000)
+// orxWasmCommandRun(): the command could not be started (not found)
+#define WASM_CMD_NOT_STARTED   (-100001)
 
 extern "C"
 {
@@ -53,8 +55,10 @@ extern "C"
  * @param inputLength Its length.
  * @param flags  WASM_CMD_* flags.
  *
- * @return The exit status (>= 0), -signal if a signal ended it, 127 if the
- *         command could not be started, or WASM_CMD_NO_PROCESSES.
+ * @return The exit status (>= 0), -signal if a signal ended it,
+ *         WASM_CMD_NOT_STARTED if the command could not be started (127
+ *         is taken as that too, as before, on a host with a Unix shell),
+ *         or WASM_CMD_NO_PROCESSES.
  */
 int orxWasmCommandRun(char **argv, char **envp, const char *cwd,
                       const char *input, int inputLength, int flags) __attribute__((weak));

@@ -51,6 +51,20 @@ class HostShell
      */
     virtual bool command(const char *environment, const char *command, char **argv,
                          char *shell, size_t shellSize, AutoFree &line, bool &verbatim) = 0;
+    /**
+     * Run a command in the interpreter's process, as the host's shell would
+     * (cd, set...), if it is one of those.
+     *
+     * @param context  The exit context.
+     * @param command  The command.
+     * @param rc       The result (NULLOBJECT after a condition).
+     *
+     * @return true if it ran here, false if it goes to the shell.
+     */
+    virtual bool inProcess(RexxExitContext *context, const char *command, RexxObjectPtr &rc) = 0;
+    // the RC of the FAILURE of a command that could not be started (a Unix
+    // shell's 127); with such a shell, an exit status of 127 is an ERROR
+    virtual int notStartedRc() = 0;
 };
 
 // a host that has such a shell defines this (weak), and gives it or NULL
