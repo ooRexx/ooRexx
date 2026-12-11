@@ -1097,7 +1097,16 @@ void StreamInfo::readBuffer(char *data, size_t length, size_t &bytesRead)
 {
     if (!fileInfo.read(data, length, bytesRead))
     {
-        notreadyError();
+        // nothing was read: either an error, or the end of the stream
+        // (SysFile::read() sets the error information only for an error)
+        if (fileInfo.error())
+        {
+            notreadyError();
+        }
+        else
+        {
+            eof();
+        }
     }
     // we track the character read position whenever we do a read, so
     // update the position for the actual number we've advanced.
