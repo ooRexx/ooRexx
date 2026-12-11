@@ -88,6 +88,35 @@ static inline bool isPathDelimiter(char c)
     return c == '/';
 }
 
+/**
+ * A qualified name found or made, with what exists of it as a host whose
+ * file names are its own stores it (Windows: the case it was made with).
+ */
+static inline void storedName(FileNameBuffer &name)
+{
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        hostFileNames()->storedName(name);
+    }
+#endif
+}
+
+/**
+ * Whether a name of a directory matches a pattern: fnmatch(), or as a host
+ * whose file names are its own matches it.
+ */
+static inline bool matchesPattern(const char *pattern, const char *name, int flags)
+{
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->matches(name, pattern);
+    }
+#endif
+    return fnmatch(pattern, name, flags) == 0;
+}
+
 const char SysFileSystem::EOF_Marker = 0x1A;
 const char *SysFileSystem::EOL_Marker = "\n";
 #if !defined(ORX_WASM)
@@ -121,6 +150,10 @@ void SysFileSystem::qualifyStreamName(const char *name, FileNameBuffer &fullName
     {
         // reset to a null string for any failures
         fullName = "";
+    }
+    else
+    {
+        storedName(fullName);
     }
     return;
 }
@@ -397,6 +430,7 @@ bool SysFileSystem::checkCurrentFile(const char *name, FileNameBuffer &resolvedN
     struct stat64 dummy;
     if (stat64(resolvedName, &dummy) == 0 &&  S_ISREG(dummy.st_mode))
     {
+        storedName(resolvedName);
         return true;
     }
 
@@ -474,6 +508,7 @@ bool SysFileSystem::searchPath(const char *name, const char *path, FileNameBuffe
                     // this needs to be a regular file
                     if (S_ISREG(dummy.st_mode))
                     {
+                        storedName(resolvedName);
                         return true;
                     }
                     resolvedName = "";
@@ -1090,6 +1125,12 @@ bool SysFileSystem::isHidden(const char *name)
     {
         return false;
     }
+#if defined(ORX_WASM)
+    if (hostFileNames() != NULL)
+    {
+        return hostFileNames()->isHidden(name);
+    }
+#endif
 
     size_t length = strlen(name);
     for (size_t index = length - 1; index > 0; index--)
@@ -2060,7 +2101,7 @@ void SysFileIterator::findNextEntry()
     }
 
     // use fnmatch() to handle all of the globbing
-    while (fnmatch(patternSpec, testName, flags) != 0)
+    while (!matchesPattern(patternSpec, testName, flags))
     {
 #ifndef HAVE_FNM_CASEFOLD
         // free the uppercase copy of the last test (only a caseless

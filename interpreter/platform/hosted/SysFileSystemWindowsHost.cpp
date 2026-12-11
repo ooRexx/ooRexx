@@ -22,7 +22,10 @@
 #include "SysFileSystem.hpp"
 #include "SystemInterpreter.hpp"
 #include "FileNameBuffer.hpp"
+#include "SysProcess.hpp"
+#include "SysWasmHost.hpp"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +46,10 @@ class WindowsFileNames : public HostFileNames
     void fromHost(FileNameBuffer &name) override;
     void forPlatform(FileNameBuffer &name) override;
     bool canonicalize(FileNameBuffer &name) override;
+    void storedName(FileNameBuffer &name) override;
+    bool matches(const char *name, const char *pattern) override;
+    bool isHidden(const char *name) override;
+    int systemError(int e, const char *name) override;
     int removeDirectory(const char *name) override;
     // NTFS names are case-insensitive (by default)
     bool isCaseSensitive(const char *name) override { return false; }
@@ -350,6 +357,275 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
 int WindowsFileNames::removeDirectory(const char *name)
 {
     return rmdir(name) == 0 ? 0 : errno;
+}
+
+
+/**
+ * The name of an entry of a directory as the directory lists it: the one
+ * whose name is name in any case (NTFS is case-insensitive), or, when none
+ * is, the host's (an 8.3 name, orxWasmStoredName()).
+ *
+ * @param directory The directory, with backslashes (a root ends with one).
+ * @param name      The entry's name, as it is written.
+ * @param length    The length of name.
+ * @param stored    The name as stored, when this returns true.
+ *
+ * @return true if the entry exists and its name is in stored.
+ */
+static bool storedEntry(const char *directory, const char *name, size_t length, FileNameBuffer &stored)
+{
+    // the platform's code opens a directory by a name with forward slashes
+    FileNameBuffer open;
+    open = *directory == '\0' ? "." : directory;
+    setDelimiters(open, '/');
+    DIR *handle = opendir(open);
+    if (handle != NULL)
+    {
+        struct dirent *entry;
+        bool found = false;
+        while (!found && (entry = readdir(handle)) != NULL)
+        {
+            found = strlen(entry->d_name) == length && strncasecmp(entry->d_name, name, length) == 0;
+            if (found)
+            {
+                stored = entry->d_name;
+            }
+        }
+        closedir(handle);
+        if (found)
+        {
+            return true;
+        }
+    }
+
+    // not listed as written: a name that exists all the same is one the file
+    // system stores under another name, which the host may know
+    FileNameBuffer full;
+    full = directory;
+    if (*directory != '\0' && !full.endsWith('\\'))
+    {
+        full += '\\';
+    }
+    FileNameBuffer last;
+    last.set(name, length);
+    full += last;
+    char buffer[256];
+    if (orxWasmStoredName != NULL && SysFileSystem::exists(full) &&
+        orxWasmStoredName(full, buffer, sizeof(buffer)) == 1)
+    {
+        stored = buffer;
+        return true;
+    }
+    return false;
+}
+
+
+/**
+ * What exists of a qualified name, as the file system stores it, and the rest
+ * as it is: the case its directories and file were made with, and long names
+ * for 8.3 names (native ooRexx on Windows: getLongName() and
+ * getProperPathCase() of platform/windows, GetLongPathName() and
+ * FindFirstFile()).  The root (C:, \\server\share) and a name that starts
+ * with \\?\ or \\.\ stay as they are.
+ *
+ * @param name   A qualified name, with backslashes.
+ */
+void WindowsFileNames::storedName(FileNameBuffer &name)
+{
+    if (name.startsWith("\\\\?\\") || name.startsWith("\\\\.\\"))
+    {
+        return;
+    }
+    setDelimiters(name, '/');
+    size_t root = windowsRootLength(name);
+    setDelimiters(name, '\\');
+    if (root == 0)
+    {
+        return;
+    }
+
+    // the directory so far, as stored: the root and its delimiter
+    FileNameBuffer stored;
+    size_t start = root;
+    if (name.at(start) == '\\')
+    {
+        start++;
+    }
+    stored.set(name, start);
+    const char *rest = ((const char *)name) + start;
+    while (*rest != '\0')
+    {
+        const char *end = strchr(rest, '\\');
+        size_t length = end == NULL ? strlen(rest) : (size_t)(end - rest);
+        FileNameBuffer entry;
+        if (length == 0 || !storedEntry(stored, rest, length, entry))
+        {
+            // what does not exist stays as it is written
+            break;
+        }
+        stored += entry;
+        rest += length;
+        if (*rest == '\\')
+        {
+            stored += '\\';
+            rest++;
+        }
+    }
+    stored += rest;
+    name = stored;
+}
+
+
+/**
+ * The length of the character that starts at text, in UTF-8.
+ */
+static size_t characterLength(const char *text)
+{
+    size_t length = 1;
+    while ((text[length] & 0xC0) == 0x80)
+    {
+        length++;
+    }
+    return length;
+}
+
+
+/**
+ * Whether a name matches a pattern (windowsHostFileNames()->matches()), the
+ * first *.* already made *.
+ */
+static bool windowsMatch(const char *name, const char *pattern)
+{
+    for (;;)
+    {
+        if (*pattern == '*')
+        {
+            while (*pattern == '*')
+            {
+                pattern++;
+            }
+            for (;;)
+            {
+                if (windowsMatch(name, pattern))
+                {
+                    return true;
+                }
+                if (*name == '\0')
+                {
+                    return false;
+                }
+                name += characterLength(name);
+            }
+        }
+        if (*name == '\0')
+        {
+            // a ? that ends the pattern may match nothing
+            return *pattern == '\0' || (pattern[0] == '?' && pattern[1] == '\0');
+        }
+        if (*pattern == '\0')
+        {
+            return false;
+        }
+        if (*pattern == '?')
+        {
+            name += characterLength(name);
+        }
+        else if (toupper((unsigned char)*name) == toupper((unsigned char)*pattern))
+        {
+            name++;
+        }
+        else
+        {
+            return false;
+        }
+        pattern++;
+    }
+}
+
+
+/**
+ * Whether a name of a directory matches a pattern of SysFileTree, as native
+ * ooRexx on Windows matches it (FindFirstFile() and then PathMatchSpecEx(),
+ * SysFileIterator of platform/windows; measured, tests/windows/wildcards.rex
+ * of the WebAssembly port): in any case; * any characters, ? one; the first
+ * "*.*" of the pattern is "*" ("*.*" matches every name, "*.*.*" every name
+ * with a period); a ? that ends the pattern may also match nothing at the
+ * end of the name ("noext?" matches noext, "noext??" does not); [ and ] are
+ * characters like any other.
+ */
+bool WindowsFileNames::matches(const char *name, const char *pattern)
+{
+    const char *star = strstr(pattern, "*.*");
+    if (star == NULL)
+    {
+        return windowsMatch(name, pattern);
+    }
+    FileNameBuffer first;
+    first.set(pattern, star - pattern + 1);
+    first += star + 3;
+    return windowsMatch(name, first);
+}
+
+
+/**
+ * Only the hidden attribute makes a file hidden on Windows (a name that
+ * starts with a period does not), and the host may tell it
+ * (orxWasmFileHidden()); without it a file is not hidden.
+ */
+bool WindowsFileNames::isHidden(const char *name)
+{
+    return orxWasmFileHidden != NULL && SysFileSystem::exists(name) && orxWasmFileHidden(name) == 1;
+}
+
+
+/**
+ * The error a RexxUtil function that works on files returns on Windows: the
+ * error code of Windows for what errno says (native ooRexx on Windows returns
+ * GetLastError()).  A name that does not exist is ERROR_FILE_NOT_FOUND (2),
+ * or ERROR_PATH_NOT_FOUND (3) when its directory does not exist either; the
+ * platform's code may say EACCES for it (deleteFile() asks canWrite() first).
+ * An errno with no code of its own here is given as HOST_ERRNO() gives it.
+ *
+ * @param e      The errno of the operation (not 0).
+ * @param name   The name it worked on (the source of a copy or a move).
+ */
+int WindowsFileNames::systemError(int e, const char *name)
+{
+    if ((e == ENOENT || e == EACCES || e == ENOTDIR) && !SysFileSystem::exists(name))
+    {
+        FileNameBuffer directory;
+        directory = name;
+        const char *end = pathEnd(directory);
+        if (end != NULL)
+        {
+            // C:\file: the root, with its delimiter
+            size_t length = end - (const char *)directory;
+            directory.truncate(length == 2 && directory.at(1) == ':' ? length + 1 : length);
+        }
+        return end == NULL || SysFileSystem::isDirectory(directory) ? 2 : 3;
+    }
+    switch (e)
+    {
+        case ENOENT:            // the target's directory (copy, move)
+        case ENOTDIR:
+            return 3;           // ERROR_PATH_NOT_FOUND
+        case EACCES:
+        case EPERM:             // unlink() of a directory
+        case EISDIR:            // a copy to a directory
+            return 5;           // ERROR_ACCESS_DENIED
+        case EBUSY:
+            return 32;          // ERROR_SHARING_VIOLATION
+        case ENOSPC:
+            return 112;         // ERROR_DISK_FULL
+        case ENOTEMPTY:
+            return 145;         // ERROR_DIR_NOT_EMPTY
+        case EEXIST:
+            return 183;         // ERROR_ALREADY_EXISTS
+        case ENAMETOOLONG:
+            return 206;         // ERROR_FILENAME_EXCED_RANGE
+        default:
+            return SysProcess::hostErrno(e);
+    }
 }
 
 

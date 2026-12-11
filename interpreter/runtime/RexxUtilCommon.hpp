@@ -77,6 +77,10 @@ void inline outOfMemoryException(RexxCallContext *c)
 
 RexxStringObject formatMessage(RexxCallContext *context, const char *message, RexxArrayObject args, size_t firstSubstitution);
 
+// the return code of a RexxUtil function that works on files, for an error
+// of the platform's code (errno on Unix) on name
+int fileSystemError(int e, const char *name);
+
 /**
  * <routineName> argument <argPos> must not be a null string
  *

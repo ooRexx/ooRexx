@@ -162,6 +162,9 @@
 #include <libgen.h>                    /* dirname, basename          */
 
 #include "RexxUtilCommon.hpp"
+#if defined(ORX_WASM)
+#include "SysFileSystemHosted.hpp"     // a host whose file names are its own
+#endif
 #include "Utilities.hpp"
 #include "RexxInternalApis.h"
 #include "SysFile.hpp"                // HOST_ERRNO
@@ -335,8 +338,13 @@ void TreeFinder::adjustDirectory()
     {
         fileSpec += "/*";
     }
-    // if the spec starts with a ~, we need to expand the name.
+    // if the spec starts with a ~, we need to expand the name (not on a
+    // host whose file names are its own: ~ is a name like any other there)
+#if defined(ORX_WASM)
+    if (fileSpec.startsWith('~') && hostFileNames() == NULL)
+#else
     if (fileSpec.startsWith('~'))
+#endif
     {
         SysFileSystem::canonicalizeName(fileSpec);
     }
@@ -585,7 +593,7 @@ RexxRoutine2(int, SysMkDir, CSTRING, path, OPTIONAL_int32_t, mode)
     {
         mode = S_IRWXU | S_IRWXG | S_IRWXO;
     }
-    return mkdir(qualifiedName, mode) == 0 ? 0 : HOST_ERRNO(errno);
+    return mkdir(qualifiedName, mode) == 0 ? 0 : fileSystemError(errno, qualifiedName);
 }
 
 

@@ -46,6 +46,16 @@ class HostFileNames
     virtual void forPlatform(FileNameBuffer &name) = 0;
     // SysFileSystem::canonicalizeName()
     virtual bool canonicalize(FileNameBuffer &name) = 0;
+    // a qualified name, with what exists of it as the file system stores it
+    // (a qualified stream name, a name a search found)
+    virtual void storedName(FileNameBuffer &name) = 0;
+    // whether a name of a directory matches a pattern (SysFileIterator)
+    virtual bool matches(const char *name, const char *pattern) = 0;
+    // SysFileSystem::isHidden(), of a name that exists
+    virtual bool isHidden(const char *name) = 0;
+    // what a RexxUtil function that works on files returns for the error e
+    // (errno) of an operation on name (fileSystemError(), RexxUtilCommon.cpp)
+    virtual int systemError(int e, const char *name) = 0;
     // SysFileSystem::deleteDirectory()
     virtual int removeDirectory(const char *name) = 0;
     // SysFileSystem::isCaseSensitive()

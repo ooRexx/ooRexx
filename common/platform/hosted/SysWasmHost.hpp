@@ -98,6 +98,20 @@ void orxWasmRealtime(long long *seconds, long long *nanoseconds) __attribute__((
  * does not fit, -1 if the C library's realpath() is the one to use.
  */
 int orxWasmRealPath(const char *name, char *buf, int size) __attribute__((weak));
+/**
+ * A host whose file names are its own (SysFileSystemHosted.hpp): whether an
+ * existing file is hidden (Windows: its hidden attribute).  1 hidden, 0 not
+ * hidden, -1 the host cannot tell (NULL, or -1: not hidden).
+ */
+int orxWasmFileHidden(const char *name) __attribute__((weak));
+/**
+ * A host whose file names are its own: the last name of an existing file as
+ * the file system stores it, when its directory does not list it as it is
+ * written (Windows: the long name of an 8.3 name, "Program Files" for PROGRA~1).
+ * 1 and that name, without its directory, in buf; 0 if the host cannot tell
+ * or it does not fit (NULL: the name as it is written).
+ */
+int orxWasmStoredName(const char *name, char *buf, int size) __attribute__((weak));
 // 1 if the names of the host's environment variables are case-insensitive
 // (the environment then has them in upper case)
 int orxWasmEnvironmentCaseless() __attribute__((weak));

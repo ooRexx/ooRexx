@@ -309,6 +309,31 @@ RexxRoutine5(uint32_t, SysFileTree, CSTRING, fileSpec, RexxObjectPtr, files, OPT
 }
 
 
+/**
+ * The return code of a RexxUtil function that works on files (SysMkDir,
+ * SysRmDir, SysFileDelete, SysFileCopy, SysFileMove) for the error e of the
+ * platform's code: e itself, as the host numbers it (HOST_ERRNO()), or, on a
+ * host whose file names are its own, what that host's system returns for it
+ * (a Windows host: Windows' error codes, as native ooRexx on Windows).
+ *
+ * @param e      The error (0: none).
+ * @param name   The qualified name the function worked on (the source of a
+ *               copy or a move).
+ *
+ * @return The return code.
+ */
+int fileSystemError(int e, const char *name)
+{
+#if defined(ORX_WASM)
+    if (e != 0 && hostFileNames() != NULL)
+    {
+        return hostFileNames()->systemError(e, name);
+    }
+#endif
+    return HOST_ERRNO(e);
+}
+
+
 // this next section are platform-independent methods for the TreeFinder class.
 // platform-specific methods are located in the appropriate SysRexxUtil.cpp file.
 TreeFinder::TreeFinder(RexxCallContext *c, const char *f, RexxObjectPtr sa, const char *opts, const char *targetAttr, const char *newAttr) :
@@ -1710,7 +1735,7 @@ RexxRoutine1(int, SysRmDir, CSTRING, path)
 {
     RoutineQualifiedName qualifiedName(context, path);
 
-    return HOST_ERRNO(SysFileSystem::deleteDirectory(qualifiedName));
+    return fileSystemError(SysFileSystem::deleteDirectory(qualifiedName), qualifiedName);
 }
 
 /*************************************************************************
@@ -1727,7 +1752,7 @@ RexxRoutine1(int, SysFileDelete, CSTRING, path)
 {
     RoutineQualifiedName qualifiedName(context, path);
 
-    return HOST_ERRNO(SysFileSystem::deleteFile(qualifiedName));
+    return fileSystemError(SysFileSystem::deleteFile(qualifiedName), qualifiedName);
 }
 
 
@@ -1969,7 +1994,7 @@ RexxRoutine2(int, SysFileCopy, CSTRING, from, CSTRING, to)
     RoutineQualifiedName fromFile(context, from);
     RoutineQualifiedName toFile(context, to);
 
-    return HOST_ERRNO(SysFileSystem::copyFile(fromFile, toFile));
+    return fileSystemError(SysFileSystem::copyFile(fromFile, toFile), fromFile);
 }
 
 
@@ -1988,7 +2013,7 @@ RexxRoutine2(int, SysFileMove, CSTRING, from, CSTRING, to)
     RoutineQualifiedName fromFile(context, from);
     RoutineQualifiedName toFile(context, to);
 
-    return HOST_ERRNO(SysFileSystem::moveFile(fromFile, toFile));
+    return fileSystemError(SysFileSystem::moveFile(fromFile, toFile), fromFile);
 }
 
 
