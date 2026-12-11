@@ -21,6 +21,8 @@
 
 class FileNameBuffer;
 
+// A host's names have no ~: a name that starts with one is a name like
+// any other (Windows: ~ is a file or a directory of the current directory).
 class HostFileNames
 {
  public:
@@ -35,12 +37,10 @@ class HostFileNames
     virtual size_t rootLength(const char *name) = 0;
     // the last directory delimiter of a name, or NULL
     virtual const char *pathEnd(const char *name) = 0;
-    // the home directory when HOME is not set, or NULL
-    virtual const char *home() = 0;
     // a name as the host gives it, made as the interpreter gives names
     virtual void fromHost(FileNameBuffer &name) = 0;
     // a name a program gives, made one the platform's code can take apart
-    // (Unix delimiters, no ~)
+    // (Unix delimiters)
     virtual void forPlatform(FileNameBuffer &name) = 0;
     // SysFileSystem::canonicalizeName()
     virtual bool canonicalize(FileNameBuffer &name) = 0;

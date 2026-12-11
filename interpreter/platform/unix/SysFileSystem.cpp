@@ -298,10 +298,11 @@ bool SysFileSystem::hasDirectory(const char *name)
     // name, they are searched for in every directory of the search order, so
     // that "../name" is looked for in the parent of each of them.
 #if defined(ORX_WASM)
-    // a name with a root of the host's (a drive) is not searched for either
-    if (hostFileNames() != NULL && hostFileNames()->rootLength(name) > 0)
+    // a name with a root of the host's (a drive) is not searched for either;
+    // one that starts with ~ is (a host's names have no ~)
+    if (hostFileNames() != NULL)
     {
-        return true;
+        return hostFileNames()->rootLength(name) > 0 || isPathDelimiter(name[0]);
     }
 #endif
     return name[0] == '~' || isPathDelimiter(name[0]);
@@ -515,13 +516,6 @@ bool SysFileSystem::resolveTilde(FileNameBuffer &name)
         tempName = ((const char *)name) + 1;
         // start with the home directory
         const char *home = getenv("HOME");
-#if defined(ORX_WASM)
-        // a host may have the home directory elsewhere
-        if (home == NULL && hostFileNames() != NULL)
-        {
-            home = hostFileNames()->home();
-        }
-#endif
         // without HOME the name cannot be resolved, as for an unknown user
         if (home == NULL)
         {

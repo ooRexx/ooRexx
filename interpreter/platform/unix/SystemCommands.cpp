@@ -62,6 +62,7 @@
 #if defined(ORX_WASM)
 #include "SysWasmHost.hpp"
 #include "SystemCommandsHosted.hpp"   // commands as processes of the host (platform/hosted)
+#include "SysFileSystemHosted.hpp"     // a host whose file names are its own (platform/hosted)
 #endif
 
 #include "RexxInternalApis.h"
@@ -507,6 +508,13 @@ bool sys_process_cd(RexxExitContext *context, const char * cmd, RexxObjectPtr rc
         dir_buf = (char *)malloc(strlen(home_dir)+1);
         strcpy(dir_buf, home_dir);
     }                                  /* if no user name            */
+#if defined(ORX_WASM)
+    // a host's names have no ~ (cd ~ is a directory named ~)
+    else if (hostFileNames() != NULL)
+    {
+        dir_buf = strdup(st);
+    }
+#endif
     else if (*(st) == '~' && (*(st+1) == '\0' || *(st+1) == '/'|| *(st+1) == ' ' ))
     {
         if (*(st+1) == '/')              /* if there is a path         */
