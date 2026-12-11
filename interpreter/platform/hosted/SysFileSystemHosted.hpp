@@ -35,6 +35,8 @@ class HostFileNames
     // the length of what a name has before its directories (a drive); 0 if
     // it has nothing
     virtual size_t rootLength(const char *name) = 0;
+    // where FILESPEC's path starts: after the drive, if there is one
+    virtual const char *pathStart(const char *name) = 0;
     // the last directory delimiter of a name, or NULL
     virtual const char *pathEnd(const char *name) = 0;
     // a name as the host gives it, made as the interpreter gives names

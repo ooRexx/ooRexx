@@ -1858,10 +1858,10 @@ const char* SysFileSystem::getPathEnd(const char *name)
 const char* SysFileSystem::getPathStart(const char *name)
 {
 #if defined(ORX_WASM)
-    // after a root of the host's (a drive)
+    // after the host's drive
     if (hostFileNames() != NULL)
     {
-        return name + hostFileNames()->rootLength(name);
+        return hostFileNames()->pathStart(name);
     }
 #endif
     // this always starts with the name

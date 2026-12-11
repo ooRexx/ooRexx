@@ -38,6 +38,7 @@ class WindowsFileNames : public HostFileNames
     // PATH lists are ;-separated (C: has a colon)
     const char *listSeparator() override { return ";"; }
     size_t rootLength(const char *name) override;
+    const char *pathStart(const char *name) override;
     const char *pathEnd(const char *name) override;
     void fromHost(FileNameBuffer &name) override;
     void forPlatform(FileNameBuffer &name) override;
@@ -51,12 +52,23 @@ class WindowsFileNames : public HostFileNames
 
 
 /**
- * A drive letter: what FILESPEC('Drive') gives, "C:"; a name that has one is
- * not searched for (C:file is relative to that drive's directory).
+ * A drive letter, "C:": a name that has one is not searched for (C:file is
+ * relative to that drive's directory).
  */
 size_t WindowsFileNames::rootLength(const char *name)
 {
     return (isalpha((unsigned char)name[0]) && name[1] == ':') ? 2 : 0;
+}
+
+
+/**
+ * After the first colon, as on Windows: FILESPEC's drive is everything up to
+ * it (C:, \\?\C:, NUL:).
+ */
+const char *WindowsFileNames::pathStart(const char *name)
+{
+    const char *colon = strchr(name, ':');
+    return colon == NULL ? name : colon + 1;
 }
 
 
