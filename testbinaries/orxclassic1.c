@@ -256,7 +256,7 @@ size_t REXXENTRY TestSubcomHandler(const char *Name, long Argc, CONSTRXSTRING Ar
     if (*Argv[0].strptr == 'R') {
         retc = RexxRegisterSubcomDll(Argv[1].strptr, "orxclassic1",
                                      "MyTestSubcomHandler",
-                                     (char*)malloc(8), RXSUBCOM_DROPPABLE);
+                                     (char*)malloc(2*sizeof(void *)), RXSUBCOM_DROPPABLE);
         if (retc != 0) {
             snprintf(Retstr->strptr, 256, "%d", -2);
             Retstr->strlength = strlen(Retstr->strptr);
@@ -271,7 +271,7 @@ size_t REXXENTRY TestSubcomHandler(const char *Name, long Argc, CONSTRXSTRING Ar
     }
     else if (*Argv[0].strptr == 'E') {
         retc = RexxRegisterSubcomExe(Argv[1].strptr, (REXXPFN)MyTestSubcomHandler,
-                                     (char*)malloc(8));
+                                     (char*)malloc(2*sizeof(void *)));
         if (retc != 0) {
             snprintf(Retstr->strptr, 256, "%d", -2);
             Retstr->strlength = strlen(Retstr->strptr);
