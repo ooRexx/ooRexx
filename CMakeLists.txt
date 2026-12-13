@@ -1688,11 +1688,11 @@ endif ()
 #################### oodialog ################
 if (WIN32)
    set (OOD_MAJOR 4)
-   set (OOD_MINOR 2)
-   set (OOD_MOD_LVL 5)
-   set (OOD_BLD_LVL 12940)
-   set (OOD_VER_STR "4.2.5.12940")
-   set (OOD_COPY_YEAR "2005-2025")
+   set (OOD_MINOR 3)
+   set (OOD_MOD_LVL 0)
+   set (OOD_BLD_LVL 14022)
+   set (OOD_VER_STR "4.3.0.14022")
+   set (OOD_COPY_YEAR "2005-2026")
 
    #################### ooshapes.dll ################
    # Sources for ooshapes.dll
