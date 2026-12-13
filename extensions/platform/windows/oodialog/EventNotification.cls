@@ -55,6 +55,7 @@
 ::method connectDateTimePickerEvent external "LIBRARY oodialog en_connectDateTimePickerEvent"
 ::method connectDraw external "LIBRARY oodialog en_connectDraw"               -- WM_DRAWITEM
 ::method connectEachSBEvent external "LIBRARY oodialog en_connectEachSBEvent"
+::method connectDropFiles external "LIBRARY oodialog en_connectWmEvent"       -- WM_DROPFILES
 ::method connectEditEvent external "LIBRARY oodialog en_connectEditEvent"
 ::method connectFKeyPress unguarded external "LIBRARY oodialog en_connectFKeyPress"
 ::method connectHelp external "LIBRARY oodialog en_connectWmEvent"            -- WM_HELP (F1)

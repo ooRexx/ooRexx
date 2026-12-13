@@ -170,6 +170,7 @@
 #define TAG_FLAGMASK              0x00FFFF00
 
 #define TAG_HELP                  0x00000100
+#define TAG_DROPFILES             0x00000200
 
 #define TAG_STATECHANGED          0x00000100
 #define TAG_CHECKBOXCHANGED       0x00000200

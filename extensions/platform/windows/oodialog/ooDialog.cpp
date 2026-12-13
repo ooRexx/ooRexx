@@ -2850,6 +2850,12 @@ void setDlgHandle(pCPlainBaseDialog pcpbd)
         pcpbd->wndBase->hwnd = hDlg;
 
         pcpbd->isDlgHwndSet = true;
+
+        // connectDropFiles() before the dialog existed: it accepts files now.
+        if ( hasDropFilesConnection(pcpbd->enCSelf) )
+        {
+            DragAcceptFiles(hDlg, TRUE);
+        }
     }
 }
 

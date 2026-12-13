@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <dlgs.h>
 #include <shlwapi.h>
+#include <shellapi.h>   // DragQueryFile(), DragQueryPoint(), DragFinish(), DragAcceptFiles()
 #include "APICommon.hpp"
 #include "ooShapes.hpp"
 #include "oodCommon.hpp"
@@ -3091,6 +3092,80 @@ MsgReplyType searchMiscTable(uint32_t msg, WPARAM wParam, LPARAM lParam, pCPlain
                         }
                         break;
 
+                        case TAG_DROPFILES :
+                        {
+                            /* WM_DROPFILES, after connectDropFiles().  The
+                             * names and the point are read here and the drop
+                             * handle freed at once, so the event handler can
+                             * run synchronously or not.  Its arguments:
+                             *   files    an Array of the file names (full paths)
+                             *   point    a .Point, where the files were dropped,
+                             *            in the dialog's client coordinates
+                             *   id       the resource ID of the control under the
+                             *            point, 0 when there is none
+                             *   control  that control's Rexx object, or .nil
+                             */
+                            HDROP    hDrop = (HDROP)wParam;
+                            POINT    pt    = {0, 0};
+                            uint32_t count = DragQueryFile(hDrop, 0xFFFFFFFF, NULL, 0);
+
+                            DragQueryPoint(hDrop, &pt);
+
+                            RexxArrayObject files = c->NewArray(count);
+                            for ( uint32_t n = 0; n < count; n++ )
+                            {
+                                uint32_t len  = DragQueryFile(hDrop, n, NULL, 0);
+                                char    *name = (char *)LocalAlloc(LPTR, len + 1);
+                                if ( name != NULL )
+                                {
+                                    DragQueryFile(hDrop, n, name, len + 1);
+
+                                    RexxStringObject rxName = c->String(name);
+                                    c->ArrayPut(files, rxName, n + 1);
+                                    c->ReleaseLocalReference(rxName);
+                                    LocalFree(name);
+                                }
+                            }
+                            DragFinish(hDrop);
+
+                            RexxObjectPtr ctrlID  = TheZeroObj;
+                            RexxObjectPtr ctrlObj = TheNilObj;
+                            bool          release = false;
+
+                            HWND hCtrl = ChildWindowFromPointEx(pcpbd->hDlg, pt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+                            if ( hCtrl != NULL && hCtrl != pcpbd->hDlg )
+                            {
+                                ctrlID = c->Int32(GetDlgCtrlID(hCtrl));
+
+                                oodControl_t ctrlType = controlHwnd2controlType(hCtrl);
+                                if ( ctrlType != winUnknown && ctrlType != winDialog )
+                                {
+                                    ctrlObj = createControlFromHwnd(c, pcpbd, hCtrl, ctrlType, true);
+                                    release = true;
+                                }
+                            }
+
+                            RexxObjectPtr point = rxNewPoint(c, pt.x, pt.y);
+
+                            args = c->ArrayOfFour(files, point, ctrlID, ctrlObj);
+                            genericInvoke(pcpbd, method, args, tag);
+
+                            c->ReleaseLocalReference(files);
+                            c->ReleaseLocalReference(point);
+                            if ( ctrlID != TheZeroObj )
+                            {
+                                c->ReleaseLocalReference(ctrlID);
+                            }
+                            if ( release && ctrlObj != TheNilObj )
+                            {
+                                c->ReleaseLocalReference(ctrlObj);
+                            }
+                            c->ReleaseLocalReference(args);
+
+                            return ReplyTrue;
+                        }
+                        break;
+
                         default :
                             break;
                     }
@@ -4847,6 +4922,7 @@ static uint32_t methodName2windowMessage(CSTRING methodName)
 
     if (      strcmp(methodName, "CONNECTACTIVATE")      == 0 ) msg = WM_ACTIVATE;
     else if ( strcmp(methodName, "CONNECTHELP")          == 0 ) msg = WM_HELP;     // (F1)
+    else if ( strcmp(methodName, "CONNECTDROPFILES")     == 0 ) msg = WM_DROPFILES;
     else if ( strcmp(methodName, "CONNECTMOVE")          == 0 ) msg = WM_MOVE;
     else if ( strcmp(methodName, "CONNECTPOSCHANGED")    == 0 ) msg = WM_WINDOWPOSCHANGED;
     else if ( strcmp(methodName, "CONNECTRESIZE")        == 0 ) msg = WM_SIZE;
@@ -7829,6 +7905,11 @@ RexxMethod4(RexxObjectPtr, en_connectWmEvent, OPTIONAL_CSTRING, methodName, OPTI
             tag |= TAG_DIALOG | TAG_HELP;
             break;
 
+        case WM_DROPFILES :
+            if ( argumentOmitted(1) || *methodName == '\0' ) methodName = "onDropFiles";
+            tag |= TAG_DIALOG | TAG_DROPFILES;
+            break;
+
         case WM_MOVE :
             if ( argumentOmitted(1) || *methodName == '\0' ) methodName = "onMove";
             break;
@@ -7879,8 +7960,35 @@ RexxMethod4(RexxObjectPtr, en_connectWmEvent, OPTIONAL_CSTRING, methodName, OPTI
 
     if ( addMiscMessage(pcen, context, winMsg, 0xFFFFFFFF, 0, 0, 0, 0, methodName, tag) )
     {
+        // Files are only dropped on a window that accepts them.  If the dialog
+        // does not exist yet, setDlgHandle() does this when it does.
+        if ( winMsg == WM_DROPFILES && pcen->hDlg != NULL )
+        {
+            DragAcceptFiles(pcen->hDlg, TRUE);
+        }
         return TheZeroObj;
     }
     return TheOneObj;
+}
+
+/**
+ * Tells if connectDropFiles() has been used for this dialog: setDlgHandle()
+ * then makes the new dialog accept dropped files.
+ */
+bool hasDropFilesConnection(pCEventNotification pcen)
+{
+    MESSAGETABLEENTRY *m = pcen->miscMsgs;
+    if ( m == NULL )
+    {
+        return false;
+    }
+    for ( size_t i = 0; i < pcen->mmNextIndex; i++ )
+    {
+        if ( m[i].msg == WM_DROPFILES )
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
