@@ -111,12 +111,20 @@ public:
         {
             char ch = string[i];
 
-            if (!Utilities::isDigit(ch) || off > (off * 10) + (ch - '0'))
+            if (!Utilities::isDigit(ch))
+            {
+                return false;
+            }
+            int digit = ch - '0';
+            // check before multiplying: once off * 10 has overflowed (undefined
+            // for int64_t, a wraparound for size_t), the result can still
+            // compare as valid
+            if (off > (INT64_MAX - digit) / 10)
             {
                 return false;
             }
 
-            off = (off * 10) + (ch - '0');
+            off = (off * 10) + digit;
         }
         num = off;
         return true;
@@ -132,12 +140,20 @@ public:
         {
             char ch = string[i];
 
-            if (!Utilities::isDigit(ch) || off > (off * 10) + (ch - '0'))
+            if (!Utilities::isDigit(ch))
+            {
+                return false;
+            }
+            int digit = ch - '0';
+            // check before multiplying: once off * 10 has overflowed (undefined
+            // for int64_t, a wraparound for size_t), the result can still
+            // compare as valid
+            if (off > (SIZE_MAX - digit) / 10)
             {
                 return false;
             }
 
-            off = (off * 10) + (ch - '0');
+            off = (off * 10) + digit;
         }
         num = off;
         return true;
