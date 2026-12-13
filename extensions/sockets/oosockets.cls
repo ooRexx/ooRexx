@@ -1238,7 +1238,7 @@ halted:
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
     raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
@@ -1327,7 +1327,7 @@ halted:
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
     raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
@@ -2065,7 +2065,15 @@ halted:
    server's, for a client; its clients', for a server that asks for them);
    certificate, this end's own (a server's always; a client's, for a server
    that asks for one); clientCertificate, whether a server asks; pin, the
-   server's certificate a client insists on.                            */
+   server's certificate a client insists on; revocationList, the lists the
+   peer's chain is checked against.
+
+   Every file a TLSOptions names (trust's, certificate's, revocationList's)
+   is read again when it changes: at a handshake, at most once a second,
+   when its size or its time has changed, and not until it has been left
+   alone for a second (a file being written is not read half way). A file
+   that then cannot be used (or has been removed) leaves the last good one
+   in use, and problems says so.                                         */
 
 ::class TLSOptions public
 
@@ -2083,13 +2091,16 @@ halted:
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 
 ::method init
-  expose trusted minVersion clientCertificate pins identities protocols
-  trusted = .array~new
+  expose trusts minVersion clientCertificate pins identities protocols lists version lastLook
+  trusts = .array~new                        -- each a Directory: file, password, ders; its file's state
   minVersion = "1.2"
   clientCertificate = "none"
   pins = .array~new
-  identities = .array~new
+  identities = .array~new                    -- file, password, names, given, der, data; its file's state
   protocols = .array~new
+  lists = .array~new                         -- file (.nil: lists given), lists, certificates; its file's state
+  version = 0                                -- one more each time what it says changes
+  lastLook = 0                               -- when its files were last looked at (fullDate)
 
 /** trust(file [, password]): trusts the certificates in file (PEM, DER, or
     a PKCS#12 keystore with its password, as Java's keytool makes them),
@@ -2100,12 +2111,17 @@ halted:
     its clients for a certificate (clientCertificate), those theirs are
     checked with. */
 ::method trust
-  expose trusted
+  expose trusts version
   use strict arg file, password = ""
-  r = self~nLoad(file~string, password~string)
+  file = file~string; password = password~string
+  r = self~nLoad(file, password)
   if r[1] \== "OK" then
-    raise syntax 48.4 array("cannot use" file~string":" r[2], r[3], r[4], r[5], r[6])
-  trusted~appendAll(r[2])
+    raise syntax 48.4 array("cannot use" file":" r[2], r[3], r[4], r[5], r[6])
+  e = .directory~new
+  e~file = file; e~password = password; e~ders = r[2]
+  call fileRead e
+  trusts~append(e)
+  version += 1
   return self
 
 /** certificate(file [, password [, names]]): this end's certificate and
@@ -2125,25 +2141,143 @@ halted:
     the first given when none has, or the server names none, or the system
     does not show them (Windows' own TLS with TLS 1.3). */
 ::method certificate
-  expose identities
+  expose identities version
   use strict arg file, password = "", names = .nil
   file = file~string; password = password~string
-  r = self~nCheckIdentity(file, password)
-  if r[1] \== "OK" then
-    raise syntax 48.4 array("cannot use" file":" r[2], r[3], r[4], r[5], r[6])
-  if names == .nil then
-    names = dnsNames(.Certificate~new(r[2])~names)
-  else
-    names = sniNames(names, "names")
-  identities~append(.array~of(file, password, names))
+  e = .directory~new
+  e~file = file; e~password = password; e~given = names \== .nil
+  if e~given then e~names = sniNames(names, "names")
+  why = self~identityRead(e)
+  if why \== "" then
+    raise syntax 48.4 array("cannot use" file":" why, "", 0, "", "TLS")
+  identities~append(e)
+  version += 1
   return self
+
+-- Reads a certificate's file into e (its bytes, the certificate, the names
+-- it is for): "" if it can be used, else why not (e unchanged).
+::method identityRead private
+  use arg e
+  bytes = fileBytes(e~file)
+  if bytes[1] \== "OK" then return bytes[2]
+  r = self~nCheckIdentity(e~file, e~password, bytes[2])
+  if r[1] \== "OK" then return r[2]
+  if \e~given then e~names = dnsNames(.Certificate~new(r[2])~names)
+  e~data = bytes[2]; e~der = r[2]
+  call fileRead e
+  return ""
+
+/** revocationList(source): checks the peer's chain against the revocation
+    lists in source, a file (DER, or PEM with any number of lists, "X509
+    CRL", and certificates, "CERTIFICATE", the issuers of indirect lists),
+    or a RevocationList. Giving a list asks for the check: every
+    certificate of the chain but its anchor, against the lists that cover
+    it (its issuer's, of its scope: RFC 5280's partitioned, delta and
+    indirect lists too), by ooSockets itself, the same on every system,
+    inside the handshake. A revoked certificate fails it ("certificate has
+    been revoked: CN=..., serial ... (keyCompromise, 2026-12-01)", the
+    certificate's subject, serial, reason, date and place in the chain as
+    the condition's additional items 6 to 10); so does a list that covers
+    a certificate and has expired, or whose signature does not verify. May
+    be called more than once. Returns the TLSOptions. A file that cannot
+    be used, or a list that has already expired, is a SYNTAX condition,
+    48.4. */
+::method revocationList
+  expose lists version
+  use strict arg source
+  e = .directory~new
+  if source~isA(.RevocationList) then do
+    if source~expired then
+      raise syntax 48.4 array("cannot use the revocation list of" source~issuer": it expired on" utcText(source~nextUpdate), "", 0, "", "TLS")
+    e~file = .nil; e~lists = .array~of(source); e~certificates = .array~new
+  end
+  else do
+    e~file = source~string
+    why = listsRead(e)
+    if why \== "" then
+      raise syntax 48.4 array("cannot use" e~file":" why, "", 0, "", "TLS")
+  end
+  lists~append(e)
+  version += 1
+  return self
+
+/** revocationLists: the RevocationList objects in use, an Array (for each
+    file, those last read well). */
+::method revocationLists
+  expose lists
+  self~refresh
+  all = .array~new
+  do e over lists
+    do l over e~lists
+      all~append(l)
+    end
+  end
+  return all
+
+/** problems: an Array of texts, one for each file this TLSOptions names
+    that has changed and could not be used ("cannot use server.p12: the
+    private key is not the certificate's (still using the one read
+    2026-12-12 10:00:00 UTC)"), or has been removed; empty when there are
+    none. A file that later reads well takes its text off. */
+::method problems
+  expose trusts identities lists
+  self~refresh
+  texts = .array~new
+  do group over .array~of(trusts, identities, lists)
+    do e over group
+      if e~hasIndex("PROBLEM"), e~problem \== "" then texts~append(e~problem)
+    end
+  end
+  return texts
+
+-- How many times what it says has changed (its files read again): a
+-- server makes its context again when this changes.
+::method version package
+  expose version
+  self~refresh
+  return version
+
+-- Looks at its files, at most once a second: each one that has changed,
+-- and has been left alone for a second, is read again (see above).
+::method refresh private
+  expose trusts identities lists version lastLook
+  numeric digits 20                          -- microseconds since the year 1
+  now = .DateTime~new~fullDate
+  if now - lastLook < 1000000 then return
+  lastLook = now
+  do e over trusts
+    if fileChanged(e, now) then do
+      r = self~nLoad(e~file, e~password)
+      if r[1] == "OK" then do
+        e~ders = r[2]
+        call fileRead e
+        version += 1
+      end
+      else call fileRefused e, r[2]
+    end
+  end
+  do e over identities
+    if fileChanged(e, now) then do
+      why = self~identityRead(e)
+      if why == "" then version += 1
+      else call fileRefused e, why
+    end
+  end
+  do e over lists
+    if e~file == .nil then iterate
+    if fileChanged(e, now) then do
+      why = listsRead(e)
+      if why == "" then version += 1
+      else call fileRefused e, why
+    end
+  end
 
 /** The first certificate's file and password, as an array, or .nil if
     none was given (for TLSServerSocket and startTLSServer). */
 ::method identity package
   expose identities
   if identities~items == 0 then return .nil
-  return .array~of(identities[1][1], identities[1][2])
+  return .array~of(identities[1]~file, identities[1]~password)
 
 /** How many certificates were given (certificate). */
 ::method identityCount package
@@ -2177,8 +2311,14 @@ halted:
 
 /** The certificates trusted, as an array of DER strings (a copy). */
 ::method trusted
-  expose trusted
-  return trusted~copy
+  expose trusts
+  all = .array~new
+  do e over trusts
+    do d over e~ders
+      all~append(d)
+    end
+  end
+  return all
 
 /** clientCertificate: whether a server asks its clients for a certificate
     (mutual TLS): "none" (the default), it does not; "request", it asks,
@@ -2229,18 +2369,31 @@ halted:
   if r[2]~items == 0 then return .false
   return pins~hasItem(.Certificate~fingerprintOf(r[2][1]))
 
--- What the native layer takes (TlsSettings in oosockets.cpp).
+-- What the native layer takes (TlsSettings in oosockets.cpp): its files
+-- looked at first (refresh).
 ::method settings package
-  expose trusted minVersion identities clientCertificate protocols
+  expose minVersion identities clientCertificate protocols lists
+  self~refresh
   file = ""; password = ""
   if identities~items > 0 then do
-    file = identities[1][1]; password = identities[1][2]
+    file = identities[1]~file; password = identities[1]~password
   end
   ids = .array~new
   do id over identities
-    ids~append(.array~of(id[1], id[2], id[3]~copy))
+    ids~append(.array~of(id~file, id~password, id~names~copy, id~data))
   end
-  return .array~of(trusted~copy, minVersion, file, password, clientCertificate, protocols~copy, ids)
+  listed = .array~new; certs = .array~new
+  do e over lists
+    problem = ""
+    if e~hasIndex("PROBLEM") then problem = e~problem
+    do l over e~lists
+      listed~append(.array~of(l, problem))
+    end
+    do c over e~certificates
+      certs~append(c)
+    end
+  end
+  return .array~of(self~trusted, minVersion, file, password, clientCertificate, protocols~copy, ids, listed, certs)
 
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3". */
 ::attribute minVersion get
@@ -2403,6 +2556,206 @@ notOne:
           end
         end
       end
+    end
+  end
+  return .true
+
+
+/*============================================================================*/
+/* RevocationList: a certificate revocation list (X.509 CRL), read            */
+/*============================================================================*/
+
+/* What TLSOptions~revocationList takes besides a file: a list in memory,
+   fetched or made by the program.
+
+     l = .RevocationList~read("ca.crl")
+     say l~issuer           -- CN=Example CA,O=Example
+     say l~nextUpdate       -- a .DateTime, UTC (.nil if the list has none)
+     say l~count            -- how many certificates it names
+     say l~isRevoked("0A1B2C")
+     o = .TLSOptions~new~revocationList(l)
+
+   Its header is read here, in Rexx, as Certificate's fields are; its
+   entries by ooSockets' native layer, once (a list of 100,000 entries in
+   about a tenth of a second).                                           */
+
+::class RevocationList public
+
+::method nParse private external "LIBRARY oosockets crl_parse"
+::method nEntry private external "LIBRARY oosockets crl_entry"
+::method nCount private external "LIBRARY oosockets crl_count"
+::method nFree  private external "LIBRARY oosockets crl_free"
+
+/** read(file) (class method): the first revocation list in file (DER, or
+    PEM: "X509 CRL"). A file that cannot be read, or has no list, is a
+    SYNTAX condition, 48.4. */
+::method read class
+  use strict arg file
+  e = .directory~new
+  e~file = file~string
+  e~any = .true                              -- an expired one too
+  why = listsRead(e)
+  if why \== "" then
+    raise syntax 48.4 array("cannot use" e~file":" why, "", 0, "", "TLS")
+  return e~lists[1]
+
+/** new(data): the list in data, a string: its DER bytes, or PEM (the first
+    list of it, "X509 CRL"). What is not a revocation list is a SYNTAX
+    condition, 88.917. */
+::method init
+  expose der issuer thisUpdate nextUpdate number deltaOf scope
+  use strict arg data
+  der = data~string
+  if der~pos("-----BEGIN") > 0 then do
+    der = .nil
+    do b over pemBlocks(data~string)
+      if b[1] == "X509 CRL" then do
+        der = b[2]
+        leave
+      end
+    end
+    if der == .nil then signal notOne
+  end
+  issuer = ""; thisUpdate = .nil; nextUpdate = .nil; number = .nil; deltaOf = .nil; scope = .nil
+  if \self~readHeader then signal notOne
+  r = self~nParse(der)
+  if r[1] \== "OK" then do
+    if r[2] == "not a revocation list" then signal notOne
+    raise syntax 88.917 array("data", "must be a revocation list ooSockets can use;" r[2])
+  end
+  return
+notOne:
+  raise syntax 88.917 array("data", "must be a revocation list (DER or PEM)")
+
+::method uninit
+  self~nFree
+
+/** The issuer, whose list it is, as a distinguished name in RFC 4514's
+    form: "CN=Example CA,O=Example". */
+::attribute issuer get
+/** When it was made, and when the next one is due (.nil if the list does
+    not say): .DateTime objects, in UTC. */
+::attribute thisUpdate get
+::attribute nextUpdate get
+/** Its number (cRLNumber), in hexadecimal; .nil if it has none. */
+::attribute number get
+/** For a delta list, the number of the complete list it adds to
+    (deltaCRLIndicator), in hexadecimal; .nil for a complete list. */
+::attribute deltaOf get
+/** What it covers, when it says (its issuing distribution point): a
+    Directory with names (an Array: the distribution point's names, URIs
+    as they are, directory names as distinguished names), onlyUserCerts,
+    onlyCACerts, onlyAttributeCerts, indirect (.true or .false), and
+    reasons (an Array of the reasons it is for; .nil, all). .nil for a list
+    that covers all of its issuer's certificates. */
+::attribute scope get
+/** The list's bytes (DER). */
+::attribute der get
+
+/** How many certificates it names. */
+::method count
+  return self~nCount
+
+/** entry(serial): what the list says of the certificate with this serial
+    number (hexadecimal, as Certificate's serial; colons and blanks between
+    the digits are allowed): a Directory with serial, date (when it was
+    revoked, a .DateTime in UTC), reason ("keyCompromise",
+    "certificateHold", ...; "unspecified" if the list gives none),
+    invalidityDate (.nil if none) and issuer (the certificate's issuer;
+    another one's in an indirect list); .nil if the list does not name it. */
+::method entry
+  use strict arg serial
+  s = serial~string~changeStr(":", "")~space(0)
+  if s == "" | \s~dataType("X") then
+    raise syntax 88.917 array("serial", "must be hexadecimal digits; found" serial)
+  r = self~nEntry(s)
+  if r == .nil then return .nil
+  d = .directory~new
+  d~serial = r[1]
+  d~date = derTime("18", r[2])
+  d~reason = r[3]
+  if d~reason == "" then d~reason = "unspecified"
+  d~invalidityDate = .nil
+  if r[4] \== "" then d~invalidityDate = derTime("18", r[4])
+  if r[5] == "" then d~issuer = self~issuer
+  else d~issuer = distinguishedName(r[5], derItem(r[5], 1))
+  return d
+
+/** isRevoked(serial): .true if the list names the certificate as revoked
+    (a delta list's removeFromCRL does not: it takes one off hold). */
+::method isRevoked
+  use strict arg serial
+  e = self~entry(serial)
+  if e == .nil then return .false
+  return e~reason \== "removeFromCRL"
+
+-- Whether it has expired: its nextUpdate has gone.
+::method expired package
+  expose nextUpdate
+  numeric digits 20                          -- microseconds since the year 1
+  if nextUpdate == .nil then return .false
+  return nextUpdate~fullDate < .DateTime~new~toTimeZone(0)~fullDate
+
+/** The list as PEM, between BEGIN and END X509 CRL lines. */
+::method pem
+  expose der
+  nl = "0a"x
+  b64 = der~encodeBase64~translate("", "0d0a"x)~space(0)
+  out = "-----BEGIN X509 CRL-----" || nl
+  do i = 1 to b64~length by 64
+    out = out || b64~substr(i, 64)~strip("T") || nl
+  end
+  return out || "-----END X509 CRL-----" || nl
+
+/** "revocation list of" its issuer. */
+::method string
+  expose issuer
+  return "revocation list of" issuer
+
+-- Reads the header (RFC 5280, 5.1): .false if it is not a list.
+--   TBSCertList ::= SEQUENCE { version OPTIONAL, signature, issuer, thisUpdate,
+--     nextUpdate OPTIONAL, revokedCertificates OPTIONAL, [0] crlExtensions OPTIONAL }
+::method readHeader private
+  expose der issuer thisUpdate nextUpdate number deltaOf scope
+  t = derItem(der, 1)
+  if t == .nil then return .false
+  if t~tag \== "30" | t~next \== der~length + 1 then return .false
+  parts = derItems(der, t~start, t~length)
+  if parts == .nil then return .false
+  if parts~items \== 3 | parts[1]~tag \== "30" then return .false
+  items = derItems(der, parts[1]~start, parts[1]~length)
+  if items == .nil then return .false
+  i = 1
+  if items~items >= 1, items[1]~tag == "02" then i = 2
+  if items~items < i + 2 then return .false
+  issuer = distinguishedName(der, items[i + 1])
+  if issuer == .nil then return .false
+  thisUpdate = derTime(items[i + 2]~tag, items[i + 2]~value(der))
+  if thisUpdate == .nil then return .false
+  j = i + 3
+  if j <= items~items, (items[j]~tag == "17" | items[j]~tag == "18") then do
+    nextUpdate = derTime(items[j]~tag, items[j]~value(der))
+    if nextUpdate == .nil then return .false
+    j = j + 1
+  end
+  if j <= items~items, items[j]~tag == "30" then j = j + 1      -- the entries: read natively
+  if j > items~items then return .true
+  if items[j]~tag \== "A0" then return .false
+  list = derItem(der, items[j]~start)
+  if list == .nil then return .false
+  extensions = derItems(der, list~start, list~length)
+  if extensions == .nil then return .false
+  do e over extensions
+    p = derItems(der, e~start, e~length)
+    if p == .nil then return .false
+    if p~items < 2 then return .false
+    v = derItem(der, p~lastItem~start)                      -- inside the OCTET STRING
+    if v == .nil then return .false
+    select case p[1]~value(der)~c2x
+      when "551D14" then number = hexNumber(v~value(der))   -- cRLNumber
+      when "551D1B" then deltaOf = hexNumber(v~value(der))  -- deltaCRLIndicator
+      when "551D1C" then scope = listScope(der, v)          -- issuingDistributionPoint
+      otherwise nop
     end
   end
   return .true
@@ -2937,8 +3290,10 @@ halted:
 ::method nTLS private external "LIBRARY oosockets server_tls"
 
 ::method init
+  expose options version
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
-    use strict arg pointer, settings
+    use strict arg pointer, options
+    settings = serverSettings(options, "TLSServerSocket~adopt")
     self~init:super(pointer)
   end
   else do
@@ -2946,11 +3301,27 @@ halted:
     settings = serverSettings(options, "TLSServerSocket~new")
     self~init:super(port, address, backlog)
   end
+  version = options~version
   r = self~nTLS(settings)
   if r[1] \== "OK" then do
     self~close
     raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
   end
+
+/** accept: as TCPServerSocket's, a TLSSocket. Before each, the files of the
+    server's TLSOptions are looked at (see TLSOptions), and a client is
+    served with those last read well. */
+::method accept unguarded
+  self~renew
+  forward class (super)
+
+-- The server's context made again when its TLSOptions' files have changed.
+::method renew private
+  expose options version
+  v = options~version
+  if v == version then return
+  r = self~nTLS(options~settings)
+  if r[1] == "OK" then version = v
 
 ::method accepted private
   use arg pointer
@@ -2962,11 +3333,11 @@ halted:
     certificate, as for new. */
 ::method adopt class
   use strict arg handle, options
-  settings = serverSettings(options, "TLSServerSocket~adopt")
+  call serverSettings options, "TLSServerSocket~adopt"
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "TCPSERVER")
   call adoptFailed r, handle, "a TCP socket that listens"
-  return self~new(r[2], settings)
+  return self~new(r[2], options)
 
 ::method string unguarded
   return "a TLSServerSocket on port" self~localPort
@@ -4192,7 +4563,7 @@ halted:
   self~nClose; closed = .true
   if r[1] == "TIMEOUT" then
     raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
@@ -4511,7 +4882,7 @@ halted:
   use arg r
   self~checkOpen
   where = "(" || host || ", port" port")"
-  raise syntax 48.4 array(r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
 
 -- An accepted DTLSSocket has no options of its own (Rony's R10).
 ::method optionsHere private unguarded
@@ -4598,12 +4969,13 @@ halted:
 ::method nFree    private external "LIBRARY oosockets dtls_free"
 ::method nOption     private unguarded external "LIBRARY oosockets dtls_option"
 ::method nBufferSize private unguarded external "LIBRARY oosockets dtls_buffer_size"
+::method nRenew      private external "LIBRARY oosockets dtls_server_renew"
 ::method nHandles    private unguarded external "LIBRARY oosockets dtls_handles"
 ::method optionWho   private unguarded
   return "DTLSServerSocket"
 
 ::method init
-  expose port closed acceptTimeout
+  expose port closed acceptTimeout options version
   signal on halt name halted
   handle = ""
   if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
@@ -4623,6 +4995,7 @@ halted:
     port = port + 0
   end
   closed = .false; acceptTimeout = .nil
+  version = options~version
   r = self~nListen(port, address, settings, .Network~lookupLeft, handle)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
     r = self~nListen(port, address, settings, r[2], handle)
@@ -4681,6 +5054,7 @@ halted:
   signal on halt name halted
   if closed then
     raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+  self~renew
   timeout = acceptTimeout
   if timeout == .nil then timeout = -1
   self~enterRead                             -- one accept at a time: see ReadGate
@@ -4703,6 +5077,15 @@ halted:
   return
 halted:
   raise propagate
+
+-- The server's context made again when its TLSOptions' files have changed
+-- (see TLSOptions), for the clients from then on.
+::method renew private
+  expose options version
+  v = options~version
+  if v == version then return
+  r = self~nRenew(options~settings)
+  if r[1] == "OK" then version = v
 
 /** close: stops the server; the connections it accepted end with it. */
 ::method close unguarded
@@ -6001,6 +6384,214 @@ halted:
 
 -- What a server's options, a TLSOptions that must have its certificate,
 -- say (TLSOptions~settings). A server cannot pin: said, not ignored.
+-- A whole number's bytes (an INTEGER of DER) in hexadecimal, as a
+-- certificate's serial is written (the sign's byte "00" left out).
+::routine hexNumber
+  use arg v
+  h = v~c2x
+  if h~length > 2, h~left(2) == "00" then h = h~substr(3)
+  return h
+
+-- A list's issuing distribution point (RFC 5280, 5.2.5), as
+-- RevocationList's scope.
+::routine listScope
+  use arg der, v
+  d = .directory~new
+  d~names = .array~new
+  d~onlyUserCerts = .false; d~onlyCACerts = .false; d~onlyAttributeCerts = .false
+  d~indirect = .false; d~reasons = .nil
+  fields = derItems(der, v~start, v~length)
+  if fields == .nil then return d
+  do f over fields
+    select case f~tag
+      when "A0" then do                         -- distributionPoint: fullName [0]
+        name = derItem(der, f~start)
+        if name \== .nil, name~tag == "A0" then do
+          entries = derItems(der, name~start, name~length)
+          if entries \== .nil then
+            do n over entries
+              d~names~append(generalNameText(der, n))
+            end
+        end
+      end
+      when "81" then d~onlyUserCerts = f~value(der) \== "00"x
+      when "82" then d~onlyCACerts = f~value(der) \== "00"x
+      when "83" then d~reasons = reasonNames(f~value(der))
+      when "84" then d~indirect = f~value(der) \== "00"x
+      when "85" then d~onlyAttributeCerts = f~value(der) \== "00"x
+      otherwise nop
+    end
+  end
+  return d
+
+-- A GeneralName as text: a URI, DNS name or mail address as it is, a
+-- directory name as a distinguished name, an address as text; else "#" and
+-- its DER in hexadecimal.
+::routine generalNameText
+  use arg der, n
+  select case n~tag
+    when "86", "82", "81" then return n~value(der)
+    when "87" then return addressText(n~value(der))
+    when "A4" then do
+      inner = derItem(der, n~start)
+      if inner \== .nil then do
+        t = distinguishedName(der, inner)
+        if t \== .nil then return t
+      end
+    end
+    otherwise nop
+  end
+  return "#" || der~substr(n~at, n~next - n~at)~c2x
+
+-- ReasonFlags (a BIT STRING's value) as an Array of the reasons' names.
+::routine reasonNames
+  use arg v
+  names = .array~of("unused", "keyCompromise", "cACompromise", "affiliationChanged", "superseded", -
+                    "cessationOfOperation", "certificateHold", "privilegeWithdrawn", "aACompromise")
+  bits = v~substr(2)~c2x~x2b
+  out = .array~new
+  do i = 1 to min(bits~length, names~items)
+    if bits~subchar(i) == "1", i > 1 then out~append(names[i])
+  end
+  return out
+
+-- A .DateTime in UTC as "2026-12-10 12:00:00 UTC".
+::routine utcText
+  use arg d
+  return d~toTimeZone(0)~isoDate~left(19)~changeStr("T", " ") "UTC"
+
+-- The blocks of PEM in data, each an Array of its label ("CERTIFICATE",
+-- "X509 CRL") and its bytes; those that are not base64 are left out.
+::routine pemBlocks
+  use arg data
+  blocks = .array~new
+  p = 1
+  loop forever
+    b = data~pos("-----BEGIN ", p)
+    if b == 0 then leave
+    q = data~pos("-----", b + 11)
+    if q == 0 then leave
+    label = data~substr(b + 11, q - b - 11)
+    endMark = "-----END" label"-----"
+    e = data~pos(endMark, q + 5)
+    if e == 0 then leave
+    b64 = data~substr(q + 5, e - q - 5)~translate("", "0d0a09"x)~space(0)
+    bytes = .nil
+    do
+      bytes = b64~decodeBase64
+    catch syntax
+      nop
+    end
+    if bytes \== .nil then blocks~append(.array~of(label, bytes))
+    p = e + endMark~length
+  end
+  return blocks
+
+-- A file's bytes: an Array of "OK" and them, or "ERROR" and why not.
+::routine fileBytes
+  use arg name
+  f = .File~new(name)
+  if \f~exists then return .array~of("ERROR", "no such file or directory")
+  if \f~isFile then return .array~of("ERROR", "not a file")
+  s = .Stream~new(name)
+  if s~open("read") \== "READY:" then return .array~of("ERROR", "the file cannot be read")
+  data = s~charIn(1, f~length)
+  s~close
+  return .array~of("OK", data)
+
+-- The revocation lists (and certificates) in e's file, into e: "" if it
+-- can be used, else why not (e unchanged). A list that has expired cannot
+-- be used, unless e~any.
+::routine listsRead
+  use arg e
+  bytes = fileBytes(e~file)
+  if bytes[1] \== "OK" then return bytes[2]
+  data = bytes[2]
+  found = .array~new; certs = .array~new
+  blocks = pemBlocks(data)
+  if blocks~items == 0 then blocks = .array~of(.array~of("X509 CRL", data))
+  do b over blocks
+    select case b[1]
+      when "X509 CRL" then do
+        l = .nil
+        do
+          l = .RevocationList~new(b[2])
+        catch syntax
+          nop
+        end
+        if l == .nil then return "not a revocation list"
+        if \e~hasIndex("ANY"), l~expired then
+          return "the revocation list of" l~issuer "expired on" utcText(l~nextUpdate)
+        found~append(l)
+      end
+      when "CERTIFICATE" then certs~append(b[2])
+      otherwise nop
+    end
+  end
+  if found~items == 0 then return "no revocation list in the file"
+  e~lists = found; e~certificates = certs
+  call fileRead e
+  return ""
+
+-- A TLSOptions' file has been read well: its size and time, when (UTC).
+::routine fileRead
+  use arg e
+  f = .File~new(e~file)
+  e~size = f~length
+  m = f~lastModified
+  if m == .nil then e~modified = 0
+  else e~modified = m~fullDate
+  e~readAt = utcText(.DateTime~new)
+  e~problem = ""
+  e~removed = .false
+
+-- Whether a TLSOptions' file is to be read again: it has changed, and has
+-- been left alone for a second (now, a fullDate). A removed file is a
+-- problem (the last good one stays); one put back as it was is not.
+::routine fileChanged
+  use arg e, now
+  numeric digits 20                          -- microseconds since the year 1
+  f = .File~new(e~file)
+  if \f~isFile then do
+    if \e~removed then do
+      e~removed = .true
+      e~problem = "cannot use" e~file": the file has been removed (still using the one read" e~readAt")"
+    end
+    return .false
+  end
+  m = f~lastModified
+  if m == .nil then return .false
+  m = m~fullDate
+  if f~length == e~size, m == e~modified then do
+    if e~removed then do
+      e~removed = .false
+      e~problem = ""
+    end
+    return .false
+  end
+  if now - m < 1000000 then return .false   -- perhaps still being written
+  return .true
+
+-- A TLSOptions' file changed and could not be used: the last good one
+-- stays; not read again until it changes again.
+::routine fileRefused
+  use arg e, why
+  f = .File~new(e~file)
+  e~size = f~length
+  m = f~lastModified
+  if m \== .nil then e~modified = m~fullDate
+  e~removed = .false
+  e~problem = "cannot use" e~file":" why "(still using the one read" e~readAt")"
+
+-- A result's items after the sixth (a revoked certificate's: subject,
+-- serial, reason, date, place in the chain), added to an additional array.
+::routine withMore
+  use arg a, r
+  do i = 7 to r~items
+    a~append(r[i])
+  end
+  return a
+
 ::routine serverSettings
   use arg options, who
   if \options~isA(.TLSOptions) then

@@ -211,6 +211,14 @@ int i2d_X509(const X509 *a, unsigned char **out);
 // (X509_NAME is struct X509_name_st; said so, since Windows' wincrypt.h has
 // a macro of that name)
 int i2d_X509_NAME(const struct X509_name_st *a, unsigned char **out);
+// Revocation lists (revocation, step 1). (X509_CRL is struct X509_crl_st.)
+struct stack_st_X509 *X509_STORE_CTX_get0_chain(const X509_STORE_CTX *ctx);
+int X509_verify_cert(X509_STORE_CTX *ctx);
+int X509_verify(X509 *a, EVP_PKEY *r);
+EVP_PKEY *X509_get0_pubkey(const X509 *x);
+struct X509_crl_st *d2i_X509_CRL(struct X509_crl_st **a, const unsigned char **in, long len);
+void X509_CRL_free(struct X509_crl_st *a);
+int X509_CRL_verify(struct X509_crl_st *a, EVP_PKEY *r);
 
 } // extern "C"
 

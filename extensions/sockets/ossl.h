@@ -113,7 +113,9 @@
     X(X509_STORE_add_cert) X(X509_STORE_set_flags) \
     X(X509_VERIFY_PARAM_set1_ip_asc) X(X509_cmp) X(X509_free) \
     X(X509_verify_cert_error_string) X(d2i_PKCS12) X(d2i_X509) X(i2d_X509) \
-    X(i2d_X509_NAME)
+    X(i2d_X509_NAME) \
+    X(X509_STORE_CTX_get0_chain) X(X509_verify_cert) X(X509_verify) X(X509_get0_pubkey) \
+    X(d2i_X509_CRL) X(X509_CRL_free) X(X509_CRL_verify)
 
 struct OsslTable
 {
@@ -563,5 +565,12 @@ static bool osslLoad(std::string &why)
 #define d2i_X509 (ossl.d2i_X509)
 #define i2d_X509 (ossl.i2d_X509)
 #define i2d_X509_NAME (ossl.i2d_X509_NAME)
+#define X509_STORE_CTX_get0_chain (ossl.X509_STORE_CTX_get0_chain)
+#define X509_verify_cert (ossl.X509_verify_cert)
+#define X509_verify (ossl.X509_verify)
+#define X509_get0_pubkey (ossl.X509_get0_pubkey)
+#define d2i_X509_CRL (ossl.d2i_X509_CRL)
+#define X509_CRL_free (ossl.X509_CRL_free)
+#define X509_CRL_verify (ossl.X509_CRL_verify)
 
 #endif // OOSOCKETS_OSSL_H

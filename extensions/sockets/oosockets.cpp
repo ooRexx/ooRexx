@@ -83,6 +83,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <ctime>
 
 #ifdef _WIN32
   // Schannel's SCH_CREDENTIALS and TLS 1.3 are declared for Windows 10 and
@@ -201,6 +202,7 @@ struct TrustError
     std::string name;
     long long code = 0;
     std::string sys;             // the system's own text for it
+    std::vector<std::string> more;   // further items of the condition's additional (a revoked certificate's)
 };
 
 // Whom a TLS (or DTLS) connection must be with: the host name verified
@@ -1607,17 +1609,26 @@ struct TlsOutcome
 // decides), [2] minVersion, [3] the file with this end's certificate and
 // key ("": none), [4] its password, [5] clientCertificate ("none",
 // "request", "require": a server's), [6] the application protocols (ALPN),
-// [7] every certificate given, each an array of its file, its password and
-// the names it is for (SNI: a server's; [3] and [4] are the first's).
+// [7] every certificate given, each an array of its file, its password,
+// the names it is for (SNI: a server's; [3] and [4] are the first's), and
+// the file's bytes as last read well (TLSOptions reads its files again when
+// they change, and keeps the last good ones); [8] the revocation lists, each
+// an array of a RevocationList and the text of its file's problem ("" if
+// none); [9] the certificates in the lists' files (issuers of indirect
+// lists). See "Revocation lists".
 struct TlsIdentity
 {
     std::string file;
     std::string password;
+    std::string data;                  // the file's bytes as last read well (TLSOptions); "": read the file
     std::vector<std::string> names;    // lowercase; "*.example.org" for any one label
 };
 
+struct RevocationSet;
+
 struct TlsSettings
 {
+    std::shared_ptr<RevocationSet> rev;   // nullptr: no lists, no check
     RexxArrayObject trusted = NULLOBJECT;
     std::string minVersion = "1.2";
     std::string file;
@@ -1648,6 +1659,8 @@ static std::vector<std::string> stringsOf(RexxMethodContext *context, RexxObject
     }
     return v;
 }
+
+static std::shared_ptr<RevocationSet> revocationSettings(RexxMethodContext *context, RexxArrayObject a);
 
 static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
 {
@@ -1686,6 +1699,7 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
             id.file = parts.size() > 0 ? parts[0] : "";
             id.password = parts.size() > 1 ? parts[1] : "";
             id.names = stringsOf(context, context->ArrayAt((RexxArrayObject)one, 3));
+            id.data = parts.size() > 3 ? parts[3] : "";
             t.ids.push_back(id);
         }
     }
@@ -1696,6 +1710,7 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
         id.password = t.password;
         t.ids.push_back(id);
     }
+    t.rev = revocationSettings(context, a);
     return t;
 }
 
@@ -2290,7 +2305,1417 @@ static std::string withReason(const std::string &ours, const std::string &sys)
 // A certificate the system (or OpenSSL) refused, as an error result.
 static RexxArrayObject trustResult(RexxMethodContext *context, const TrustError &t)
 {
-    return errorArray(context, withReason(t.text, t.sys), t.name, t.code, t.sys, "TLS");
+    RexxArrayObject r = errorArray(context, withReason(t.text, t.sys), t.name, t.code, t.sys, "TLS");
+    for (const std::string &m : t.more)
+    {
+        context->ArrayAppendString(r, m.data(), m.size());
+    }
+    return r;
+}
+
+/*----------------------------------------------------------------------------*/
+/* Revocation lists (revocation, step 1; Rony, 11 and 12/12/2026)             */
+/*                                                                            */
+/* A program gives revocation lists (TLSOptions~revocationList); giving one   */
+/* asks for the check. ooSockets checks them itself, the same on every        */
+/* system, after the chain has been accepted (by OpenSSL, macOS or Windows),  */
+/* inside the handshake, against the chain as built: every certificate but    */
+/* the anchor (RFC 5280, 6.3). The lists are read here by our own DER reader, */
+/* so that 100,000 entries cost a tenth of a second once, not 22 seconds in   */
+/* Rexx; a list's header is read in Rexx too (RevocationList), for the       */
+/* program. A list's signature is checked by OpenSSL, or by CryptoAPI on      */
+/* Windows, once per list and issuer.                                         */
+/*                                                                            */
+/* What a list covers: its issuer's certificates (complete lists); with an    */
+/* issuing distribution point, only those whose CRL distribution points name  */
+/* it, of the kind it says (partitioned lists); a delta adds to a complete    */
+/* list of the same issuer and scope whose number is at least its base, and   */
+/* its removeFromCRL takes a certificate on hold off; an indirect list's      */
+/* entries belong to the issuer named in their certificateIssuer (or the one  */
+/* before), and it covers certificates whose distribution points name its     */
+/* issuer as cRLIssuer, its signature checked with a certificate of that     */
+/* issuer that chains to the same anchor (the peer's chain, the certificates  */
+/* trusted, or those in the list's file). Names are compared as their DER.    */
+/*----------------------------------------------------------------------------*/
+
+// One item of DER: its tag (one byte: no list or certificate has others),
+// where its value is and how long it is, where the whole item is.
+struct DerPart
+{
+    unsigned tag = 0;
+    const unsigned char *v = nullptr;
+    size_t n = 0;
+    const unsigned char *at = nullptr;
+    size_t whole = 0;
+    std::string bytes() const { return std::string((const char *)at, whole); }
+    std::string value() const { return std::string((const char *)v, n); }
+};
+
+// The item at p (before end): false if there is none whole. p moves past it.
+static bool derNext(const unsigned char *&p, const unsigned char *end, DerPart &d)
+{
+    if (p >= end || end - p < 2)
+    {
+        return false;
+    }
+    d.at = p;
+    d.tag = p[0];
+    if ((d.tag & 0x1F) == 0x1F)
+    {
+        return false;
+    }
+    size_t len = p[1];
+    const unsigned char *q = p + 2;
+    if (len & 0x80)
+    {
+        size_t k = len & 0x7F;
+        if (k == 0 || k > 4 || (size_t)(end - q) < k)
+        {
+            return false;
+        }
+        len = 0;
+        for (size_t i = 0; i < k; i++)
+        {
+            len = len * 256 + q[i];
+        }
+        q += k;
+    }
+    if ((size_t)(end - q) < len)
+    {
+        return false;
+    }
+    d.v = q;
+    d.n = len;
+    d.whole = (size_t)(q - p) + len;
+    p = q + len;
+    return true;
+}
+
+// The items inside d, in order; false if they do not fill it exactly.
+static bool derInside(const DerPart &d, std::vector<DerPart> &items)
+{
+    items.clear();
+    const unsigned char *p = d.v, *end = d.v + d.n;
+    while (p < end)
+    {
+        DerPart x;
+        if (!derNext(p, end, x))
+        {
+            return false;
+        }
+        items.push_back(x);
+    }
+    return true;
+}
+
+// An INTEGER's value in hexadecimal, uppercase, as Certificate~serial
+// writes it (the sign's byte "00" left out); and as a key, with no zeros
+// before the first digit that is not one.
+static std::string serialHex(const DerPart &d)
+{
+    static const char *hex = "0123456789ABCDEF";
+    std::string s;
+    for (size_t i = 0; i < d.n; i++)
+    {
+        s += hex[d.v[i] >> 4];
+        s += hex[d.v[i] & 15];
+    }
+    if (s.size() > 2 && s.compare(0, 2, "00") == 0)
+    {
+        s.erase(0, 2);
+    }
+    return s;
+}
+
+static std::string serialKey(std::string s)
+{
+    std::string k;
+    for (char c : s)
+    {
+        if (isxdigit((unsigned char)c))
+        {
+            k += (char)toupper((unsigned char)c);
+        }
+    }
+    size_t i = k.find_first_not_of('0');
+    return i == std::string::npos ? std::string("0") : k.substr(i);
+}
+
+// A time of a list or certificate (UTCTime, GeneralizedTime; Z only), as
+// seconds since 1970 and as GeneralizedTime's text ("YYYYMMDDHHMMSSZ");
+// false if it is neither.
+static bool derTimeOf(const DerPart &d, long long &t, std::string &text)
+{
+    char v[16];
+    if (d.tag == 0x17 && d.n == 13)
+    {
+        if (!isdigit(d.v[0]) || !isdigit(d.v[1]))
+        {
+            return false;
+        }
+        bool old = (d.v[0] - '0') * 10 + (d.v[1] - '0') >= 50;
+        v[0] = old ? '1' : '2';
+        v[1] = old ? '9' : '0';
+        memcpy(v + 2, d.v, 13);
+    }
+    else if (d.tag == 0x18 && d.n == 15)
+    {
+        memcpy(v, d.v, 15);
+    }
+    else
+    {
+        return false;
+    }
+    if (v[14] != 'Z')
+    {
+        return false;
+    }
+    for (int i = 0; i < 14; i++)
+    {
+        if (!isdigit((unsigned char)v[i]))
+        {
+            return false;
+        }
+    }
+    auto num = [&](int at, int len)
+    {
+        int n = 0;
+        for (int i = 0; i < len; i++)
+        {
+            n = n * 10 + (v[at + i] - '0');
+        }
+        return n;
+    };
+    long long y = num(0, 4);
+    unsigned m = (unsigned)num(4, 2), dd = (unsigned)num(6, 2);
+    int hh = num(8, 2), mi = num(10, 2), ss = num(12, 2);
+    if (m < 1 || m > 12 || dd < 1 || dd > 31)
+    {
+        return false;
+    }
+    // days from 1970-01-01 (Howard Hinnant's days_from_civil)
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long long days = era * 146097 + (long long)doe - 719468;
+    t = days * 86400 + hh * 3600 + mi * 60 + ss;
+    text.assign(v, 15);
+    return true;
+}
+
+// "2026-12-10 12:00:00 UTC", or "2026-12-10", from GeneralizedTime's text.
+static std::string timeText(const std::string &g, bool dateOnly = false)
+{
+    if (g.size() < 14)
+    {
+        return g;
+    }
+    std::string d = g.substr(0, 4) + "-" + g.substr(4, 2) + "-" + g.substr(6, 2);
+    return dateOnly ? d : d + " " + g.substr(8, 2) + ":" + g.substr(10, 2) + ":" + g.substr(12, 2) + " UTC";
+}
+
+// An attribute's name, as Certificate's distinguishedName in oosockets.cls
+// writes it (RFC 4514's, and OpenSSL's for the other types); else its
+// object identifier in numbers.
+static std::string attributeNameOf(const std::string &oid)
+{
+    static const struct { const char *hex; const char *name; } known[] = {
+        { "550403", "CN" }, { "550406", "C" }, { "550407", "L" }, { "550408", "ST" }, { "55040A", "O" },
+        { "55040B", "OU" }, { "550409", "STREET" }, { "550405", "serialNumber" }, { "550404", "SN" },
+        { "55042A", "GN" }, { "55040C", "title" }, { "0992268993F22C640119", "DC" },
+        { "0992268993F22C640101", "UID" }, { "2A864886F70D010901", "emailAddress" }, { "550411", "postalCode" },
+        { "55040F", "businessCategory" }, { "550441", "pseudonym" }, { "55042B", "initials" },
+        { "550461", "organizationIdentifier" }, { "2B0601040182373C020103", "jurisdictionC" },
+        { "2B0601040182373C020102", "jurisdictionST" }, { "2B0601040182373C020101", "jurisdictionL" } };
+    static const char *digits = "0123456789ABCDEF";
+    std::string hex;
+    for (unsigned char c : oid)
+    {
+        hex += digits[c >> 4];
+        hex += digits[c & 15];
+    }
+    for (const auto &k : known)
+    {
+        if (hex == k.hex)
+        {
+            return k.name;
+        }
+    }
+    if (oid.empty())
+    {
+        return "";
+    }
+    unsigned first = (unsigned char)oid[0];
+    unsigned a = std::min(first / 40, 2u);
+    std::string text = std::to_string(a) + "." + std::to_string(first - 40 * a);
+    unsigned long long n = 0;
+    for (size_t i = 1; i < oid.size(); i++)
+    {
+        unsigned b = (unsigned char)oid[i];
+        n = n * 128 + (b & 127);
+        if (b < 128)
+        {
+            text += "." + std::to_string(n);
+            n = 0;
+        }
+    }
+    return text;
+}
+
+// The characters of v, each of size bytes (big-endian), as UTF-8.
+static std::string utf8From(const std::string &v, size_t size)
+{
+    std::string out;
+    for (size_t i = 0; i + size <= v.size(); i += size)
+    {
+        unsigned long n = 0;
+        for (size_t k = 0; k < size; k++)
+        {
+            n = n * 256 + (unsigned char)v[i + k];
+        }
+        if (n < 0x80)
+        {
+            out += (char)n;
+        }
+        else if (n < 0x800)
+        {
+            out += (char)(0xC0 | (n >> 6));
+            out += (char)(0x80 | (n & 63));
+        }
+        else if (n < 0x10000)
+        {
+            out += (char)(0xE0 | (n >> 12));
+            out += (char)(0x80 | ((n >> 6) & 63));
+            out += (char)(0x80 | (n & 63));
+        }
+        else
+        {
+            out += (char)(0xF0 | ((n >> 18) & 7));
+            out += (char)(0x80 | ((n >> 12) & 63));
+            out += (char)(0x80 | ((n >> 6) & 63));
+            out += (char)(0x80 | (n & 63));
+        }
+    }
+    return out;
+}
+
+static std::string hexOf(const std::string &b)
+{
+    static const char *digits = "0123456789ABCDEF";
+    std::string h;
+    for (unsigned char c : b)
+    {
+        h += digits[c >> 4];
+        h += digits[c & 15];
+    }
+    return h;
+}
+
+// A Name (its DER) as RFC 4514 writes it, the last first, as
+// distinguishedName in oosockets.cls: "CN=Example CA,O=Example".
+static std::string nameText(const std::string &der)
+{
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart name;
+    std::vector<DerPart> sets;
+    if (!derNext(p, end, name) || name.tag != 0x30 || !derInside(name, sets))
+    {
+        return "#" + hexOf(der);
+    }
+    std::vector<std::string> out;
+    for (const DerPart &set : sets)
+    {
+        std::vector<DerPart> pairs;
+        if (set.tag != 0x31 || !derInside(set, pairs))
+        {
+            return "#" + hexOf(der);
+        }
+        std::string joined;
+        for (const DerPart &pair : pairs)
+        {
+            std::vector<DerPart> av;
+            if (!derInside(pair, av) || av.size() != 2 || av[0].tag != 0x06)
+            {
+                return "#" + hexOf(der);
+            }
+            std::string type = attributeNameOf(av[0].value());
+            std::string text;
+            bool asString = true;
+            std::string v = av[1].value();
+            switch (av[1].tag)
+            {
+                case 0x0C: case 0x13: case 0x16: case 0x12: case 0x1A: text = v; break;
+                case 0x14: text = utf8From(v, 1); break;
+                case 0x1E: text = utf8From(v, 2); break;
+                case 0x1C: text = utf8From(v, 4); break;
+                default: asString = false;
+            }
+            if (type.find_first_not_of("0123456789.") == std::string::npos || !asString)
+            {
+                text = "#" + hexOf(av[1].bytes());
+            }
+            else
+            {
+                std::string esc;
+                for (size_t i = 0; i < text.size(); i++)
+                {
+                    unsigned char c = (unsigned char)text[i];
+                    if (strchr("\"+,;<>\\", c) != nullptr && c != 0)
+                    {
+                        esc += '\\';
+                        esc += (char)c;
+                    }
+                    else if (c < 32 || c == 127)
+                    {
+                        esc += "\\" + hexOf(std::string(1, (char)c));
+                    }
+                    else if (c == ' ' && (i == 0 || i == text.size() - 1))
+                    {
+                        esc += "\\ ";
+                    }
+                    else if (c == '#' && i == 0)
+                    {
+                        esc += "\\#";
+                    }
+                    else
+                    {
+                        esc += (char)c;
+                    }
+                }
+                text = esc;
+            }
+            if (!joined.empty())
+            {
+                joined += "+";
+            }
+            joined += type + "=" + text;
+        }
+        out.push_back(joined);
+    }
+    std::string text;
+    for (size_t i = out.size(); i > 0; i--)
+    {
+        text += out[i - 1];
+        if (i > 1)
+        {
+            text += ",";
+        }
+    }
+    return text;
+}
+
+// A distribution point (of a certificate's CRL distribution points, or a
+// list's issuing distribution point): its full names (each GeneralName's
+// DER), or the name relative to its CRL issuer (DER), the reasons it is for
+// (bits of ReasonFlags, 0: all), and its CRL issuers (GeneralName's DER).
+struct DistPoint
+{
+    std::vector<std::string> names;
+    std::string relative;
+    unsigned reasons = 0;
+    std::vector<std::string> crlIssuers;
+};
+
+// ReasonFlags (a BIT STRING) as bits: bit n of the string is 1 << n.
+static unsigned reasonBits(const DerPart &d)
+{
+    unsigned bits = 0;
+    for (size_t i = 1; i < d.n && i < 4; i++)
+    {
+        for (int b = 0; b < 8; b++)
+        {
+            if (d.v[i] & (0x80 >> b))
+            {
+                bits |= 1u << ((i - 1) * 8 + b);
+            }
+        }
+    }
+    return bits;
+}
+
+// DistributionPointName ([0] in both): fullName [0] or nameRelativeToCRLIssuer [1].
+static bool distPointName(const DerPart &d, DistPoint &dp)
+{
+    std::vector<DerPart> choice;
+    if (!derInside(d, choice) || choice.size() != 1)
+    {
+        return false;
+    }
+    if (choice[0].tag == 0xA0)
+    {
+        std::vector<DerPart> names;
+        if (!derInside(choice[0], names))
+        {
+            return false;
+        }
+        for (const DerPart &n : names)
+        {
+            dp.names.push_back(n.bytes());
+        }
+        return true;
+    }
+    if (choice[0].tag == 0xA1)
+    {
+        dp.relative = choice[0].value();
+        return true;
+    }
+    return false;
+}
+
+// What a certificate of the chain says that the check needs.
+struct CertFacts
+{
+    bool ok = false;
+    std::string der;
+    std::string tbsIssuer;           // Names, as DER
+    std::string subject;
+    std::string serial;              // as Certificate~serial
+    bool isCA = false;
+    bool hasKeyUsage = false;
+    bool crlSign = false;
+    bool hasCdp = false;
+    std::vector<DistPoint> cdps;
+    bool freshest = false;           // it names where its delta lists are (freshestCRL)
+};
+
+static CertFacts certFacts(const std::string &der)
+{
+    CertFacts c;
+    c.der = der;
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart cert, tbs;
+    std::vector<DerPart> top, items;
+    if (!derNext(p, end, cert) || cert.tag != 0x30 || !derInside(cert, top) || top.size() < 3 || top[0].tag != 0x30
+        || !derInside(top[0], items))
+    {
+        return c;
+    }
+    size_t i = !items.empty() && items[0].tag == 0xA0 ? 1 : 0;
+    if (items.size() < i + 6 || items[i].tag != 0x02)
+    {
+        return c;
+    }
+    c.serial = serialHex(items[i]);
+    c.tbsIssuer = items[i + 2].bytes();
+    c.subject = items[i + 4].bytes();
+    for (size_t j = i + 6; j < items.size(); j++)
+    {
+        if (items[j].tag != 0xA3)
+        {
+            continue;
+        }
+        std::vector<DerPart> wrap, exts;
+        if (!derInside(items[j], wrap) || wrap.size() != 1 || !derInside(wrap[0], exts))
+        {
+            return c;
+        }
+        for (const DerPart &e : exts)
+        {
+            std::vector<DerPart> parts;
+            if (!derInside(e, parts) || parts.size() < 2 || parts[0].tag != 0x06 || parts.back().tag != 0x04)
+            {
+                continue;
+            }
+            std::string oid = hexOf(parts[0].value());
+            const unsigned char *q = parts.back().v, *qend = q + parts.back().n;
+            DerPart val;
+            if (!derNext(q, qend, val))
+            {
+                continue;
+            }
+            if (oid == "551D13" && val.tag == 0x30)              // basicConstraints
+            {
+                std::vector<DerPart> bc;
+                if (derInside(val, bc) && !bc.empty() && bc[0].tag == 0x01 && bc[0].n == 1 && bc[0].v[0] != 0)
+                {
+                    c.isCA = true;
+                }
+            }
+            else if (oid == "551D0F" && val.tag == 0x03)         // keyUsage
+            {
+                c.hasKeyUsage = true;
+                c.crlSign = val.n >= 2 && (val.v[1] & 0x02) != 0;   // bit 6
+            }
+            else if (oid == "551D2E")                            // freshestCRL
+            {
+                c.freshest = true;
+            }
+            else if (oid == "551D1F" && val.tag == 0x30)         // cRLDistributionPoints
+            {
+                std::vector<DerPart> dps;
+                if (!derInside(val, dps))
+                {
+                    continue;
+                }
+                c.hasCdp = true;
+                for (const DerPart &d : dps)
+                {
+                    std::vector<DerPart> f;
+                    if (d.tag != 0x30 || !derInside(d, f))
+                    {
+                        continue;
+                    }
+                    DistPoint dp;
+                    for (const DerPart &x : f)
+                    {
+                        if (x.tag == 0xA0)
+                        {
+                            distPointName(x, dp);
+                        }
+                        else if (x.tag == 0x81)
+                        {
+                            DerPart bits = x;
+                            dp.reasons = reasonBits(bits);
+                        }
+                        else if (x.tag == 0xA2)
+                        {
+                            std::vector<DerPart> names;
+                            if (derInside(x, names))
+                            {
+                                for (const DerPart &n : names)
+                                {
+                                    dp.crlIssuers.push_back(n.bytes());
+                                }
+                            }
+                        }
+                    }
+                    c.cdps.push_back(dp);
+                }
+            }
+        }
+    }
+    c.ok = true;
+    return c;
+}
+
+// The Name inside a GeneralName that is a directoryName ([4], explicit);
+// "" for any other kind.
+static std::string directoryNameOf(const std::string &generalName)
+{
+    const unsigned char *p = (const unsigned char *)generalName.data(), *end = p + generalName.size();
+    DerPart g;
+    if (!derNext(p, end, g) || g.tag != 0xA4)
+    {
+        return "";
+    }
+    const unsigned char *q = g.v, *qend = g.v + g.n;
+    DerPart n;
+    if (!derNext(q, qend, n) || n.tag != 0x30)
+    {
+        return "";
+    }
+    return n.bytes();
+}
+
+// One entry of a list: whose certificate (its issuer's Name, "" for the
+// list's own issuer; then its serial as serialKey), when and why it was
+// revoked, from when the key is held compromised.
+struct CrlEntry
+{
+    std::string issuer;
+    std::string serial;               // as the list writes it (Certificate~serial's way)
+    size_t skip = 0;                  // its zeros before the first other digit: serialKey is the rest
+    std::string date;                 // GeneralizedTime's text
+    int reason = -1;                  // CRLReason; -1: none given
+    std::string invalidity;           // GeneralizedTime's text, "" if none
+};
+
+static size_t keyLength(const CrlEntry &e)
+{
+    return e.serial.size() - e.skip;
+}
+
+static bool entryBefore(const CrlEntry &a, const CrlEntry &b)
+{
+    if (a.issuer != b.issuer)
+    {
+        return a.issuer < b.issuer;
+    }
+    size_t la = keyLength(a), lb = keyLength(b);
+    return la != lb ? la < lb : a.serial.compare(a.skip, la, b.serial, b.skip, lb) < 0;
+}
+
+// The zeros before a serial's first other digit (its key: serialKey).
+static size_t serialSkip(const std::string &s)
+{
+    size_t i = s.find_first_not_of('0');
+    return i == std::string::npos ? (s.empty() ? 0 : s.size() - 1) : i;
+}
+
+// A revocation list, read (crlRead). Shared by every RevocationList and
+// TLSOptions that has it, and by the connections checking with it.
+struct Crl
+{
+    std::string der;
+    std::string tbs;                  // what is signed
+    std::string issuer;               // Name, DER
+    long long thisUpdate = 0;
+    std::string thisUpdateText;
+    bool hasNext = false;
+    long long nextUpdate = 0;
+    std::string nextUpdateText;
+    std::string number;               // cRLNumber, hexadecimal ("" if none)
+    bool delta = false;
+    std::string deltaBase;            // deltaCRLIndicator's base number, hexadecimal
+    bool hasIdp = false;
+    std::string idp;                  // the issuing distribution point's DER (its scope, compared whole)
+    DistPoint idpPoint;
+    bool onlyUser = false, onlyCA = false, onlyAttr = false, indirect = false;
+    unsigned someReasons = 0;
+    bool freshest = false;            // it names where its delta lists are (freshestCRL)
+    std::vector<CrlEntry> entries;    // sorted (entryBefore)
+    // whether its signature verifies with an issuer's certificate (DER): 1, 0
+    std::mutex mu;
+    std::map<std::string, int> signedWith;
+};
+
+// The entry for a certificate of issuer (Name DER) and serial; nullptr if none.
+static const CrlEntry *crlFind(const Crl &l, const std::string &issuer, const std::string &serial)
+{
+    CrlEntry want;
+    want.issuer = issuer == l.issuer ? std::string() : issuer;
+    want.serial = serialKey(serial);
+    want.skip = 0;
+    auto it = std::lower_bound(l.entries.begin(), l.entries.end(), want, entryBefore);
+    if (it != l.entries.end() && !entryBefore(want, *it))
+    {
+        return &*it;
+    }
+    return nullptr;
+}
+
+static const char *reasonName(int r)
+{
+    static const char *names[] = { "unspecified", "keyCompromise", "cACompromise", "affiliationChanged",
+                                   "superseded", "cessationOfOperation", "certificateHold", "unspecified",
+                                   "removeFromCRL", "privilegeWithdrawn", "aACompromise" };
+    return r >= 0 && r <= 10 ? names[r] : "unspecified";
+}
+
+// Reads a list's DER (RFC 5280, 5.1): false and why if it is not one.
+//   CertificateList ::= SEQUENCE { tbsCertList, signatureAlgorithm, signatureValue }
+//   TBSCertList ::= SEQUENCE { version OPTIONAL, signature, issuer, thisUpdate,
+//     nextUpdate OPTIONAL, revokedCertificates OPTIONAL, [0] crlExtensions OPTIONAL }
+static bool crlRead(const std::string &der, Crl &l, std::string &why)
+{
+    why = "not a revocation list";
+    l.der = der;
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart whole;
+    std::vector<DerPart> top, items;
+    if (!derNext(p, end, whole) || whole.tag != 0x30 || p != end || !derInside(whole, top) || top.size() != 3
+        || top[0].tag != 0x30 || top[2].tag != 0x03 || !derInside(top[0], items))
+    {
+        return false;
+    }
+    l.tbs = top[0].bytes();
+    size_t i = !items.empty() && items[0].tag == 0x02 ? 1 : 0;
+    if (items.size() < i + 3 || items[i].tag != 0x30 || items[i + 1].tag != 0x30)
+    {
+        return false;
+    }
+    l.issuer = items[i + 1].bytes();
+    if (!derTimeOf(items[i + 2], l.thisUpdate, l.thisUpdateText))
+    {
+        return false;
+    }
+    size_t j = i + 3;
+    if (j < items.size() && (items[j].tag == 0x17 || items[j].tag == 0x18))
+    {
+        if (!derTimeOf(items[j], l.nextUpdate, l.nextUpdateText))
+        {
+            return false;
+        }
+        l.hasNext = true;
+        j++;
+    }
+    const DerPart *revoked = nullptr, *exts = nullptr;
+    if (j < items.size() && items[j].tag == 0x30)
+    {
+        revoked = &items[j];
+        j++;
+    }
+    if (j < items.size() && items[j].tag == 0xA0)
+    {
+        exts = &items[j];
+        j++;
+    }
+    if (j != items.size())
+    {
+        return false;
+    }
+    // the list's extensions first: whether it is indirect
+    if (exts != nullptr)
+    {
+        std::vector<DerPart> wrap, list;
+        if (!derInside(*exts, wrap) || wrap.size() != 1 || !derInside(wrap[0], list))
+        {
+            return false;
+        }
+        for (const DerPart &e : list)
+        {
+            std::vector<DerPart> parts;
+            if (!derInside(e, parts) || parts.size() < 2 || parts[0].tag != 0x06 || parts.back().tag != 0x04)
+            {
+                return false;
+            }
+            std::string oid = hexOf(parts[0].value());
+            bool critical = parts.size() == 3 && parts[1].tag == 0x01 && parts[1].n == 1 && parts[1].v[0] != 0;
+            const unsigned char *q = parts.back().v, *qend = q + parts.back().n;
+            DerPart val;
+            if (!derNext(q, qend, val))
+            {
+                return false;
+            }
+            if (oid == "551D14" && val.tag == 0x02)              // cRLNumber
+            {
+                l.number = serialKey(serialHex(val));
+            }
+            else if (oid == "551D1B" && val.tag == 0x02)         // deltaCRLIndicator
+            {
+                l.delta = true;
+                l.deltaBase = serialKey(serialHex(val));
+            }
+            else if (oid == "551D1C" && val.tag == 0x30)         // issuingDistributionPoint
+            {
+                l.hasIdp = true;
+                l.idp = val.bytes();
+                std::vector<DerPart> f;
+                if (!derInside(val, f))
+                {
+                    return false;
+                }
+                for (const DerPart &x : f)
+                {
+                    bool yes = x.n == 1 && x.v[0] != 0;
+                    switch (x.tag)
+                    {
+                        case 0xA0: if (!distPointName(x, l.idpPoint)) { return false; } break;
+                        case 0x81: l.onlyUser = yes; break;
+                        case 0x82: l.onlyCA = yes; break;
+                        case 0x83: l.someReasons = reasonBits(x); break;
+                        case 0x84: l.indirect = yes; break;
+                        case 0x85: l.onlyAttr = yes; break;
+                        default: break;
+                    }
+                }
+            }
+            else if (oid == "551D2E")                            // freshestCRL
+            {
+                l.freshest = true;
+            }
+            else if (critical)                                   // one we do not know: RFC 5280 says not to use it
+            {
+                why = "an extension it marks critical is not known (" + attributeNameOf(parts[0].value()) + ")";
+                return false;
+            }
+        }
+    }
+    if (revoked != nullptr)
+    {
+        static const unsigned char REASON[] = { 0x55, 0x1D, 0x15 }, INVALIDITY[] = { 0x55, 0x1D, 0x18 },
+                                    CERT_ISSUER[] = { 0x55, 0x1D, 0x1D };
+        auto oidIs = [](const DerPart &o, const unsigned char *want)
+        {
+            return o.n == 3 && memcmp(o.v, want, 3) == 0;
+        };
+        const unsigned char *q = revoked->v, *qend = revoked->v + revoked->n;
+        std::string current;                  // the issuer of the entries (indirect lists)
+        l.entries.reserve(revoked->n / 32);
+        while (q < qend)
+        {
+            // SEQUENCE { userCertificate INTEGER, revocationDate Time, crlEntryExtensions OPTIONAL }
+            DerPart e, serial, date, exts;
+            if (!derNext(q, qend, e) || e.tag != 0x30)
+            {
+                return false;
+            }
+            const unsigned char *r = e.v, *rend = e.v + e.n;
+            if (!derNext(r, rend, serial) || serial.tag != 0x02 || !derNext(r, rend, date))
+            {
+                return false;
+            }
+            l.entries.emplace_back();
+            CrlEntry &x = l.entries.back();
+            x.serial = serialHex(serial);
+            x.skip = serialSkip(x.serial);
+            long long t;
+            if (!derTimeOf(date, t, x.date))
+            {
+                return false;
+            }
+            if (r < rend && derNext(r, rend, exts) && exts.tag == 0x30)
+            {
+                const unsigned char *u = exts.v, *uend = exts.v + exts.n;
+                while (u < uend)
+                {
+                    DerPart ext, oid, val, inner;
+                    if (!derNext(u, uend, ext) || ext.tag != 0x30)
+                    {
+                        return false;
+                    }
+                    const unsigned char *w = ext.v, *wend = ext.v + ext.n;
+                    if (!derNext(w, wend, oid) || oid.tag != 0x06 || !derNext(w, wend, val))
+                    {
+                        return false;
+                    }
+                    if (val.tag == 0x01 && !derNext(w, wend, val))          // critical
+                    {
+                        return false;
+                    }
+                    if (val.tag != 0x04)
+                    {
+                        return false;
+                    }
+                    const unsigned char *z = val.v, *zend = val.v + val.n;
+                    if (!derNext(z, zend, inner))
+                    {
+                        return false;
+                    }
+                    if (oidIs(oid, REASON) && inner.tag == 0x0A && inner.n == 1)
+                    {
+                        x.reason = inner.v[0];
+                    }
+                    else if (oidIs(oid, INVALIDITY) && inner.tag == 0x18)
+                    {
+                        long long u2;
+                        derTimeOf(inner, u2, x.invalidity);
+                    }
+                    else if (oidIs(oid, CERT_ISSUER) && inner.tag == 0x30 && l.indirect)
+                    {
+                        std::vector<DerPart> names;
+                        if (derInside(inner, names))
+                        {
+                            for (const DerPart &n : names)
+                            {
+                                std::string d = directoryNameOf(n.bytes());
+                                if (!d.empty())
+                                {
+                                    current = d == l.issuer ? std::string() : d;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            x.issuer = current;
+        }
+    }
+    std::sort(l.entries.begin(), l.entries.end(), entryBefore);
+    why.clear();
+    return true;
+}
+
+// Whether signedDer (a list, or a certificate) verifies with the key of
+// issuerDer, a certificate. Windows: CryptoAPI (with Schannel or OpenSSL);
+// elsewhere OpenSSL, which TLS there is.
+static bool signedBy(const std::string &signedDer, bool list, const std::string &issuerDer)
+{
+#ifdef _WIN32
+    (void)list;
+    PCCERT_CONTEXT issuer = CertCreateCertificateContext(X509_ASN_ENCODING, (const BYTE *)issuerDer.data(),
+                                                         (DWORD)issuerDer.size());
+    if (issuer == nullptr)
+    {
+        return false;
+    }
+    CRYPT_DATA_BLOB blob;
+    blob.pbData = (BYTE *)signedDer.data();
+    blob.cbData = (DWORD)signedDer.size();
+    BOOL ok = CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_BLOB, &blob,
+                                                CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)issuer, 0, nullptr);
+    CertFreeCertificateContext(issuer);
+    return ok != FALSE;
+#else
+    if (!opensslHere())
+    {
+        return false;
+    }
+    const unsigned char *ip = (const unsigned char *)issuerDer.data();
+    X509 *issuer = d2i_X509(nullptr, &ip, (long)issuerDer.size());
+    if (issuer == nullptr)
+    {
+        return false;
+    }
+    EVP_PKEY *key = X509_get0_pubkey(issuer);
+    bool ok = false;
+    const unsigned char *sp = (const unsigned char *)signedDer.data();
+    if (key != nullptr && list)
+    {
+        struct X509_crl_st *crl = d2i_X509_CRL(nullptr, &sp, (long)signedDer.size());
+        if (crl != nullptr)
+        {
+            ok = X509_CRL_verify(crl, key) == 1;
+            X509_CRL_free(crl);
+        }
+    }
+    else if (key != nullptr)
+    {
+        X509 *x = d2i_X509(nullptr, &sp, (long)signedDer.size());
+        if (x != nullptr)
+        {
+            ok = X509_verify(x, key) == 1;
+            X509_free(x);
+        }
+    }
+    X509_free(issuer);
+    ERR_clear_error();
+    return ok;
+#endif
+}
+
+static bool crlSignedBy(Crl &l, const std::string &issuerDer)
+{
+    {
+        std::lock_guard<std::mutex> guard(l.mu);
+        auto it = l.signedWith.find(issuerDer);
+        if (it != l.signedWith.end())
+        {
+            return it->second == 1;
+        }
+    }
+    bool ok = signedBy(l.der, true, issuerDer);
+    std::lock_guard<std::mutex> guard(l.mu);
+    l.signedWith[issuerDer] = ok ? 1 : 0;
+    return ok;
+}
+
+// What a connection checks with: the lists given (each with the text of the
+// problem its file has, "" if none: TLSOptions~problems), and certificates
+// that may be the issuers of indirect lists (those trusted, and those in
+// the lists' files).
+struct RevocationSet
+{
+    std::vector<std::shared_ptr<Crl>> lists;
+    std::vector<std::string> problems;
+    std::vector<std::string> certs;
+};
+
+// Whether two lists of GeneralNames have one in common.
+static bool shareName(const std::vector<std::string> &a, const std::vector<std::string> &b)
+{
+    for (const std::string &x : a)
+    {
+        for (const std::string &y : b)
+        {
+            if (x == y)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A certificate of the indirect list's issuer (Name) that may sign lists and
+// chains, signature by signature, to a certificate of chain (at most eight
+// steps): among chain and rs.certs. "" if there is none.
+static std::string listIssuerCert(const RevocationSet &rs, const std::vector<CertFacts> &chain, const std::string &name)
+{
+    std::vector<CertFacts> pool(chain.begin(), chain.end());
+    for (const std::string &d : rs.certs)
+    {
+        CertFacts f = certFacts(d);
+        if (f.ok)
+        {
+            pool.push_back(f);
+        }
+    }
+    auto inChain = [&](const CertFacts &f)
+    {
+        for (const CertFacts &c : chain)
+        {
+            if (c.der == f.der)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const CertFacts &k : pool)
+    {
+        if (k.subject != name || (k.hasKeyUsage && !k.crlSign))
+        {
+            continue;
+        }
+        const CertFacts *at = &k;
+        for (int step = 0; step < 8; step++)
+        {
+            if (inChain(*at))
+            {
+                return k.der;
+            }
+            const CertFacts *up = nullptr;
+            for (const CertFacts &p : pool)
+            {
+                if (p.subject == at->tbsIssuer && p.der != at->der && signedBy(at->der, false, p.der))
+                {
+                    up = &p;
+                    break;
+                }
+            }
+            if (up == nullptr)
+            {
+                break;
+            }
+            at = up;
+        }
+    }
+    return "";
+}
+
+// Whether list l covers certificate c, issued by issuer (the next in the
+// chain), and the certificate its signature is checked with (issuerDer).
+// RFC 5280, 6.3.3 (b).
+static bool listCovers(const RevocationSet &rs, const std::vector<CertFacts> &chain, Crl &l, const CertFacts &c,
+                       const CertFacts &issuer, std::string &issuerDer)
+{
+    if (l.onlyAttr || (l.onlyUser && c.isCA) || (l.onlyCA && !c.isCA))
+    {
+        return false;
+    }
+    // whose list it is: the certificate's issuer, or (indirect) the CRL
+    // issuer one of its distribution points names
+    bool byIssuer = l.issuer == c.tbsIssuer;
+    const DistPoint *through = nullptr;           // the distribution point naming l's issuer
+    if (l.indirect)
+    {
+        for (const DistPoint &dp : c.cdps)
+        {
+            for (const std::string &n : dp.crlIssuers)
+            {
+                if (directoryNameOf(n) == l.issuer)
+                {
+                    through = &dp;
+                }
+            }
+        }
+    }
+    if (!byIssuer && through == nullptr)
+    {
+        return false;
+    }
+    // its scope: a list with a distribution point's name covers only the
+    // certificates whose distribution points name it
+    if (!l.idpPoint.names.empty() || !l.idpPoint.relative.empty())
+    {
+        bool match = false;
+        for (const DistPoint &dp : c.cdps)
+        {
+            if (shareName(dp.names, l.idpPoint.names)
+                || (!dp.relative.empty() && dp.relative == l.idpPoint.relative)
+                || (dp.names.empty() && dp.relative.empty() && shareName(dp.crlIssuers, l.idpPoint.names)))
+            {
+                match = true;
+            }
+        }
+        if (!match)
+        {
+            return false;
+        }
+    }
+    if (byIssuer && issuer.subject == l.issuer)
+    {
+        issuerDer = issuer.der;
+    }
+    else
+    {
+        issuerDer = listIssuerCert(rs, chain, l.issuer);
+    }
+    return true;
+}
+
+// Whether number a (hexadecimal, as serialKey) is at least b.
+static bool numberAtLeast(const std::string &a, const std::string &b)
+{
+    return a.size() != b.size() ? a.size() > b.size() : a >= b;
+}
+
+// The extra items of a revoked certificate's error (Rony's [6]-[10]).
+static void revokedError(TrustError &why, const CertFacts &c, const CrlEntry &e, size_t place)
+{
+    std::string subject = nameText(c.subject);
+    why = TrustError();
+    why.set = true;
+    why.name = "CERT_REVOKED";
+    why.text = std::string(CERT_REVOKED) + ": " + subject + ", serial " + c.serial + " (" + reasonName(e.reason)
+               + ", " + timeText(e.date, true) + ")";
+    why.more = { subject, c.serial, reasonName(e.reason),
+                 e.date.substr(0, 4) + "-" + e.date.substr(4, 2) + "-" + e.date.substr(6, 2) + "T"
+                     + e.date.substr(8, 2) + ":" + e.date.substr(10, 2) + ":" + e.date.substr(12, 2) + "Z",
+                 std::to_string(place) };
+}
+
+static bool listError(TrustError &why, const std::string &text)
+{
+    why = TrustError();
+    why.set = true;
+    why.name = "CRL";
+    why.text = text;
+    return false;
+}
+
+// The check (see above): true if no certificate of chain (DER, the peer's
+// own first, the anchor last) is revoked by a list of rs; else false and
+// why. A list that covers one of them and cannot be used (expired, its
+// signature) fails too.
+static bool revocationCheck(const RevocationSet &rs, const std::vector<std::string> &chainDers, TrustError &why)
+{
+    if (rs.lists.empty() || chainDers.size() < 2)
+    {
+        return true;
+    }
+    std::vector<CertFacts> chain;
+    for (const std::string &d : chainDers)
+    {
+        chain.push_back(certFacts(d));
+    }
+    // OOSOCKETS_TEST_CLOCK (seconds, read here only, for the tests): what is
+    // added to the time a list's nextUpdate is compared with
+    long long now = (long long)time(nullptr);
+    char shift[32] = "";
+#ifdef _WIN32
+    DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_CLOCK", shift, sizeof(shift));
+    if (n == 0 || n >= sizeof(shift))
+    {
+        shift[0] = '\0';
+    }
+#else
+    const char *v = getenv("OOSOCKETS_TEST_CLOCK");
+    if (v != nullptr && strlen(v) < sizeof(shift))
+    {
+        strcpy(shift, v);
+    }
+#endif
+    now += atoll(shift);
+    for (size_t i = 0; i + 1 < chain.size(); i++)
+    {
+        const CertFacts &c = chain[i];
+        if (!c.ok)
+        {
+            continue;
+        }
+        const CrlEntry *found = nullptr;
+        bool removed = false;
+        std::vector<Crl *> bases;
+        auto usable = [&](size_t k, Crl &l, const std::string &issuerDer)
+        {
+            std::string who = nameText(l.issuer);
+            if (issuerDer.empty())
+            {
+                return listError(why, "revocation list is not valid: " + who + ": no certificate of its issuer");
+            }
+            CertFacts signer = certFacts(issuerDer);
+            if (signer.hasKeyUsage && !signer.crlSign)
+            {
+                return listError(why, "revocation list is not valid: " + who
+                                      + ": its issuer's certificate is not for signing revocation lists");
+            }
+            if (!crlSignedBy(l, issuerDer))
+            {
+                return listError(why, "revocation list is not valid: " + who + ": its signature does not verify");
+            }
+            if (l.hasNext && l.nextUpdate < now)
+            {
+                std::string text = "revocation list has expired: " + who + ", next update " + timeText(l.nextUpdateText);
+                if (k < rs.problems.size() && !rs.problems[k].empty())
+                {
+                    text += "; " + rs.problems[k];
+                }
+                return listError(why, text);
+            }
+            return true;
+        };
+        for (size_t k = 0; k < rs.lists.size(); k++)
+        {
+            Crl &l = *rs.lists[k];
+            std::string issuerDer;
+            if (l.delta || !listCovers(rs, chain, l, c, chain[i + 1], issuerDer))
+            {
+                continue;
+            }
+            if (!usable(k, l, issuerDer))
+            {
+                return false;
+            }
+            bases.push_back(&l);
+            const CrlEntry *e = crlFind(l, c.tbsIssuer, c.serial);
+            if (e != nullptr && e->reason != 8 && found == nullptr)
+            {
+                found = e;
+            }
+        }
+        for (size_t k = 0; k < rs.lists.size(); k++)
+        {
+            Crl &d = *rs.lists[k];
+            std::string issuerDer;
+            if (!d.delta || !listCovers(rs, chain, d, c, chain[i + 1], issuerDer))
+            {
+                continue;
+            }
+            // a complete list of its issuer and scope, new enough; and,
+            // as RFC 5280 6.3.3 (c) says, the certificate or that list
+            // names where the deltas are (freshestCRL)
+            bool based = false;
+            for (Crl *b : bases)
+            {
+                if (b->issuer == d.issuer && b->idp == d.idp && numberAtLeast(b->number, d.deltaBase)
+                    && (b->freshest || c.freshest))
+                {
+                    based = true;
+                }
+            }
+            if (!based)
+            {
+                continue;                      // RFC 5280: not used without its complete list
+            }
+            if (!usable(k, d, issuerDer))
+            {
+                return false;
+            }
+            const CrlEntry *e = crlFind(d, c.tbsIssuer, c.serial);
+            if (e == nullptr)
+            {
+                continue;
+            }
+            if (e->reason == 8)                // removeFromCRL: off hold
+            {
+                removed = true;
+            }
+            else
+            {
+                found = e;
+                removed = false;
+            }
+        }
+        if (found != nullptr && !(removed && found->reason == 6))
+        {
+            revokedError(why, c, *found, i + 1);
+            return false;
+        }
+    }
+    return true;
+}
+
+
+// RevocationList's native half. Its CSELF: a std::shared_ptr<Crl> on the heap
+// (deleted by nFree, at uninit).
+static std::shared_ptr<Crl> crlOf(void *cself)
+{
+    return cself != nullptr ? *(std::shared_ptr<Crl> *)cself : std::shared_ptr<Crl>();
+}
+
+// nParse(der): reads the list. "OK" and the number of entries; or "ERROR", why.
+RexxMethod1(RexxArrayObject, crl_parse, RexxStringObject, der)
+{
+    std::shared_ptr<Crl> l = std::make_shared<Crl>();
+    std::string why;
+    if (!crlRead(std::string(context->StringData(der), context->StringLength(der)), *l, why))
+    {
+        return errorArray(context, why, "", 0);
+    }
+    context->SetObjectVariable("CSELF", context->NewPointer(new std::shared_ptr<Crl>(l)));
+    return statusResult(context, "OK", context->StringSizeToObject(l->entries.size()));
+}
+
+// nEntry(serial): the entry for the serial number (hexadecimal), as an
+// array: its serial, its date (GeneralizedTime's text), its reason's name
+// ("" if none given), its invalidity date ("" if none), its certificate's
+// issuer (a Name's DER; "" for the list's own issuer); .nil if none.
+RexxMethod2(RexxObjectPtr, crl_entry, CSELF, cself, CSTRING, serial)
+{
+    std::shared_ptr<Crl> l = crlOf(cself);
+    if (!l)
+    {
+        return context->Nil();
+    }
+    const CrlEntry *e = crlFind(*l, l->issuer, serial);
+    if (e == nullptr && l->indirect)
+    {
+        std::string key = serialKey(serial);
+        for (const CrlEntry &x : l->entries)
+        {
+            if (x.serial.compare(x.skip, std::string::npos, key) == 0)
+            {
+                e = &x;
+                break;
+            }
+        }
+    }
+    if (e == nullptr)
+    {
+        return context->Nil();
+    }
+    RexxArrayObject r = context->NewArray(5);
+    std::string reason = e->reason >= 0 ? reasonName(e->reason) : "";
+    context->ArrayAppendString(r, e->serial.data(), e->serial.size());
+    context->ArrayAppendString(r, e->date.data(), e->date.size());
+    context->ArrayAppendString(r, reason.data(), reason.size());
+    context->ArrayAppendString(r, e->invalidity.data(), e->invalidity.size());
+    context->ArrayAppendString(r, e->issuer.data(), e->issuer.size());
+    return r;
+}
+
+// nCount: how many entries the list has.
+RexxMethod1(size_t, crl_count, CSELF, cself)
+{
+    std::shared_ptr<Crl> l = crlOf(cself);
+    return l ? l->entries.size() : 0;
+}
+
+// nFree (uninit).
+RexxMethod1(RexxObjectPtr, crl_free, CSELF, cself)
+{
+    if (cself != nullptr)
+    {
+        delete (std::shared_ptr<Crl> *)cself;
+        context->SetObjectVariable("CSELF", context->NewPointer(nullptr));
+    }
+    return NULLOBJECT;
+}
+
+// TLSOptions~settings' [8] and [9] (and [1], the certificates trusted, which
+// may be issuers of indirect lists): what a connection checks with; nullptr
+// when no list was given.
+static std::shared_ptr<RevocationSet> revocationSettings(RexxMethodContext *context, RexxArrayObject a)
+{
+    RexxObjectPtr lists = context->ArraySize(a) >= 8 ? context->ArrayAt(a, 8) : NULLOBJECT;
+    if (lists == NULLOBJECT || !context->IsArray(lists) || context->ArrayItems((RexxArrayObject)lists) == 0)
+    {
+        return std::shared_ptr<RevocationSet>();
+    }
+    std::shared_ptr<RevocationSet> rs = std::make_shared<RevocationSet>();
+    size_t count = context->ArrayItems((RexxArrayObject)lists);
+    for (size_t i = 1; i <= count; i++)
+    {
+        RexxObjectPtr one = context->ArrayAt((RexxArrayObject)lists, i);
+        if (one == NULLOBJECT || !context->IsArray(one))
+        {
+            continue;
+        }
+        RexxObjectPtr list = context->ArrayAt((RexxArrayObject)one, 1);
+        std::shared_ptr<Crl> l = list != NULLOBJECT ? crlOf(context->ObjectToCSelf(list)) : std::shared_ptr<Crl>();
+        if (!l)
+        {
+            continue;
+        }
+        RexxObjectPtr problem = context->ArrayAt((RexxArrayObject)one, 2);
+        std::string text;
+        if (problem != NULLOBJECT)
+        {
+            RexxStringObject str = context->ObjectToString(problem);
+            text.assign(context->StringData(str), context->StringLength(str));
+        }
+        rs->lists.push_back(l);
+        rs->problems.push_back(text);
+    }
+    rs->certs = stringsOf(context, context->ArraySize(a) >= 9 ? context->ArrayAt(a, 9) : NULLOBJECT);
+    std::vector<std::string> trusted = stringsOf(context, context->ArrayAt(a, 1));
+    rs->certs.insert(rs->certs.end(), trusted.begin(), trusted.end());
+    return rs;
 }
 
 #ifdef __APPLE__
@@ -2323,8 +3748,11 @@ static SecCertificateRef toApple(X509 *x)
 }
 
 // macOS decides, with its SSL policy for the host name (a server's
-// certificate), or for a client's certificate (client: no name).
-static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why)
+// certificate), or for a client's certificate (client: no name). built:
+// the chain macOS built, each as DER, the anchor last (for the revocation
+// lists).
+static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why,
+                        std::vector<std::string> &built)
 {
     CFMutableArrayRef certs = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
     for (X509 *x : chain)
@@ -2359,6 +3787,25 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
             SecTrustResultType result = kSecTrustResultInvalid;
             ok = SecTrustEvaluate(trust, &result) == errSecSuccess &&
                  (result == kSecTrustResultUnspecified || result == kSecTrustResultProceed);
+#pragma clang diagnostic pop
+        }
+        if (ok)
+        {
+            // (SecTrustCopyCertificateChain is macOS 12's; the older calls
+            // are still there)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            CFIndex count = SecTrustGetCertificateCount(trust);
+            for (CFIndex i = 0; i < count; i++)
+            {
+                SecCertificateRef c = SecTrustGetCertificateAtIndex(trust, i);
+                CFDataRef d = c != nullptr ? SecCertificateCopyData(c) : nullptr;
+                if (d != nullptr)
+                {
+                    built.push_back(std::string((const char *)CFDataGetBytePtr(d), (size_t)CFDataGetLength(d)));
+                    CFRelease(d);
+                }
+            }
 #pragma clang diagnostic pop
         }
         if (!ok)
@@ -2531,7 +3978,8 @@ static bool certHasAddress(PCCERT_CONTEXT leaf, const std::string &host)
 // the certificates trusted explicitly (Schannel's explicit trust). client:
 // the certificate is a client's (a server asked for it): no name to check.
 static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE engine,
-                         const std::string &host, bool client, TrustError &why)
+                         const std::string &host, bool client, TrustError &why,
+                         std::vector<std::string> *built = nullptr)
 {
     char serverAuth[] = szOID_PKIX_KP_SERVER_AUTH;
     char clientAuth[] = szOID_PKIX_KP_CLIENT_AUTH;
@@ -2586,6 +4034,17 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
         else
         {
             ok = true;
+            // the chain as Windows built it, the anchor last (for the
+            // revocation lists)
+            if (built != nullptr && ctx->cChain > 0)
+            {
+                PCERT_SIMPLE_CHAIN simple = ctx->rgpChain[0];
+                for (DWORD i = 0; i < simple->cElement; i++)
+                {
+                    PCCERT_CONTEXT c = simple->rgpElement[i]->pCertContext;
+                    built->push_back(std::string((const char *)c->pbCertEncoded, c->cbCertEncoded));
+                }
+            }
         }
         CertFreeCertificateChain(ctx);
     }
@@ -2594,7 +4053,8 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
 }
 
 // OpenSSL's handshake, Windows deciding: its chain, as Windows' certificates.
-static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why)
+static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why,
+                        std::vector<std::string> &built)
 {
     PCCERT_CONTEXT leaf = toWindows(chain[0]);
     if (leaf == nullptr)
@@ -2612,7 +4072,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
             CertFreeCertificateContext(c);
         }
     }
-    bool ok = windowsTrust(leaf, extra, nullptr, host, client, why);
+    bool ok = windowsTrust(leaf, extra, nullptr, host, client, why, &built);
     CertCloseStore(extra, 0);
     CertFreeCertificateContext(leaf);
     return ok;
@@ -2620,13 +4080,51 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
 
 #endif
 
-#if defined(__APPLE__) || defined(_WIN32)
-// OpenSSL's verification replaced by the system's (when nothing is trusted
-// explicitly): called by OpenSSL inside the handshake.
-static int systemVerify(X509_STORE_CTX *store, void *)
+// How a context's peer is verified (an SSL_CTX's ex_data, freed with it,
+// and the verify callback's argument): by the system (macOS, Windows, when
+// nothing is trusted explicitly) or by OpenSSL; and with which revocation
+// lists, if any.
+struct VerifyWay
 {
-    SSL *ssl = (SSL *)X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
-    PeerCheck *s = (PeerCheck *)SSL_get_app_data(ssl);
+    bool bySystem = false;
+    std::shared_ptr<RevocationSet> rev;
+};
+
+static void verifyWayFree(void *, void *ptr, CRYPTO_EX_DATA *, int, long, void *)
+{
+    delete (VerifyWay *)ptr;
+}
+
+static int verifyWayIndex()
+{
+    static std::mutex mu;
+    static int index = -1;
+    std::lock_guard<std::mutex> guard(mu);
+    if (index < 0)
+    {
+        index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, nullptr, nullptr, verifyWayFree);
+    }
+    return index;
+}
+
+static std::string derOf(X509 *x)
+{
+    unsigned char *der = nullptr;
+    int len = i2d_X509(x, &der);
+    if (len <= 0)
+    {
+        return std::string();
+    }
+    std::string d((const char *)der, (size_t)len);
+    OPENSSL_free(der);
+    return d;
+}
+
+#if defined(__APPLE__) || defined(_WIN32)
+// The system's verification in place of OpenSSL's (when nothing is trusted
+// explicitly), inside the handshake; built: the chain it built.
+static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::string> &built)
+{
     std::vector<X509 *> chain;
     X509 *leaf = X509_STORE_CTX_get0_cert(store);
     if (leaf != nullptr)
@@ -2650,7 +4148,7 @@ static int systemVerify(X509_STORE_CTX *store, void *)
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
     }
-    if (!systemTrust(chain, s->host, s->peerIsClient, s->trust))
+    if (!systemTrust(chain, s->host, s->peerIsClient, s->trust, built))
     {
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
@@ -2658,6 +4156,44 @@ static int systemVerify(X509_STORE_CTX *store, void *)
     return 1;
 }
 #endif
+
+// OpenSSL's verify callback for every context: the chain verified (by the
+// system or by OpenSSL), then the revocation lists checked against it.
+static int peerVerify(X509_STORE_CTX *store, void *arg)
+{
+    VerifyWay *way = (VerifyWay *)arg;
+    SSL *ssl = (SSL *)X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
+    PeerCheck *s = (PeerCheck *)SSL_get_app_data(ssl);
+    std::vector<std::string> built;
+#if defined(__APPLE__) || defined(_WIN32)
+    if (way->bySystem)
+    {
+        if (systemVerify(store, s, built) != 1)
+        {
+            return 0;
+        }
+    }
+    else
+#endif
+    {
+        int ok = X509_verify_cert(store);
+        if (ok != 1)
+        {
+            return ok;
+        }
+        STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(store);
+        for (int i = 0; chain != nullptr && i < sk_X509_num(chain); i++)
+        {
+            built.push_back(derOf(sk_X509_value(chain, i)));
+        }
+    }
+    if (way->rev && s != nullptr && !revocationCheck(*way->rev, built, s->trust))
+    {
+        X509_STORE_CTX_set_error(store, X509_V_ERR_CERT_REVOKED);
+        return 0;
+    }
+    return 1;
+}
 
 /* ---- certificate files -------------------------------------------------- */
 
@@ -2681,6 +4217,18 @@ static bool readFile(const char *path, std::string &data, std::string &why)
     }
     fclose(f);
     return true;
+}
+
+// A certificate file's bytes: those TLSOptions last read well (it reads its
+// files again when they change, and keeps the last good ones), or the file.
+static bool identityData(const TlsIdentity &id, std::string &data, std::string &why)
+{
+    if (!id.data.empty())
+    {
+        data = id.data;
+        return true;
+    }
+    return readFile(id.file.c_str(), data, why);
 }
 
 // The certificates (and the private key, if asked for and there is one) in
@@ -2788,7 +4336,7 @@ static bool isAddress(const std::string &host)
 #ifdef _WIN32
 static bool winLoadCertificates(const std::string &data, const char *password, std::vector<std::string> &ders,
                                 std::string &why);
-static bool winCheckIdentity(const char *file, const char *password, std::string &der, std::string &why);
+static bool winCheckIdentity(const TlsIdentity &one, std::string &der, std::string &why);
 static bool schClientChoose(Sch *c, std::string &why);
 static bool useSchannel();
 #endif
@@ -2988,6 +4536,7 @@ struct SchCred
     // asks, 2 it must have one), and the certificates trusted explicitly.
     int clientCert = 0;
     std::vector<std::string> trusted;
+    std::shared_ptr<RevocationSet> rev;    // the revocation lists its clients' are checked with
     // A server's, on the credentials of its first certificate (P20): the
     // protocols it speaks (ALPN), every certificate's names (SNI; [0] its
     // own), and the credentials of the others (ids[1], ids[2], ...).
@@ -3009,6 +4558,7 @@ struct Sch
     bool haveCtx = false;
     std::wstring target;               // the server's name (SNI); empty for an address
     std::vector<std::string> trusted;  // DER; empty: the system decides
+    std::shared_ptr<RevocationSet> rev;    // the revocation lists, if any
     int clientCert = 0;                // the server: as SchCred's
     std::shared_ptr<WinIdentity> identity;   // the client's own certificate, its key kept
                                        // until the handshake is over
@@ -3233,11 +4783,25 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
 // What the peer's certificate is to be checked with: the system, or the
 // certificates trusted explicitly (only those, as anchors and as the
 // peer's own certificate itself), and the host name (a server's).
+static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<std::string> &built);
+
+// The peer's certificate verified by Windows, then the revocation lists
+// checked against the chain it built.
 static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
+{
+    std::vector<std::string> built;
+    if (!schTrustOnly(s, c, leaf, built))
+    {
+        return false;
+    }
+    return !c->rev || revocationCheck(*c->rev, built, s->trust);
+}
+
+static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<std::string> &built)
 {
     if (c->trusted.empty())
     {
-        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->peerIsClient, s->trust);
+        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->peerIsClient, s->trust, &built);
     }
     HCERTSTORE anchors = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
     HCERTSTORE extra = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
@@ -3271,7 +4835,7 @@ static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
     }
     else
     {
-        ok = windowsTrust(leaf, extra, engine, s->host, s->peerIsClient, s->trust);
+        ok = windowsTrust(leaf, extra, engine, s->host, s->peerIsClient, s->trust, &built);
         CertFreeCertificateChainEngine(engine);
     }
     CertCloseStore(extra, 0);
@@ -3290,7 +4854,7 @@ static DWORD alertFor(const TrustError &t)
     {
         return TLS1_ALERT_UNKNOWN_CA;
     }
-    if (t.text == CERT_REVOKED)
+    if (t.text == CERT_REVOKED || t.name == "CERT_REVOKED")
     {
         return TLS1_ALERT_CERTIFICATE_REVOKED;
     }
@@ -4033,6 +5597,7 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
     }
     c->alpnWire = alpnWire(t.protocols);        // ALPN (P20)
     c->trusted = trustedDers(context, t.trusted);
+    c->rev = t.rev;
     {
         // Checked again under the lock: two startTLS at once (which
         // oosockets.cls's guarded methods prevent) cannot both start.
@@ -4967,7 +6532,7 @@ static bool schServerCredFor(RexxMethodContext *context, const TlsSettings &t, c
                              std::shared_ptr<SchCred> &out, std::string &why)
 {
     std::string data;
-    if (!readFile(one.file.c_str(), data, why))
+    if (!identityData(one, data, why))
     {
         return false;
     }
@@ -5000,6 +6565,7 @@ static bool schServerCredFor(RexxMethodContext *context, const TlsSettings &t, c
     if (t.clientCert > 0)
     {
         out->trusted = trustedDers(context, t.trusted);
+        out->rev = t.rev;
     }
     return true;                       // the key is deleted with id
 }
@@ -5049,7 +6615,7 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
         for (const TlsIdentity &one : t.ids)
         {
             std::string der;
-            if (!winCheckIdentity(one.file.c_str(), one.password.c_str(), der, why))
+            if (!winCheckIdentity(one, der, why))
             {
                 why = "cannot use " + one.file + ": " + why;
                 return SEC_E_NO_CREDENTIALS;
@@ -5068,7 +6634,7 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
     // until the handshake is over (Schannel signs with it there).
     std::string data;
     std::shared_ptr<WinIdentity> id = std::make_shared<WinIdentity>();
-    if (!readFile(t.file.c_str(), data, why) || !winIdentity(data, t.password.c_str(), true, *id, why))
+    if (!identityData(t.ids[0], data, why) || !winIdentity(data, t.password.c_str(), true, *id, why))
     {
         why = "cannot use " + t.file + ": " + why;
         return SEC_E_NO_CREDENTIALS;
@@ -5095,7 +6661,7 @@ static bool schClientChoose(Sch *c, std::string &why)
         std::vector<std::string> n;
         std::string data;
         WinIdentity id;
-        if (readFile(one.file.c_str(), data, why) && winIdentity(data, one.password.c_str(), false, id, why))
+        if (identityData(one, data, why) && winIdentity(data, one.password.c_str(), false, id, why))
         {
             PCCERT_CONTEXT x = nullptr;
             while ((x = CertEnumCertificatesInStore(id.store, x)) != nullptr)
@@ -5109,7 +6675,7 @@ static bool schClientChoose(Sch *c, std::string &why)
     const TlsIdentity &one = c->clientIds[clientChoose(names, c->issuers)];
     std::string data;
     std::shared_ptr<WinIdentity> id = std::make_shared<WinIdentity>();
-    if (!readFile(one.file.c_str(), data, why) || !winIdentity(data, one.password.c_str(), true, *id, why))
+    if (!identityData(one, data, why) || !winIdentity(data, one.password.c_str(), true, *id, why))
     {
         why = "cannot use " + one.file + ": " + why;
         return false;
@@ -5129,11 +6695,11 @@ static bool schClientChoose(Sch *c, std::string &why)
 
 // TLSOptions~certificate's check, by Windows: the file has a certificate and
 // its key (nothing persisted).
-static bool winCheckIdentity(const char *file, const char *password, std::string &der, std::string &why)
+static bool winCheckIdentity(const TlsIdentity &one, std::string &der, std::string &why)
 {
     std::string data;
     WinIdentity id;
-    if (!readFile(file, data, why) || !winIdentity(data, password, false, id, why))
+    if (!identityData(one, data, why) || !winIdentity(data, one.password.c_str(), false, id, why))
     {
         return false;
     }
@@ -5150,6 +6716,7 @@ static Sch *schServer(const std::shared_ptr<SchCred> &cred)
     c->first = cred;
     c->clientCert = cred->clientCert;
     c->trusted = cred->trusted;
+    c->rev = cred->rev;
     return c;
 }
 
@@ -5200,8 +6767,12 @@ static bool attachSsl(Sock *s, SSL_CTX *ctx, bool server)
 // Whose certificates a context takes: trusted, an array of DER certificates
 // (only these, and for a server's the host name: OpenSSL decides); empty,
 // the system decides.
-static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, RexxArrayObject trusted)
+static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, const TlsSettings &t)
 {
+    RexxArrayObject trusted = t.trusted;
+    VerifyWay *way = new VerifyWay();
+    way->rev = t.rev;
+    SSL_CTX_set_ex_data(ctx, verifyWayIndex(), way);     // freed with ctx
     size_t count = context->ArrayItems(trusted);
     if (count > 0)
     {
@@ -5229,14 +6800,15 @@ static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, RexxArrayObject t
     else
     {
 #if defined(__APPLE__) || defined(_WIN32)
-        SSL_CTX_set_cert_verify_callback(ctx, systemVerify, nullptr);
+        way->bySystem = true;
 #else
         SSL_CTX_set_default_verify_paths(ctx);
 #endif
     }
+    SSL_CTX_set_cert_verify_callback(ctx, peerVerify, way);
 }
 
-static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, std::string &why);
+static bool useIdentity(SSL_CTX *ctx, const TlsIdentity &id, std::string &why);
 
 static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &why);
 
@@ -5252,7 +6824,7 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
     SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
 #endif
     SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-    setTrust(context, ctx, t.trusted);
+    setTrust(context, ctx, t);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
     std::string alpn = alpnWire(t.protocols);
     if (!alpn.empty())
@@ -5270,7 +6842,7 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
         }
         return ctx;
     }
-    if (!t.file.empty() && !useIdentity(ctx, t.file.c_str(), t.password.c_str(), why))
+    if (!t.file.empty() && !useIdentity(ctx, t.ids[0], why))
     {
         why = "cannot use " + t.file + ": " + why;
         SSL_CTX_free(ctx);
@@ -5359,12 +6931,12 @@ RexxMethod2(RexxArrayObject, socket_tls_more, CSELF, cself, double, timeout)
 
 // Gives a context this end's certificate and key, in file (PKCS#12 with
 // its password, or PEM with both); false and why if they cannot be used.
-static bool useIdentity(SSL_CTX *ctx, const char *file, const char *password, std::string &why)
+static bool useIdentity(SSL_CTX *ctx, const TlsIdentity &id, std::string &why)
 {
     std::string data;
     std::vector<X509 *> certs;
     EVP_PKEY *key = nullptr;
-    if (!readFile(file, data, why) || !loadCertificates(data, password, certs, &key, why))
+    if (!identityData(id, data, why) || !loadCertificates(data, id.password.c_str(), certs, &key, why))
     {
         for (X509 *x : certs)
         {
@@ -5519,7 +7091,7 @@ static SSL_CTX *serverContextFor(RexxMethodContext *context, const TlsSettings &
     // (OpenSSL wants one of a server that checks its clients' certificates,
     // for a client that offers a TLS 1.2 session again.)
     SSL_CTX_set_session_id_context(ctx, (const unsigned char *)"oosockets", 9);
-    if (!useIdentity(ctx, id.file.c_str(), id.password.c_str(), why))
+    if (!useIdentity(ctx, id, why))
     {
         why = "cannot use " + id.file + ": " + why;
         SSL_CTX_free(ctx);
@@ -5527,7 +7099,7 @@ static SSL_CTX *serverContextFor(RexxMethodContext *context, const TlsSettings &
     }
     if (t.clientCert > 0)
     {
-        setTrust(context, ctx, t.trusted);
+        setTrust(context, ctx, t);
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | (t.clientCert == 2 ? SSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), nullptr);
         // The names of the certificates it trusts go with its request for
         // the client's certificate (certificate_authorities), so that a
@@ -5648,12 +7220,12 @@ static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &wh
     for (const TlsIdentity &id : t.ids)
     {
         SSL_CTX *check = SSL_CTX_new(TLS_client_method());
-        bool ok = useIdentity(check, id.file.c_str(), id.password.c_str(), why);
+        bool ok = useIdentity(check, id, why);
         SSL_CTX_free(check);
         std::string data;
         std::vector<X509 *> certs;
         EVP_PKEY *key = nullptr;
-        if (!ok || !readFile(id.file.c_str(), data, why) || !loadCertificates(data, id.password.c_str(), certs, &key, why)
+        if (!ok || !identityData(id, data, why) || !loadCertificates(data, id.password.c_str(), certs, &key, why)
             || certs.empty() || key == nullptr)
         {
             for (X509 *c : certs)
@@ -5681,16 +7253,24 @@ static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &wh
     return true;
 }
 
-// TLSOptions~nCheckIdentity(file, password): "OK" and the certificate (DER)
-// if the file has a certificate and its key; else "ERROR", why. On Windows
-// with Schannel, read by Windows.
-RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, password)
+// TLSOptions~nCheckIdentity(file, password, data): "OK" and the certificate
+// (DER) if data, the file's bytes as TLSOptions read them, has a certificate
+// and its key; else "ERROR", why. On Windows with Schannel, read by Windows.
+RexxMethod3(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, password, RexxStringObject, bytes)
 {
+    TlsIdentity one;
+    one.file = file;
+    one.password = password;
+    one.data.assign(context->StringData(bytes), context->StringLength(bytes));
+    if (one.data.empty())
+    {
+        return errorArray(context, "the file is empty", "", 0);
+    }
 #ifdef _WIN32
     if (useSchannel())
     {
         std::string why, der;
-        if (!winCheckIdentity(file, password, der, why))
+        if (!winCheckIdentity(one, der, why))
         {
             return errorArray(context, why, "", 0);
         }
@@ -5703,17 +7283,17 @@ RexxMethod2(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, passwor
     }
     std::string why;
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
-    bool ok = useIdentity(ctx, file, password, why);
+    bool ok = useIdentity(ctx, one, why);
     SSL_CTX_free(ctx);
     if (!ok)
     {
         return errorArray(context, why, "", 0);
     }
     // the certificate itself, for its names (SNI)
-    std::string data, der;
+    std::string der;
     std::vector<X509 *> certs;
     EVP_PKEY *key = nullptr;
-    if (readFile(file, data, why) && loadCertificates(data, password, certs, &key, why) && !certs.empty())
+    if (loadCertificates(one.data, password, certs, &key, why) && !certs.empty())
     {
         unsigned char *p = nullptr;
         int len = i2d_X509(certs[0], &p);
@@ -12921,6 +14501,7 @@ static SECURITY_STATUS schDtlsClient(DtlsConn *c, RexxMethodContext *context, co
     }
     x->alpnWire = alpnWire(t.protocols);        // ALPN (P20 (g))
     x->trusted = trustedDers(context, t.trusted);
+    x->rev = t.rev;
     return schClientCredentials(x, SP_PROT_DTLS1_2_CLIENT, true, t, why);
 }
 
@@ -13880,6 +15461,41 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     h->ep->ctx = ctx;
     RAND_bytes(h->ep->secret, sizeof(h->ep->secret));
     context->SetObjectVariable("CSELF", context->NewPointer(h));
+    return statusResult(context, "OK");
+}
+
+// nRenew(settings): the server's context made again, for the clients from
+// now on (its TLSOptions' files have changed: see TLSOptions). "OK"; or an
+// error, and the old one stays.
+RexxMethod2(RexxArrayObject, dtls_server_renew, CSELF, cself, RexxArrayObject, settings)
+{
+    DtlsHandle *h = handleOf(cself);
+    if (h == nullptr || h->conn != nullptr)
+    {
+        return closedResult(context);
+    }
+    TlsSettings t = tlsSettings(context, settings);
+    if (!opensslHere())
+    {
+        return opensslMissing(context);
+    }
+    std::string why;
+    SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), dtlsMinVersion(t.minVersion.c_str()), why);
+    if (ctx == nullptr)
+    {
+        return errorArray(context, why, "", 0);
+    }
+    SSL_CTX_set_options(ctx, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_RENEGOTIATION);
+    SSL_CTX_set_cookie_generate_cb(ctx, cookieMake);
+    SSL_CTX_set_cookie_verify_cb(ctx, cookieCheck);
+    DtlsEndpoint *ep = h->ep.get();
+    std::lock_guard<std::mutex> guard(ep->mu);
+    SSL_CTX *old = ep->ctx;
+    ep->ctx = ctx;                     // the connections made hold their own reference
+    if (old != nullptr)
+    {
+        SSL_CTX_free(old);
+    }
     return statusResult(context, "OK");
 }
 
@@ -16299,6 +17915,11 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_accepted_issuers, socket_accepted_issuers),
     REXX_METHOD(tls_sha256,      tls_sha256),
     REXX_METHOD(server_tls,      server_tls),
+    REXX_METHOD(crl_parse,       crl_parse),
+    REXX_METHOD(dtls_server_renew, dtls_server_renew),
+    REXX_METHOD(crl_entry,       crl_entry),
+    REXX_METHOD(crl_count,       crl_count),
+    REXX_METHOD(crl_free,        crl_free),
     REXX_METHOD(tls_check_identity, tls_check_identity),
     REXX_METHOD(tls_load_certificates, tls_load_certificates),
     REXX_METHOD(udp_open,        udp_open),
