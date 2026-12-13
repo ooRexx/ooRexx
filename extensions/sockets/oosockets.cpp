@@ -2329,13 +2329,14 @@ static RexxArrayObject trustResult(RexxMethodContext *context, const TrustError 
 /* What a list covers: its issuer's certificates (complete lists); with an    */
 /* issuing distribution point, only those whose CRL distribution points name  */
 /* it, of the kind it says (partitioned lists); a delta adds to a complete    */
-/* list of the same issuer and scope whose number is at least its base, and   */
-/* its removeFromCRL takes a certificate on hold off; an indirect list's      */
-/* entries belong to the issuer named in their certificateIssuer (or the one  */
-/* before), and it covers certificates whose distribution points name its     */
-/* issuer as cRLIssuer, its signature checked with a certificate of that     */
-/* issuer that chains to the same anchor (the peer's chain, the certificates  */
-/* trusted, or those in the list's file). Names are compared as their DER.    */
+/* list of the same issuer and scope whose number is at least its base        */
+/* (given, it counts, freshestCRL or not), and its removeFromCRL takes a      */
+/* certificate on hold off; an indirect list's entries belong to the issuer   */
+/* named in their certificateIssuer (or the one before), and it covers        */
+/* certificates whose distribution points name its issuer as cRLIssuer, its   */
+/* signature checked with a certificate of that issuer that chains to the     */
+/* same anchor (the peer's chain, the certificates trusted, or those in the   */
+/* list's file). Names are compared in OpenSSL's canonical form (nameKey).    */
 /*----------------------------------------------------------------------------*/
 
 // One item of DER: its tag (one byte: no list or certificate has others),
@@ -2706,10 +2707,138 @@ static std::string nameText(const std::string &der)
     return text;
 }
 
+// Names compared as RFC 5280 7.1 wants, in OpenSSL's canonical form (its
+// x509_name_canon, which openssl verify compares): a string of the types a
+// name's strings have (UTF8String, PrintableString, IA5String,
+// VisibleString, T61String, BMPString, UniversalString) is taken as UTF-8,
+// its leading and trailing spaces removed, each inner run of spaces made
+// one, its ASCII letters in lower case; any other value is kept as its DER;
+// the attributes of one RDN in any order. Two names are the same if their
+// keys (nameKey) are: a list whose issuer is written as a PrintableString,
+// or in other case, is the issuer of a certificate whose issuer is a
+// UTF8String (Rony, 13/12/2026: compared as bytes, such a list was not
+// used, and the certificate it revoked was accepted).
+static bool canonText(const DerPart &v, std::string &out)
+{
+    std::string s = v.value();
+    switch (v.tag)
+    {
+        case 0x0C: case 0x13: case 0x16: case 0x1A: break;
+        case 0x14: s = utf8From(s, 1); break;
+        case 0x1E: s = utf8From(s, 2); break;
+        case 0x1C: s = utf8From(s, 4); break;
+        default: return false;
+    }
+    auto space = [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    out.clear();
+    size_t i = 0, n = s.size();
+    while (i < n && space(s[i]))
+    {
+        i++;
+    }
+    while (n > i && space(s[n - 1]))
+    {
+        n--;
+    }
+    for (; i < n; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (space(c))
+        {
+            while (i + 1 < n && space(s[i + 1]))
+            {
+                i++;
+            }
+            out += ' ';
+        }
+        else
+        {
+            out += (char)(c < 0x80 ? tolower(c) : c);
+        }
+    }
+    return true;
+}
+
+// The key of the attributes between p and end (one RDN's), in any order:
+// false if they are not attributes.
+static bool rdnKey(const unsigned char *p, const unsigned char *end, std::string &key)
+{
+    std::vector<std::string> avas;
+    while (p < end)
+    {
+        DerPart pair;
+        std::vector<DerPart> av;
+        if (!derNext(p, end, pair) || pair.tag != 0x30 || !derInside(pair, av) || av.size() != 2 || av[0].tag != 0x06)
+        {
+            return false;
+        }
+        std::string text, one = hexOf(av[0].value()) + "=";
+        if (canonText(av[1], text))
+        {
+            one += "s" + text;
+        }
+        else
+        {
+            one += "t" + hexOf(av[1].bytes());
+        }
+        avas.push_back(one);
+    }
+    std::sort(avas.begin(), avas.end());
+    key = "{";
+    for (const std::string &a : avas)
+    {
+        key += std::to_string(a.size()) + ":" + a;
+    }
+    key += "}";
+    return true;
+}
+
+// A Name's key (its DER): see canonText. A Name that cannot be read is its
+// bytes.
+static std::string nameKey(const std::string &der)
+{
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart name;
+    std::vector<DerPart> sets;
+    if (!derNext(p, end, name) || name.tag != 0x30 || p != end || !derInside(name, sets))
+    {
+        return "#" + hexOf(der);
+    }
+    std::string key = "N";
+    for (const DerPart &set : sets)
+    {
+        std::string one;
+        if (set.tag != 0x31 || !rdnKey(set.v, set.v + set.n, one))
+        {
+            return "#" + hexOf(der);
+        }
+        key += one;
+    }
+    return key;
+}
+
+// A GeneralName's key: a directoryName ([4]) by its Name's key, any other
+// kind (a URI, say) by its bytes.
+static std::string generalNameKey(const std::string &der)
+{
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart g, n;
+    if (derNext(p, end, g) && g.tag == 0xA4)
+    {
+        const unsigned char *q = g.v, *qend = g.v + g.n;
+        if (derNext(q, qend, n) && n.tag == 0x30)
+        {
+            return "D" + nameKey(n.bytes());
+        }
+    }
+    return "G" + hexOf(der);
+}
+
 // A distribution point (of a certificate's CRL distribution points, or a
 // list's issuing distribution point): its full names (each GeneralName's
-// DER), or the name relative to its CRL issuer (DER), the reasons it is for
-// (bits of ReasonFlags, 0: all), and its CRL issuers (GeneralName's DER).
+// key), or the name relative to its CRL issuer (the RDN's key), the
+// reasons it is for (bits of ReasonFlags, 0: all), and its CRL issuers
+// (GeneralName's keys).
 struct DistPoint
 {
     std::vector<std::string> names;
@@ -2752,13 +2881,16 @@ static bool distPointName(const DerPart &d, DistPoint &dp)
         }
         for (const DerPart &n : names)
         {
-            dp.names.push_back(n.bytes());
+            dp.names.push_back(generalNameKey(n.bytes()));
         }
         return true;
     }
     if (choice[0].tag == 0xA1)
     {
-        dp.relative = choice[0].value();
+        if (!rdnKey(choice[0].v, choice[0].v + choice[0].n, dp.relative))
+        {
+            dp.relative = "#" + hexOf(choice[0].value());
+        }
         return true;
     }
     return false;
@@ -2771,6 +2903,8 @@ struct CertFacts
     std::string der;
     std::string tbsIssuer;           // Names, as DER
     std::string subject;
+    std::string issuerKey;           // their keys (nameKey)
+    std::string subjectKey;
     std::string serial;              // as Certificate~serial
     bool isCA = false;
     bool hasKeyUsage = false;
@@ -2800,6 +2934,8 @@ static CertFacts certFacts(const std::string &der)
     c.serial = serialHex(items[i]);
     c.tbsIssuer = items[i + 2].bytes();
     c.subject = items[i + 4].bytes();
+    c.issuerKey = nameKey(c.tbsIssuer);
+    c.subjectKey = nameKey(c.subject);
     for (size_t j = i + 6; j < items.size(); j++)
     {
         if (items[j].tag != 0xA3)
@@ -2876,7 +3012,7 @@ static CertFacts certFacts(const std::string &der)
                             {
                                 for (const DerPart &n : names)
                                 {
-                                    dp.crlIssuers.push_back(n.bytes());
+                                    dp.crlIssuers.push_back(generalNameKey(n.bytes()));
                                 }
                             }
                         }
@@ -2909,12 +3045,13 @@ static std::string directoryNameOf(const std::string &generalName)
     return n.bytes();
 }
 
-// One entry of a list: whose certificate (its issuer's Name, "" for the
-// list's own issuer; then its serial as serialKey), when and why it was
+// One entry of a list: whose certificate (its issuer's Name's key, "" for
+// the list's own issuer; then its serial as serialKey), when and why it was
 // revoked, from when the key is held compromised.
 struct CrlEntry
 {
     std::string issuer;
+    std::string issuerName;           // that Name's DER, as the list writes it ("" for the list's own issuer)
     std::string serial;               // as the list writes it (Certificate~serial's way)
     size_t skip = 0;                  // its zeros before the first other digit: serialKey is the rest
     std::string date;                 // GeneralizedTime's text
@@ -2951,6 +3088,7 @@ struct Crl
     std::string der;
     std::string tbs;                  // what is signed
     std::string issuer;               // Name, DER
+    std::string issuerKey;            // its key (nameKey)
     long long thisUpdate = 0;
     std::string thisUpdateText;
     bool hasNext = false;
@@ -2960,7 +3098,7 @@ struct Crl
     bool delta = false;
     std::string deltaBase;            // deltaCRLIndicator's base number, hexadecimal
     bool hasIdp = false;
-    std::string idp;                  // the issuing distribution point's DER (its scope, compared whole)
+    std::string idp;                  // its scope: the issuing distribution point's, as keys ("" if none)
     DistPoint idpPoint;
     bool onlyUser = false, onlyCA = false, onlyAttr = false, indirect = false;
     unsigned someReasons = 0;
@@ -2971,11 +3109,12 @@ struct Crl
     std::map<std::string, int> signedWith;
 };
 
-// The entry for a certificate of issuer (Name DER) and serial; nullptr if none.
-static const CrlEntry *crlFind(const Crl &l, const std::string &issuer, const std::string &serial)
+// The entry for a certificate of issuer (its Name's key) and serial; nullptr
+// if none.
+static const CrlEntry *crlFind(const Crl &l, const std::string &issuerKey, const std::string &serial)
 {
     CrlEntry want;
-    want.issuer = issuer == l.issuer ? std::string() : issuer;
+    want.issuer = issuerKey == l.issuerKey ? std::string() : issuerKey;
     want.serial = serialKey(serial);
     want.skip = 0;
     auto it = std::lower_bound(l.entries.begin(), l.entries.end(), want, entryBefore);
@@ -3017,6 +3156,7 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
         return false;
     }
     l.issuer = items[i + 1].bytes();
+    l.issuerKey = nameKey(l.issuer);
     if (!derTimeOf(items[i + 2], l.thisUpdate, l.thisUpdateText))
     {
         return false;
@@ -3081,7 +3221,6 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
             else if (oid == "551D1C" && val.tag == 0x30)         // issuingDistributionPoint
             {
                 l.hasIdp = true;
-                l.idp = val.bytes();
                 std::vector<DerPart> f;
                 if (!derInside(val, f))
                 {
@@ -3100,6 +3239,14 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
                         case 0x85: l.onlyAttr = yes; break;
                         default: break;
                     }
+                }
+                // the scope, for a delta's complete list: what the issuing
+                // distribution point says, its names by their keys
+                l.idp = std::string("I") + (l.onlyUser ? "u" : "") + (l.onlyCA ? "c" : "") + (l.onlyAttr ? "a" : "")
+                        + (l.indirect ? "i" : "") + std::to_string(l.someReasons) + "|" + l.idpPoint.relative;
+                for (const std::string &n : l.idpPoint.names)
+                {
+                    l.idp += "|" + std::to_string(n.size()) + ":" + n;
                 }
             }
             else if (oid == "551D2E")                            // freshestCRL
@@ -3122,7 +3269,7 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
             return o.n == 3 && memcmp(o.v, want, 3) == 0;
         };
         const unsigned char *q = revoked->v, *qend = revoked->v + revoked->n;
-        std::string current;                  // the issuer of the entries (indirect lists)
+        std::string current, currentName;     // the issuer of the entries (indirect lists): key, DER
         l.entries.reserve(revoked->n / 32);
         while (q < qend)
         {
@@ -3193,7 +3340,9 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
                                 std::string d = directoryNameOf(n.bytes());
                                 if (!d.empty())
                                 {
-                                    current = d == l.issuer ? std::string() : d;
+                                    std::string k = nameKey(d);
+                                    current = k == l.issuerKey ? std::string() : k;
+                                    currentName = current.empty() ? std::string() : d;
                                     break;
                                 }
                             }
@@ -3202,6 +3351,7 @@ static bool crlRead(const std::string &der, Crl &l, std::string &why)
                 }
             }
             x.issuer = current;
+            x.issuerName = currentName;
         }
     }
     std::sort(l.entries.begin(), l.entries.end(), entryBefore);
@@ -3310,10 +3460,10 @@ static bool shareName(const std::vector<std::string> &a, const std::vector<std::
     return false;
 }
 
-// A certificate of the indirect list's issuer (Name) that may sign lists and
-// chains, signature by signature, to a certificate of chain (at most eight
-// steps): among chain and rs.certs. "" if there is none.
-static std::string listIssuerCert(const RevocationSet &rs, const std::vector<CertFacts> &chain, const std::string &name)
+// A certificate of the indirect list's issuer (its Name's key) that may sign
+// lists and chains, signature by signature, to a certificate of chain (at
+// most eight steps): among chain and rs.certs. "" if there is none.
+static std::string listIssuerCert(const RevocationSet &rs, const std::vector<CertFacts> &chain, const std::string &nameKey)
 {
     std::vector<CertFacts> pool(chain.begin(), chain.end());
     for (const std::string &d : rs.certs)
@@ -3337,7 +3487,7 @@ static std::string listIssuerCert(const RevocationSet &rs, const std::vector<Cer
     };
     for (const CertFacts &k : pool)
     {
-        if (k.subject != name || (k.hasKeyUsage && !k.crlSign))
+        if (k.subjectKey != nameKey || (k.hasKeyUsage && !k.crlSign))
         {
             continue;
         }
@@ -3351,7 +3501,7 @@ static std::string listIssuerCert(const RevocationSet &rs, const std::vector<Cer
             const CertFacts *up = nullptr;
             for (const CertFacts &p : pool)
             {
-                if (p.subject == at->tbsIssuer && p.der != at->der && signedBy(at->der, false, p.der))
+                if (p.subjectKey == at->issuerKey && p.der != at->der && signedBy(at->der, false, p.der))
                 {
                     up = &p;
                     break;
@@ -3379,7 +3529,7 @@ static bool listCovers(const RevocationSet &rs, const std::vector<CertFacts> &ch
     }
     // whose list it is: the certificate's issuer, or (indirect) the CRL
     // issuer one of its distribution points names
-    bool byIssuer = l.issuer == c.tbsIssuer;
+    bool byIssuer = l.issuerKey == c.issuerKey;
     const DistPoint *through = nullptr;           // the distribution point naming l's issuer
     if (l.indirect)
     {
@@ -3387,7 +3537,7 @@ static bool listCovers(const RevocationSet &rs, const std::vector<CertFacts> &ch
         {
             for (const std::string &n : dp.crlIssuers)
             {
-                if (directoryNameOf(n) == l.issuer)
+                if (n == "D" + l.issuerKey)
                 {
                     through = &dp;
                 }
@@ -3417,13 +3567,13 @@ static bool listCovers(const RevocationSet &rs, const std::vector<CertFacts> &ch
             return false;
         }
     }
-    if (byIssuer && issuer.subject == l.issuer)
+    if (byIssuer && issuer.subjectKey == l.issuerKey)
     {
         issuerDer = issuer.der;
     }
     else
     {
-        issuerDer = listIssuerCert(rs, chain, l.issuer);
+        issuerDer = listIssuerCert(rs, chain, l.issuerKey);
     }
     return true;
 }
@@ -3506,7 +3656,8 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
             std::string who = nameText(l.issuer);
             if (issuerDer.empty())
             {
-                return listError(why, "revocation list is not valid: " + who + ": no certificate of its issuer");
+                return listError(why, "revocation list is not valid: " + who + ": no certificate of its issuer; trust "
+                                      + who + "'s certificate, or put it in the list's file");
             }
             CertFacts signer = certFacts(issuerDer);
             if (signer.hasKeyUsage && !signer.crlSign)
@@ -3542,7 +3693,7 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
                 return false;
             }
             bases.push_back(&l);
-            const CrlEntry *e = crlFind(l, c.tbsIssuer, c.serial);
+            const CrlEntry *e = crlFind(l, c.issuerKey, c.serial);
             if (e != nullptr && e->reason != 8 && found == nullptr)
             {
                 found = e;
@@ -3556,14 +3707,16 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
             {
                 continue;
             }
-            // a complete list of its issuer and scope, new enough; and,
-            // as RFC 5280 6.3.3 (c) says, the certificate or that list
-            // names where the deltas are (freshestCRL)
+            // a complete list of its issuer and scope, new enough. Whether
+            // the certificate or that list names where the deltas are
+            // (freshestCRL, RFC 5280 6.3.3 (c)) does not matter: that is
+            // how a client finds deltas, and a delta the program gave has
+            // been found (Rony, 13/12/2026: ignoring it would accept a
+            // certificate the program's own lists revoke)
             bool based = false;
             for (Crl *b : bases)
             {
-                if (b->issuer == d.issuer && b->idp == d.idp && numberAtLeast(b->number, d.deltaBase)
-                    && (b->freshest || c.freshest))
+                if (b->issuerKey == d.issuerKey && b->idp == d.idp && numberAtLeast(b->number, d.deltaBase))
                 {
                     based = true;
                 }
@@ -3576,7 +3729,7 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
             {
                 return false;
             }
-            const CrlEntry *e = crlFind(d, c.tbsIssuer, c.serial);
+            const CrlEntry *e = crlFind(d, c.issuerKey, c.serial);
             if (e == nullptr)
             {
                 continue;
@@ -3632,7 +3785,7 @@ RexxMethod2(RexxObjectPtr, crl_entry, CSELF, cself, CSTRING, serial)
     {
         return context->Nil();
     }
-    const CrlEntry *e = crlFind(*l, l->issuer, serial);
+    const CrlEntry *e = crlFind(*l, l->issuerKey, serial);
     if (e == nullptr && l->indirect)
     {
         std::string key = serialKey(serial);
@@ -3655,7 +3808,7 @@ RexxMethod2(RexxObjectPtr, crl_entry, CSELF, cself, CSTRING, serial)
     context->ArrayAppendString(r, e->date.data(), e->date.size());
     context->ArrayAppendString(r, reason.data(), reason.size());
     context->ArrayAppendString(r, e->invalidity.data(), e->invalidity.size());
-    context->ArrayAppendString(r, e->issuer.data(), e->issuer.size());
+    context->ArrayAppendString(r, e->issuerName.data(), e->issuerName.size());
     return r;
 }
 
@@ -3664,6 +3817,53 @@ RexxMethod1(size_t, crl_count, CSELF, cself)
 {
     std::shared_ptr<Crl> l = crlOf(cself);
     return l ? l->entries.size() : 0;
+}
+
+// nSigner(certs): checks the list's signature with the certificates of its
+// issuer among certs (DER strings), when the list is given (Rony's (d),
+// 13/12/2026): "" if one verifies it, or there is none (the handshake will
+// look for one in the chain); else why the list cannot be used.
+RexxMethod2(RexxStringObject, crl_signer, CSELF, cself, RexxArrayObject, certs)
+{
+    std::shared_ptr<Crl> l = crlOf(cself);
+#ifndef _WIN32
+    if (l && !opensslHere())
+    {
+        l.reset();                         // nothing to check it with yet
+    }
+#endif
+    bool seen = false, signer = false;
+    size_t count = l ? context->ArrayItems(certs) : 0;
+    for (size_t i = 1; i <= count; i++)
+    {
+        RexxObjectPtr o = context->ArrayAt(certs, i);
+        if (o == NULLOBJECT || !context->IsString(o))
+        {
+            continue;
+        }
+        CertFacts f = certFacts(std::string(context->StringData((RexxStringObject)o),
+                                            context->StringLength((RexxStringObject)o)));
+        if (!f.ok || f.subjectKey != l->issuerKey)
+        {
+            continue;
+        }
+        seen = true;
+        if (f.hasKeyUsage && !f.crlSign)
+        {
+            continue;
+        }
+        signer = true;
+        if (crlSignedBy(*l, f.der))
+        {
+            return context->NullString();
+        }
+    }
+    if (!seen)
+    {
+        return context->NullString();
+    }
+    return context->String(signer ? "its signature does not verify"
+                                  : "its issuer's certificate is not for signing revocation lists");
 }
 
 // nFree (uninit).
@@ -17919,6 +18119,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(dtls_server_renew, dtls_server_renew),
     REXX_METHOD(crl_entry,       crl_entry),
     REXX_METHOD(crl_count,       crl_count),
+    REXX_METHOD(crl_signer,      crl_signer),
     REXX_METHOD(crl_free,        crl_free),
     REXX_METHOD(tls_check_identity, tls_check_identity),
     REXX_METHOD(tls_load_certificates, tls_load_certificates),

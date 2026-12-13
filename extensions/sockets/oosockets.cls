@@ -2180,8 +2180,9 @@ halted:
     the condition's additional items 6 to 10); so does a list that covers
     a certificate and has expired, or whose signature does not verify. May
     be called more than once. Returns the TLSOptions. A file that cannot
-    be used, or a list that has already expired, is a SYNTAX condition,
-    48.4. */
+    be used, a list that has already expired, or a list whose issuer's
+    certificate is already there (in the list's file, or trusted before)
+    and does not verify its signature, is a SYNTAX condition, 48.4. */
 ::method revocationList
   expose lists version
   use strict arg source
@@ -2189,11 +2190,14 @@ halted:
   if source~isA(.RevocationList) then do
     if source~expired then
       raise syntax 48.4 array("cannot use the revocation list of" source~issuer": it expired on" utcText(source~nextUpdate), "", 0, "", "TLS")
+    why = source~signerProblem(self~trusted)
+    if why \== "" then
+      raise syntax 48.4 array("cannot use the revocation list of" source~issuer":" why, "", 0, "", "TLS")
     e~file = .nil; e~lists = .array~of(source); e~certificates = .array~new
   end
   else do
     e~file = source~string
-    why = listsRead(e)
+    why = listsRead(e, self~trusted)
     if why \== "" then
       raise syntax 48.4 array("cannot use" e~file":" why, "", 0, "", "TLS")
   end
@@ -2266,7 +2270,7 @@ halted:
   do e over lists
     if e~file == .nil then iterate
     if fileChanged(e, now) then do
-      why = listsRead(e)
+      why = listsRead(e, self~trusted)
       if why == "" then version += 1
       else call fileRefused e, why
     end
@@ -2585,6 +2589,14 @@ notOne:
 ::method nEntry private external "LIBRARY oosockets crl_entry"
 ::method nCount private external "LIBRARY oosockets crl_count"
 ::method nFree  private external "LIBRARY oosockets crl_free"
+::method nSigner private external "LIBRARY oosockets crl_signer"
+
+-- Why the list cannot be used with these certificates (DER strings): its
+-- issuer's among them do not verify its signature, or may not sign lists;
+-- "" if one verifies it, or none is its issuer's.
+::method signerProblem package
+  use arg certs
+  return self~nSigner(certs)
 
 /** read(file) (class method): the first revocation list in file (DER, or
     PEM: "X509 CRL"). A file that cannot be read, or has no list, is a
@@ -6501,9 +6513,11 @@ halted:
 
 -- The revocation lists (and certificates) in e's file, into e: "" if it
 -- can be used, else why not (e unchanged). A list that has expired cannot
--- be used, unless e~any.
+-- be used, unless e~any; nor, when trusted (the certificates trusted, DER
+-- strings) is given, one whose issuer's certificate is there, in trusted
+-- or in the file, and does not verify its signature (Rony, 13/12/2026).
 ::routine listsRead
-  use arg e
+  use arg e, trusted = .nil
   bytes = fileBytes(e~file)
   if bytes[1] \== "OK" then return bytes[2]
   data = bytes[2]
@@ -6529,6 +6543,16 @@ halted:
     end
   end
   if found~items == 0 then return "no revocation list in the file"
+  if trusted \== .nil then do
+    pool = certs~copy
+    do c over trusted
+      pool~append(c)
+    end
+    do l over found
+      why = l~signerProblem(pool)
+      if why \== "" then return "the revocation list of" l~issuer "is not valid:" why
+    end
+  end
   e~lists = found; e~certificates = certs
   call fileRead e
   return ""
