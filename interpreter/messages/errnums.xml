@@ -3961,6 +3961,18 @@ Say Enter A, B, or C
 <para>Object variable <emphasis role="italic">variable</emphasis> must be an instance of the <emphasis role="italic">class</emphasis> class.</para>
 </listitem>
 </varlistentry>
+<varlistentry>
+<term>988</term>
+<listitem>
+<para>Method argument <emphasis role="italic">argument</emphasis> contains a collection that contains itself.</para>
+</listitem>
+</varlistentry>
+<varlistentry>
+<term>989</term>
+<listitem>
+<para>Method argument <emphasis role="italic">argument</emphasis> must be <emphasis role="italic">description</emphasis>; found "<emphasis role="italic">value</emphasis>".</para>
+</listitem>
+</varlistentry>
 </variablelist>
 </section>
 <section id="ERR97">

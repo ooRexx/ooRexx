@@ -640,6 +640,8 @@
 #define Rexx_Error_Incorrect_method_variable_name                         93985
 #define Rexx_Error_Incorrect_method_error_number                          93986
 #define Rexx_Error_Incorrect_method_object_variable                       93987
+#define Rexx_Error_Incorrect_method_collection_contains_itself            93988
+#define Rexx_Error_Incorrect_method_argument_must_be                      93989
 #define Rexx_Error_No_method                                              97000
 #define Rexx_Error_No_method_name                                         97001
 #define Rexx_Error_No_method_private                                      97002
