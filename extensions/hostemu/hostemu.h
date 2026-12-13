@@ -99,6 +99,7 @@ typedef struct _EXECIO_OPTIONS
    bool fRW;                        /* DISKR or DISKW                 */
    char aFilename [1024];           /* ddname (filename)              */
    char aStem [251];                /* stem variable name             */
+   bool fStemTooLong;               /* STEM name does not fit in aStem */
    bool fFinis;                     /* FINIS option                   */
    long lStartRcd;                  /* start record number            */
    long lDirection;                 /* FIFO, LIFO or SKIP option      */

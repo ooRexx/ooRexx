@@ -1552,20 +1552,24 @@ yyreduce:
 
 /* Line 1455 of yacc.c  */
 #line 192 "..\\..\\cmdparse.ypp"
-    { strcpy (ExecIO_Options.aStem, (yyvsp[(2) - (2)].strval)); ;}
+    { /* a name that does not fit is not a valid symbol */
+                               if (strlen ((yyvsp[(2) - (2)].strval)) < sizeof (ExecIO_Options.aStem))
+                                  strcpy (ExecIO_Options.aStem, (yyvsp[(2) - (2)].strval));
+                               else
+                                  ExecIO_Options.fStemTooLong = true; ;}
     break;
 
   case 41:
 
 /* Line 1455 of yacc.c  */
-#line 197 "..\\..\\cmdparse.ypp"
+#line 201 "..\\..\\cmdparse.ypp"
     { ExecIO_Options.lDirection = 1; ;}
     break;
 
 
 
 /* Line 1455 of yacc.c  */
-#line 1569 "..\\..\\cmdparse.cpp"
+#line 1573 "..\\..\\cmdparse.cpp"
       default: break;
     }
   YY_SYMBOL_PRINT ("-> $$ =", yyr1[yyn], &yyval, &yyloc);
@@ -1777,7 +1781,7 @@ yyreturn:
 
 
 /* Line 1675 of yacc.c  */
-#line 201 "..\\..\\cmdparse.ypp"
+#line 205 "..\\..\\cmdparse.ypp"
 
 
 
@@ -1817,7 +1821,7 @@ int yylex (
          {
          if (*(prxCmd -> strptr + lCmdPtr) == '\0')
             return 0;
-         if (idx == 1024)
+         if (idx == sizeof (token) - 1)
             return 0;
          token[idx] = *(prxCmd -> strptr + lCmdPtr);
          lCmdPtr++;
@@ -1841,7 +1845,7 @@ int yylex (
       while (*(prxCmd -> strptr + lCmdPtr) != ' ' &&
        *(prxCmd -> strptr + lCmdPtr) != '\0')
          {
-         if (idx == 1024)
+         if (idx == sizeof (token) - 1)
             return 0;
          token[idx] = *(prxCmd -> strptr + lCmdPtr);
          lCmdPtr++;

@@ -282,6 +282,11 @@ RexxReturnCode RexxEntry GrxHost(PCONSTRXSTRING command,
          RexxSetTrace(GetCurrentProcessId(), GetCurrentThreadId());
          }
       else if (lStmtType == EXECIO_STMT) {
+         /* a STEM name that does not fit is not a valid variable name */
+         if (ExecIO_Options.fStemTooLong) {
+            rc = ERR_EXECIO_VAR_INVALID;
+            goto return_point;
+            }
          /* check to see if the file is already open */
          pll = Search_LL(ExecIO_Options.aFilename);
          if (pll == NULL) {

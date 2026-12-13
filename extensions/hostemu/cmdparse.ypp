@@ -189,7 +189,11 @@ skip :
    ;
 
 stem :
-      STEM CONSTANT          { strcpy (ExecIO_Options.aStem, $2); }
+      STEM CONSTANT          { /* a name that does not fit is not a valid symbol */
+                               if (strlen ($2) < sizeof (ExecIO_Options.aStem))
+                                  strcpy (ExecIO_Options.aStem, $2);
+                               else
+                                  ExecIO_Options.fStemTooLong = true; }
    ;
 
 data :
@@ -237,7 +241,7 @@ int yylex (
          {
          if (*(prxCmd -> strptr + lCmdPtr) == '\0')
             return 0;
-         if (idx == 1024)
+         if (idx == sizeof (token) - 1)
             return 0;
          token[idx] = *(prxCmd -> strptr + lCmdPtr);
          lCmdPtr++;
@@ -261,7 +265,7 @@ int yylex (
       while (*(prxCmd -> strptr + lCmdPtr) != ' ' &&
        *(prxCmd -> strptr + lCmdPtr) != '\0')
          {
-         if (idx == 1024)
+         if (idx == sizeof (token) - 1)
             return 0;
          token[idx] = *(prxCmd -> strptr + lCmdPtr);
          lCmdPtr++;
