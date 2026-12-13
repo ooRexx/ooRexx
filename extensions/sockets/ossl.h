@@ -81,7 +81,7 @@
     X(BIO_meth_set_create) X(BIO_meth_set_ctrl) X(BIO_meth_set_read) \
     X(BIO_meth_set_write) X(BIO_new) X(BIO_new_mem_buf) X(BIO_set_data) \
     X(BIO_set_flags) X(BIO_set_init) X(BIO_test_flags) \
-    X(CRYPTO_free) X(CRYPTO_get_ex_new_index) X(CRYPTO_memcmp) \
+    X(CRYPTO_free) X(CRYPTO_malloc) X(CRYPTO_get_ex_new_index) X(CRYPTO_memcmp) \
     X(DTLS_client_method) X(DTLS_server_method) X(DTLSv1_listen) \
     X(ERR_clear_error) X(ERR_error_string_n) X(ERR_get_error) \
     X(ERR_peek_last_error) X(ERR_reason_error_string) \
@@ -115,7 +115,11 @@
     X(X509_verify_cert_error_string) X(d2i_PKCS12) X(d2i_X509) X(i2d_X509) \
     X(i2d_X509_NAME) \
     X(X509_STORE_CTX_get0_chain) X(X509_verify_cert) X(X509_verify) X(X509_get0_pubkey) \
-    X(d2i_X509_CRL) X(X509_CRL_free) X(X509_CRL_verify)
+    X(d2i_X509_CRL) X(X509_CRL_free) X(X509_CRL_verify) \
+    X(EVP_sha1) X(EVP_sha384) X(EVP_sha512) \
+    X(OPENSSL_sk_new_null) X(OPENSSL_sk_push) X(OPENSSL_sk_pop_free) \
+    X(d2i_OCSP_BASICRESP) X(OCSP_BASICRESP_free) X(OCSP_basic_verify) \
+    X(d2i_OCSP_RESPONSE) X(i2d_OCSP_RESPONSE) X(OCSP_RESPONSE_free)
 
 struct OsslTable
 {
@@ -570,6 +574,19 @@ static bool osslLoad(std::string &why)
 #define X509_verify (ossl.X509_verify)
 #define X509_get0_pubkey (ossl.X509_get0_pubkey)
 #define d2i_X509_CRL (ossl.d2i_X509_CRL)
+#define EVP_sha1 (ossl.EVP_sha1)
+#define CRYPTO_malloc (ossl.CRYPTO_malloc)
+#define EVP_sha384 (ossl.EVP_sha384)
+#define EVP_sha512 (ossl.EVP_sha512)
+#define OPENSSL_sk_new_null (ossl.OPENSSL_sk_new_null)
+#define OPENSSL_sk_push (ossl.OPENSSL_sk_push)
+#define OPENSSL_sk_pop_free (ossl.OPENSSL_sk_pop_free)
+#define d2i_OCSP_BASICRESP (ossl.d2i_OCSP_BASICRESP)
+#define OCSP_BASICRESP_free (ossl.OCSP_BASICRESP_free)
+#define OCSP_basic_verify (ossl.OCSP_basic_verify)
+#define d2i_OCSP_RESPONSE (ossl.d2i_OCSP_RESPONSE)
+#define i2d_OCSP_RESPONSE (ossl.i2d_OCSP_RESPONSE)
+#define OCSP_RESPONSE_free (ossl.OCSP_RESPONSE_free)
 #define X509_CRL_free (ossl.X509_CRL_free)
 #define X509_CRL_verify (ossl.X509_CRL_verify)
 

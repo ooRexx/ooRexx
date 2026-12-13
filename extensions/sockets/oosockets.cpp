@@ -222,6 +222,12 @@ struct PeerCheck
     // ... and, for a client, the names of the authorities the server named
     // when it asked for a certificate, each as DER (acceptedIssuers).
     std::vector<std::string> issuerNames;
+    // The chain as built when the peer's certificate was accepted (its own
+    // first), and, for a client that asked for stapling, the OCSP response
+    // the server stapled for each certificate it presented ("" none; as
+    // peerDers, or shorter): stapledResponses.
+    std::vector<std::string> built;
+    std::vector<std::string> stapled;
 };
 
 static void sslPeerCertificates(SSL *ssl, std::vector<std::string> &ders);
@@ -1474,7 +1480,8 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
 /*     SecTrustEvaluateWithError; Windows, CertGetCertificateChain and        */
 /*     CertVerifyCertificateChainPolicy (both from inside the handshake, so   */
 /*     that a refused certificate ends it with an alert).                     */
-/* Revocation is not asked for (as Java and .NET by default).                 */
+/* Revocation is checked only when the program asks: lists it gives, or      */
+/* stapled OCSP responses (see "Revocation lists" and "OCSP responses").      */
 /*                                                                            */
 /* Once TLS starts, the socket is non-blocking: each SSL call is made under   */
 /* the Sock's lock, and the waiting (poll) is done outside it, so that one    */
@@ -1615,20 +1622,40 @@ struct TlsOutcome
 // they change, and keeps the last good ones); [8] the revocation lists, each
 // an array of a RevocationList and the text of its file's problem ("" if
 // none); [9] the certificates in the lists' files (issuers of indirect
-// lists). See "Revocation lists".
+// lists). See "Revocation lists". [10] ocspStapling ("none", "request",
+// "require": a client's), [11] ocspMaxAge (seconds); each certificate of [7]
+// has a fifth item, the OCSP responses to staple (DER: the certificate's,
+// then its chain's, "" where there is none; an empty array, none). See
+// "OCSP responses".
 struct TlsIdentity
 {
     std::string file;
     std::string password;
     std::string data;                  // the file's bytes as last read well (TLSOptions); "": read the file
     std::vector<std::string> names;    // lowercase; "*.example.org" for any one label
+    std::vector<std::string> staple;   // OCSP responses to staple: its own, its chain's ("" none)
 };
 
 struct RevocationSet;
 
+// Windows: why the last attempt to put a file's intermediate certificates
+// where Schannel looks for them failed, by file; none: it did not (or was
+// not made). TLSOptions~problems shows it (tls_store_problem; see
+// schIntermediates).
+static std::mutex storeProblemsMu;
+static std::map<std::string, std::string> storeProblems;
+
+// What a client asks of stapling (TLSOptions~ocspStapling, ocspMaxAge).
+struct OcspWay
+{
+    int mode = 0;                    // 0 none, 1 request, 2 require
+    long long maxAge = 86400;        // seconds, for a response without nextUpdate
+};
+
 struct TlsSettings
 {
     std::shared_ptr<RevocationSet> rev;   // nullptr: no lists, no check
+    OcspWay ocsp;
     RexxArrayObject trusted = NULLOBJECT;
     std::string minVersion = "1.2";
     std::string file;
@@ -1700,6 +1727,8 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
             id.password = parts.size() > 1 ? parts[1] : "";
             id.names = stringsOf(context, context->ArrayAt((RexxArrayObject)one, 3));
             id.data = parts.size() > 3 ? parts[3] : "";
+            id.staple = stringsOf(context, context->ArraySize((RexxArrayObject)one) >= 5
+                                               ? context->ArrayAt((RexxArrayObject)one, 5) : NULLOBJECT);
             t.ids.push_back(id);
         }
     }
@@ -1711,6 +1740,16 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
         t.ids.push_back(id);
     }
     t.rev = revocationSettings(context, a);
+    if (context->ArraySize(a) >= 11)
+    {
+        std::string stapling = text(10);
+        t.ocsp.mode = stapling == "require" ? 2 : stapling == "request" ? 1 : 0;
+        std::string age = text(11);
+        if (!age.empty())
+        {
+            t.ocsp.maxAge = atoll(age.c_str());
+        }
+    }
     return t;
 }
 
@@ -2912,6 +2951,14 @@ struct CertFacts
     bool hasCdp = false;
     std::vector<DistPoint> cdps;
     bool freshest = false;           // it names where its delta lists are (freshestCRL)
+    // For OCSP (step 2): the subject's public key (the BIT STRING's bits, as
+    // a CertID hashes them), the validity, and whether it demands stapling
+    // (TLS feature status_request, RFC 7633) or may sign OCSP responses
+    // (extKeyUsage id-kp-OCSPSigning).
+    std::string keyBits;
+    long long notBefore = 0, notAfter = 0;
+    bool mustStaple = false;
+    bool ocspSigning = false;
 };
 
 static CertFacts certFacts(const std::string &der)
@@ -2936,6 +2983,17 @@ static CertFacts certFacts(const std::string &der)
     c.subject = items[i + 4].bytes();
     c.issuerKey = nameKey(c.tbsIssuer);
     c.subjectKey = nameKey(c.subject);
+    std::vector<DerPart> validity, spki;
+    if (derInside(items[i + 3], validity) && validity.size() == 2)
+    {
+        std::string text;
+        derTimeOf(validity[0], c.notBefore, text);
+        derTimeOf(validity[1], c.notAfter, text);
+    }
+    if (derInside(items[i + 5], spki) && spki.size() == 2 && spki[1].tag == 0x03 && spki[1].n >= 1)
+    {
+        c.keyBits.assign((const char *)spki[1].v + 1, spki[1].n - 1);
+    }
     for (size_t j = i + 6; j < items.size(); j++)
     {
         if (items[j].tag != 0xA3)
@@ -2977,6 +3035,34 @@ static CertFacts certFacts(const std::string &der)
             else if (oid == "551D2E")                            // freshestCRL
             {
                 c.freshest = true;
+            }
+            else if (oid == "551D25" && val.tag == 0x30)         // extKeyUsage
+            {
+                std::vector<DerPart> uses;
+                if (derInside(val, uses))
+                {
+                    for (const DerPart &u : uses)
+                    {
+                        if (u.tag == 0x06 && hexOf(u.value()) == "2B06010505070309")   // id-kp-OCSPSigning
+                        {
+                            c.ocspSigning = true;
+                        }
+                    }
+                }
+            }
+            else if (oid == "2B06010505070118" && val.tag == 0x30)   // TLS feature (RFC 7633)
+            {
+                std::vector<DerPart> features;
+                if (derInside(val, features))
+                {
+                    for (const DerPart &f : features)
+                    {
+                        if (f.tag == 0x02 && f.n == 1 && f.v[0] == 5)          // status_request
+                        {
+                            c.mustStaple = true;
+                        }
+                    }
+                }
             }
             else if (oid == "551D1F" && val.tag == 0x30)         // cRLDistributionPoints
             {
@@ -3608,23 +3694,10 @@ static bool listError(TrustError &why, const std::string &text)
     return false;
 }
 
-// The check (see above): true if no certificate of chain (DER, the peer's
-// own first, the anchor last) is revoked by a list of rs; else false and
-// why. A list that covers one of them and cannot be used (expired, its
-// signature) fails too.
-static bool revocationCheck(const RevocationSet &rs, const std::vector<std::string> &chainDers, TrustError &why)
+// The time revocation is checked at: now, plus OOSOCKETS_TEST_CLOCK
+// (seconds, read here only, for the tests).
+static long long revocationNow()
 {
-    if (rs.lists.empty() || chainDers.size() < 2)
-    {
-        return true;
-    }
-    std::vector<CertFacts> chain;
-    for (const std::string &d : chainDers)
-    {
-        chain.push_back(certFacts(d));
-    }
-    // OOSOCKETS_TEST_CLOCK (seconds, read here only, for the tests): what is
-    // added to the time a list's nextUpdate is compared with
     long long now = (long long)time(nullptr);
     char shift[32] = "";
 #ifdef _WIN32
@@ -3641,6 +3714,25 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
     }
 #endif
     now += atoll(shift);
+    return now;
+}
+
+// The check (see above): true if no certificate of chain (DER, the peer's
+// own first, the anchor last) is revoked by a list of rs; else false and
+// why. A list that covers one of them and cannot be used (expired, its
+// signature) fails too.
+static bool revocationCheck(const RevocationSet &rs, const std::vector<std::string> &chainDers, TrustError &why)
+{
+    if (rs.lists.empty() || chainDers.size() < 2)
+    {
+        return true;
+    }
+    std::vector<CertFacts> chain;
+    for (const std::string &d : chainDers)
+    {
+        chain.push_back(certFacts(d));
+    }
+    long long now = revocationNow();
     for (size_t i = 0; i + 1 < chain.size(); i++)
     {
         const CertFacts &c = chain[i];
@@ -3753,6 +3845,460 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
     return true;
 }
 
+
+/*----------------------------------------------------------------------------*/
+/* OCSP responses (revocation, step 2: stapling; Rony, 11 and 12/12/2026)     */
+/*                                                                            */
+/* A client whose TLSOptions~ocspStapling is "request" or "require" asks the  */
+/* server for its certificate's status (status_request), and checks what it   */
+/* staples here, the same on every system: the response is read by our DER    */
+/* reader; it must be for the certificate (its CertID: the issuer's name and  */
+/* key hashed, and the serial), signed by the issuer or by a responder the    */
+/* issuer made for it (id-kp-OCSPSigning), and current (thisUpdate and        */
+/* nextUpdate, five minutes' leeway; without nextUpdate, at most ocspMaxAge   */
+/* seconds old). "revoked" fails as a list's entry does; "unknown" counts as  */
+/* no response. "require", or a certificate that demands it (must-staple,     */
+/* RFC 7633) with "request", fails without one. TLS 1.3 lets a server send    */
+/* responses for its chain too: checked the same, where OpenSSL gives them    */
+/* (3.6 on). Signatures: OpenSSL's, or CryptoAPI's on Windows.                */
+/*----------------------------------------------------------------------------*/
+
+static const char *OCSP_NONE    = "the server sent no OCSP response";
+static const char *OCSP_INVALID = "OCSP response is not valid";
+
+// One response of an OCSP response's list (SingleResponse, RFC 6960 4.2.1).
+struct OcspSingle
+{
+    std::string hashOid;             // the CertID's hash, its OID in hexadecimal
+    std::string nameHash, keyHash;
+    std::string serial;              // as Certificate~serial
+    int status = 2;                  // 0 good, 1 revoked, 2 unknown
+    std::string revokedAt;           // GeneralizedTime's text
+    int reason = -1;
+    long long thisUpdate = 0, nextUpdate = -1;
+    std::string thisText, nextText;
+};
+
+// An OCSP response, read (RFC 6960 4.2.1).
+struct OcspResp
+{
+    int status = -1;                 // responseStatus: 0 successful
+    std::string tbs;                 // tbsResponseData, as DER
+    std::string sigAlg, sig;         // the signature's algorithm and BIT STRING, as DER
+    std::string basic;               // BasicOCSPResponse, as DER
+    std::vector<std::string> certs;  // those it carries
+    std::vector<OcspSingle> singles;
+};
+
+static const char *ocspStatusName(int s)
+{
+    switch (s)
+    {
+        case 0: return "successful";
+        case 1: return "malformedRequest";
+        case 2: return "internalError";
+        case 3: return "tryLater";
+        case 5: return "sigRequired";
+        case 6: return "unauthorized";
+        default: return "unknown";
+    }
+}
+
+// Reads der; false and why if it is not an OCSP response ooSockets can use.
+static bool ocspRead(const std::string &der, OcspResp &r, std::string &why)
+{
+    why = "not an OCSP response";
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart top;
+    std::vector<DerPart> parts;
+    if (!derNext(p, end, top) || p != end || top.tag != 0x30 || !derInside(top, parts) || parts.empty()
+        || parts[0].tag != 0x0A || parts[0].n != 1)
+    {
+        return false;
+    }
+    r.status = parts[0].v[0];
+    if (r.status != 0)
+    {
+        return true;                                      // no more to read: it says only that
+    }
+    std::vector<DerPart> wrap, bytes, basic, data;
+    if (parts.size() < 2 || parts[1].tag != 0xA0 || !derInside(parts[1], wrap) || wrap.size() != 1
+        || !derInside(wrap[0], bytes) || bytes.size() != 2 || bytes[0].tag != 0x06 || bytes[1].tag != 0x04)
+    {
+        return false;
+    }
+    if (hexOf(bytes[0].value()) != "2B0601050507300101")   // id-pkix-ocsp-basic
+    {
+        why = "not a basic OCSP response";
+        return false;
+    }
+    const unsigned char *q = bytes[1].v, *qend = q + bytes[1].n;
+    DerPart b;
+    if (!derNext(q, qend, b) || q != qend || b.tag != 0x30 || !derInside(b, basic) || basic.size() < 3
+        || basic[0].tag != 0x30 || basic[1].tag != 0x30 || basic[2].tag != 0x03)
+    {
+        return false;
+    }
+    r.basic = b.bytes();
+    r.tbs = basic[0].bytes();
+    r.sigAlg = basic[1].bytes();
+    r.sig = basic[2].bytes();
+    if (basic.size() > 3 && basic[3].tag == 0xA0)
+    {
+        std::vector<DerPart> cw, cs;
+        if (derInside(basic[3], cw) && cw.size() == 1 && derInside(cw[0], cs))
+        {
+            for (const DerPart &c : cs)
+            {
+                r.certs.push_back(c.bytes());
+            }
+        }
+    }
+    if (!derInside(basic[0], data))
+    {
+        return false;
+    }
+    size_t i = !data.empty() && data[0].tag == 0xA0 ? 1 : 0;   // version
+    if (data.size() < i + 3 || (data[i].tag != 0xA1 && data[i].tag != 0xA2) || data[i + 1].tag != 0x18
+        || data[i + 2].tag != 0x30)
+    {
+        return false;
+    }
+    std::vector<DerPart> list;
+    if (!derInside(data[i + 2], list))
+    {
+        return false;
+    }
+    for (const DerPart &one : list)
+    {
+        std::vector<DerPart> f, id, alg;
+        if (one.tag != 0x30 || !derInside(one, f) || f.size() < 3 || f[0].tag != 0x30 || !derInside(f[0], id)
+            || id.size() != 4 || id[0].tag != 0x30 || !derInside(id[0], alg) || alg.empty() || alg[0].tag != 0x06
+            || id[1].tag != 0x04 || id[2].tag != 0x04 || id[3].tag != 0x02)
+        {
+            return false;
+        }
+        OcspSingle s;
+        s.hashOid = hexOf(alg[0].value());
+        s.nameHash = id[1].value();
+        s.keyHash = id[2].value();
+        s.serial = serialHex(id[3]);
+        if (f[1].tag == 0x80)
+        {
+            s.status = 0;
+        }
+        else if (f[1].tag == 0xA1)
+        {
+            s.status = 1;
+            std::vector<DerPart> info;
+            long long t;
+            if (!derInside(f[1], info) || info.empty() || !derTimeOf(info[0], t, s.revokedAt))
+            {
+                return false;
+            }
+            if (info.size() > 1 && info[1].tag == 0xA0)
+            {
+                std::vector<DerPart> rw;
+                if (derInside(info[1], rw) && rw.size() == 1 && rw[0].tag == 0x0A && rw[0].n == 1)
+                {
+                    s.reason = rw[0].v[0];
+                }
+            }
+        }
+        else if (f[1].tag == 0x82)
+        {
+            s.status = 2;
+        }
+        else
+        {
+            return false;
+        }
+        if (f[2].tag != 0x18 || !derTimeOf(f[2], s.thisUpdate, s.thisText))
+        {
+            return false;
+        }
+        if (f.size() > 3 && f[3].tag == 0xA0)
+        {
+            std::vector<DerPart> nw;
+            if (!derInside(f[3], nw) || nw.size() != 1 || !derTimeOf(nw[0], s.nextUpdate, s.nextText))
+            {
+                return false;
+            }
+        }
+        r.singles.push_back(s);
+    }
+    return true;
+}
+
+// The digest of data with the hash whose OID (in hexadecimal) is given:
+// SHA-1, SHA-256, SHA-384, SHA-512. False for another, or without the
+// means. Windows' own; elsewhere OpenSSL's.
+static bool digestOf(const std::string &oid, const std::string &data, std::string &out)
+{
+#ifdef _WIN32
+    ALG_ID alg = oid == "2B0E03021A" ? CALG_SHA1 : oid == "608648016503040201" ? CALG_SHA_256
+               : oid == "608648016503040202" ? CALG_SHA_384 : oid == "608648016503040203" ? CALG_SHA_512 : 0;
+    if (alg == 0)
+    {
+        return false;
+    }
+    BYTE md[64];
+    DWORD size = sizeof(md);
+    if (!CryptHashCertificate(0, alg, 0, (const BYTE *)data.data(), (DWORD)data.size(), md, &size))
+    {
+        return false;
+    }
+    out.assign((const char *)md, size);
+    return true;
+#else
+    if (!opensslHere())
+    {
+        return false;
+    }
+    const EVP_MD *md = oid == "2B0E03021A" ? EVP_sha1() : oid == "608648016503040201" ? EVP_sha256()
+                     : oid == "608648016503040202" ? EVP_sha384() : oid == "608648016503040203" ? EVP_sha512()
+                     : nullptr;
+    if (md == nullptr)
+    {
+        return false;
+    }
+    unsigned char buf[64];
+    unsigned int n = 0;
+    if (EVP_Digest(data.data(), data.size(), buf, &n, md, nullptr) != 1)
+    {
+        return false;
+    }
+    out.assign((const char *)buf, n);
+    return true;
+#endif
+}
+
+// The response's entry for the certificate c, issued by issuer; nullptr if
+// it has none.
+static const OcspSingle *ocspFind(const OcspResp &r, const CertFacts &c, const CertFacts &issuer)
+{
+    for (const OcspSingle &s : r.singles)
+    {
+        if (serialKey(s.serial) != serialKey(c.serial))
+        {
+            continue;
+        }
+        std::string nameHash, keyHash;
+        if (digestOf(s.hashOid, issuer.subject, nameHash) && digestOf(s.hashOid, issuer.keyBits, keyHash)
+            && nameHash == s.nameHash && keyHash == s.keyHash)
+        {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+// Whether the response's signature verifies with signer's key.
+static bool ocspSignedBy(const OcspResp &r, const std::string &signerDer)
+{
+#ifdef _WIN32
+    // what CryptoAPI checks: SEQUENCE { tbs, algorithm, signature }, as a
+    // certificate's is signed
+    std::string inner = r.tbs + r.sigAlg + r.sig;
+    std::string len;
+    size_t n = inner.size();
+    if (n < 128)
+    {
+        len.push_back((char)n);
+    }
+    else
+    {
+        std::string b;
+        while (n > 0)
+        {
+            b.insert(b.begin(), (char)(n & 0xFF));
+            n >>= 8;
+        }
+        len.push_back((char)(0x80 | b.size()));
+        len += b;
+    }
+    return signedBy(std::string(1, '\x30') + len + inner, false, signerDer);
+#else
+    if (!opensslHere())
+    {
+        return false;
+    }
+    const unsigned char *bp = (const unsigned char *)r.basic.data();
+    OCSP_BASICRESP *bs = d2i_OCSP_BASICRESP(nullptr, &bp, (long)r.basic.size());
+    const unsigned char *sp = (const unsigned char *)signerDer.data();
+    X509 *signer = d2i_X509(nullptr, &sp, (long)signerDer.size());
+    bool ok = false;
+    if (bs != nullptr && signer != nullptr)
+    {
+        OPENSSL_STACK *certs = OPENSSL_sk_new_null();
+        if (certs != nullptr && OPENSSL_sk_push(certs, signer) > 0)
+        {
+            // the signer looked for by the response's responderID among
+            // certs only; its signature checked; nothing else (our own checks)
+            ok = OCSP_basic_verify(bs, (STACK_OF(X509) *)certs, nullptr, OCSP_NOINTERN | OCSP_NOVERIFY) == 1;
+        }
+        OPENSSL_sk_free(certs);
+    }
+    if (signer != nullptr)
+    {
+        X509_free(signer);
+    }
+    if (bs != nullptr)
+    {
+        OCSP_BASICRESP_free(bs);
+    }
+    ERR_clear_error();
+    return ok;
+#endif
+}
+
+static bool ocspError(TrustError &why, const char *name, const std::string &text)
+{
+    why = TrustError();
+    why.set = true;
+    why.name = name;
+    why.text = text;
+    return false;
+}
+
+// Checks the response r for c (place in the chain), issued by issuer, at
+// now: what it says of c (0 good, 1 revoked, 2 unknown) in status; false
+// and why if it cannot be used, or says c is revoked.
+static bool ocspCheckOne(const OcspWay &w, const OcspResp &r, const CertFacts &c, const CertFacts &issuer,
+                         size_t place, long long now, int &status, TrustError &why)
+{
+    status = 2;
+    std::string subject = nameText(c.subject);
+    if (r.status != 0)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": its status is " +
+                                              ocspStatusName(r.status) + " (" + subject + ")");
+    }
+    const OcspSingle *s = ocspFind(r, c, issuer);
+    if (s == nullptr)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": it is not for " + subject +
+                                              ", serial " + c.serial);
+    }
+    bool signedOk = ocspSignedBy(r, issuer.der);
+    if (!signedOk)
+    {
+        // a responder its issuer made for OCSP (RFC 6960 4.2.2.2), current
+        for (const std::string &d : r.certs)
+        {
+            CertFacts x = certFacts(d);
+            if (x.ok && x.ocspSigning && x.issuerKey == issuer.subjectKey && x.notBefore <= now + 300
+                && now - 300 <= x.notAfter && signedBy(d, false, issuer.der) && ocspSignedBy(r, d))
+            {
+                signedOk = true;
+                break;
+            }
+        }
+    }
+    if (!signedOk)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": not signed by " +
+                                              nameText(issuer.subject) + " or a responder of its (" + subject + ")");
+    }
+    if (s->thisUpdate > now + 300)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": made in the future, " +
+                                              timeText(s->thisText) + " (" + subject + ")");
+    }
+    if (s->nextUpdate >= 0 && s->nextUpdate < now - 300)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": it expired on " +
+                                              timeText(s->nextText) + " (" + subject + ")");
+    }
+    if (s->nextUpdate < 0 && now - s->thisUpdate > w.maxAge)
+    {
+        return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": made " + timeText(s->thisText) +
+                                              ", older than ocspMaxAge (" + subject + ")");
+    }
+    status = s->status;
+    if (s->status == 1)
+    {
+        CrlEntry e;
+        e.date = s->revokedAt;
+        e.reason = s->reason;
+        revokedError(why, c, e, place);             // as a list's: CERT_REVOKED
+        return false;
+    }
+    return true;
+}
+
+// The client's check of what the server stapled: responses (DER, as they
+// came: TLS 1.2 has one, the server's; TLS 1.3 may have one for each
+// certificate it sent), against the chain as built (built: the peer's own
+// first, the anchor last). Each response is taken for the certificate it
+// names (not by its place: OpenSSL puts them one after the other). True if
+// the connection may go on; else false and why. byPresented: for each
+// certificate the peer presented (presented), its response, "" if none.
+static bool ocspCheck(const OcspWay &w, const std::vector<std::string> &presented,
+                      const std::vector<std::string> &built, const std::vector<std::string> &responses,
+                      std::vector<std::string> &byPresented, TrustError &why)
+{
+    byPresented.assign(presented.size(), std::string());
+    if (w.mode == 0 || built.empty())
+    {
+        return true;
+    }
+    long long now = revocationNow();
+    std::vector<CertFacts> chain;
+    for (const std::string &d : built)
+    {
+        chain.push_back(certFacts(d));
+    }
+    int leafStatus = -1;                                // -1: no response for it
+    for (size_t k = 0; k < responses.size(); k++)
+    {
+        OcspResp r;
+        std::string text;
+        std::string leaf = chain[0].ok ? nameText(chain[0].subject) : std::string("the server's certificate");
+        if (!ocspRead(responses[k], r, text))
+        {
+            return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": " + text + " (" + leaf + ")");
+        }
+        if (r.status != 0)
+        {
+            return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": its status is " +
+                                                  ocspStatusName(r.status) + " (" + leaf + ")");
+        }
+        size_t j = 0;
+        while (j + 1 < chain.size() && !(chain[j].ok && chain[j + 1].ok && ocspFind(r, chain[j], chain[j + 1])))
+        {
+            j++;
+        }
+        if (j + 1 >= chain.size())
+        {
+            return ocspError(why, "OCSP_INVALID", std::string(OCSP_INVALID) + ": it is not for " +
+                                                  (k == 0 && chain[0].ok ? leaf + ", serial " + chain[0].serial
+                                                                         : std::string("a certificate of the chain")));
+        }
+        int status;
+        if (!ocspCheckOne(w, r, chain[j], chain[j + 1], j + 1, now, status, why))
+        {
+            return false;
+        }
+        if (j == 0)
+        {
+            leafStatus = status;
+        }
+        for (size_t i = 0; i < presented.size(); i++)
+        {
+            if (presented[i] == built[j])
+            {
+                byPresented[i] = responses[k];
+            }
+        }
+    }
+    if (leafStatus != 0 && leafStatus != 1 && (w.mode == 2 || (chain[0].ok && chain[0].mustStaple)))
+    {
+        return ocspError(why, "OCSP_NONE", leafStatus == 2 ? std::string(OCSP_NONE) + " (its response says unknown)"
+                                                            : std::string(OCSP_NONE));
+    }
+    return true;
+}
 
 // RevocationList's native half. Its CSELF: a std::shared_ptr<Crl> on the heap
 // (deleted by nFree, at uninit).
@@ -4288,6 +4834,7 @@ struct VerifyWay
 {
     bool bySystem = false;
     std::shared_ptr<RevocationSet> rev;
+    OcspWay ocsp;                    // a client's (see "OCSP responses")
 };
 
 static void verifyWayFree(void *, void *ptr, CRYPTO_EX_DATA *, int, long, void *)
@@ -4386,6 +4933,10 @@ static int peerVerify(X509_STORE_CTX *store, void *arg)
         {
             built.push_back(derOf(sk_X509_value(chain, i)));
         }
+    }
+    if (s != nullptr)
+    {
+        s->built = built;
     }
     if (way->rev && s != nullptr && !revocationCheck(*way->rev, built, s->trust))
     {
@@ -4759,6 +5310,7 @@ struct Sch
     std::wstring target;               // the server's name (SNI); empty for an address
     std::vector<std::string> trusted;  // DER; empty: the system decides
     std::shared_ptr<RevocationSet> rev;    // the revocation lists, if any
+    OcspWay ocsp;                      // the client: stapling asked for (see "OCSP responses")
     int clientCert = 0;                // the server: as SchCred's
     std::shared_ptr<WinIdentity> identity;   // the client's own certificate, its key kept
                                        // until the handshake is over
@@ -4994,7 +5546,33 @@ static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
     {
         return false;
     }
-    return !c->rev || revocationCheck(*c->rev, built, s->trust);
+    if (c->rev && !revocationCheck(*c->rev, built, s->trust))
+    {
+        return false;
+    }
+    if (c->server || c->ocsp.mode == 0)
+    {
+        return true;
+    }
+    // Stapling (asked for with SCH_CRED_REVOCATION_CHECK_END_CERT; Schannel
+    // refuses nothing itself, measured: probes/revocation/ on branch
+    // revocation-probe): the response is the server certificate's property.
+    std::vector<std::string> responses;
+    DWORD size = 0;
+    if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, nullptr, &size) && size > 0)
+    {
+        std::string r(size, '\0');
+        if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, &r[0], &size))
+        {
+            r.resize(size);
+            responses.push_back(r);
+        }
+    }
+    std::vector<std::string> presented = { std::string((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded) };
+    std::vector<std::string> byPresented;
+    bool ok = ocspCheck(c->ocsp, presented, built, responses, byPresented, s->trust);
+    s->stapled = byPresented;
+    return ok;
 }
 
 static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<std::string> &built)
@@ -6724,6 +7302,67 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
     return attachKey(id, pkcs8, keyBlock->label == "ENCRYPTED PRIVATE KEY" ? pw.c_str() : nullptr, persist, why);
 }
 
+// Schannel builds the chain it sends (a server's, and a client's own) from
+// Windows' intermediate stores only, never from the file's (measured:
+// probes/revocation-windows/ on branch revocation-windows-probe; Rony's B,
+// 13/12/2026): the file's certificates other than its own and not
+// self-signed are added to CurrentUser\CA, where Windows keeps the
+// intermediates it fetches. It needs no administrator and confers no
+// trust; they stay there after close. If it cannot be done, the
+// connection goes on (sending the certificate alone) and TLSOptions~problems
+// says why.
+static void schIntermediates(const WinIdentity &id, const std::string &file)
+{
+    std::string problem;
+    HCERTSTORE ca = nullptr;
+    PCCERT_CONTEXT x = nullptr;
+    while ((x = CertEnumCertificatesInStore(id.store, x)) != nullptr)
+    {
+        if (id.cert != nullptr && CertCompareCertificate(X509_ASN_ENCODING, x->pCertInfo, id.cert->pCertInfo))
+        {
+            continue;
+        }
+        if (CertCompareCertificateName(X509_ASN_ENCODING, &x->pCertInfo->Subject, &x->pCertInfo->Issuer))
+        {
+            continue;                                   // a root: Schannel does not send it
+        }
+        if (ca == nullptr)
+        {
+            ca = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+                               CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG, L"CA");
+            if (ca == nullptr)
+            {
+                problem = "cannot open Windows' store CurrentUser\\CA: " + systemText((int)GetLastError());
+                CertFreeCertificateContext(x);
+                break;
+            }
+        }
+        if (!CertAddCertificateContextToStore(ca, x, CERT_STORE_ADD_USE_EXISTING, nullptr))
+        {
+            char name[256] = "";
+            CertNameToStrA(X509_ASN_ENCODING, &x->pCertInfo->Subject, CERT_X500_NAME_STR, name, sizeof(name));
+            problem = std::string("cannot add ") + name + " to Windows' store CurrentUser\\CA: " +
+                      systemText((int)GetLastError());
+            CertFreeCertificateContext(x);
+            break;
+        }
+    }
+    if (ca != nullptr)
+    {
+        CertCloseStore(ca, 0);
+    }
+    std::lock_guard<std::mutex> guard(storeProblemsMu);
+    if (problem.empty())
+    {
+        storeProblems.erase(file);
+    }
+    else
+    {
+        storeProblems[file] = "cannot use " + file + "'s intermediate certificates with Windows' own TLS: " +
+                              problem + " (it sends its own certificate alone)";
+    }
+}
+
 // A server's credentials, from the certificate and key in its file (PKCS#12
 // with its password, or PEM with both), read by Windows. One that asks its
 // clients for a certificate validates it by hand (schHandshake), with the
@@ -6741,6 +7380,7 @@ static bool schServerCredFor(RexxMethodContext *context, const TlsSettings &t, c
     {
         return false;
     }
+    schIntermediates(id, one.file);
     DWORD enabled = SP_PROT_TLS1_3_SERVER | (t.minVersion == "1.3" ? 0 : SP_PROT_TLS1_2_SERVER);
     DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_DISABLE_RECONNECTS;
     if (t.clientCert > 0)
@@ -6777,6 +7417,16 @@ static bool schServerCredFor(RexxMethodContext *context, const TlsSettings &t, c
 static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &t,
                                  std::shared_ptr<SchCred> &out, std::string &why)
 {
+    for (const TlsIdentity &one : t.ids)
+    {
+        if (!one.staple.empty() && !one.staple[0].empty())
+        {
+            // Schannel's server never staples, however its certificate is
+            // given (measured: probes/revocation/, parts 2 and 3)
+            why = "OCSP stapling needs OpenSSL";
+            return false;
+        }
+    }
     for (size_t i = 0; i < t.ids.size(); i++)
     {
         std::shared_ptr<SchCred> cred;
@@ -6809,6 +7459,11 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
                                             std::string &why)
 {
     DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+    c->ocsp = t.ocsp;
+    if (c->ocsp.mode > 0)
+    {
+        flags |= SCH_CRED_REVOCATION_CHECK_END_CERT;    // asks for stapling (status_request), refuses nothing
+    }
     if (t.ids.size() > 1)
     {
         // several (P20 (e)): chosen when the server asks (schClientChoose)
@@ -6839,6 +7494,7 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
         why = "cannot use " + t.file + ": " + why;
         return SEC_E_NO_CREDENTIALS;
     }
+    schIntermediates(*id, t.file);
     SECURITY_STATUS st = schCredentials(SECPKG_CRED_OUTBOUND, flags, enabled, id->cert, c->cred, legacyOnly);
     if (st != SEC_E_OK)
     {
@@ -6880,7 +7536,12 @@ static bool schClientChoose(Sch *c, std::string &why)
         why = "cannot use " + one.file + ": " + why;
         return false;
     }
+    schIntermediates(*id, one.file);
     DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+    if (c->ocsp.mode > 0)
+    {
+        flags |= SCH_CRED_REVOCATION_CHECK_END_CERT;
+    }
     std::shared_ptr<SchCred> cred;
     SECURITY_STATUS st = schCredentials(SECPKG_CRED_OUTBOUND, flags, c->credEnabled, id->cert, cred, c->credLegacy);
     if (st != SEC_E_OK)
@@ -6972,6 +7633,7 @@ static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, const TlsSettings
     RexxArrayObject trusted = t.trusted;
     VerifyWay *way = new VerifyWay();
     way->rev = t.rev;
+    way->ocsp = t.ocsp;
     SSL_CTX_set_ex_data(ctx, verifyWayIndex(), way);     // freed with ctx
     size_t count = context->ArrayItems(trusted);
     if (count > 0)
@@ -7012,6 +7674,72 @@ static bool useIdentity(SSL_CTX *ctx, const TlsIdentity &id, std::string &why);
 
 static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &why);
 
+// OpenSSL 3.6 on: TLS 1.3's responses for the chain ("multi-stapling").
+static bool opensslStaplesChain()
+{
+    return OpenSSL_version_num() >= 0x30600000UL;
+}
+
+// A client's status callback (it asked for stapling): what the server
+// stapled, checked (ocspCheck) once the chain has been accepted. 0 fails
+// the handshake (bad_certificate_status_response), with s->trust saying why.
+static int ocspClientStatus(SSL *ssl, void *arg)
+{
+    VerifyWay *way = (VerifyWay *)arg;
+    PeerCheck *s = (PeerCheck *)SSL_get_app_data(ssl);
+    if (way == nullptr || s == nullptr)
+    {
+        return 1;
+    }
+    std::vector<std::string> responses;
+    OPENSSL_STACK *many = nullptr;
+    long n = -1;
+    if (opensslStaplesChain())
+    {
+        n = SSL_ctrl(ssl, OOSOCKETS_SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP_EX, 0, &many);
+    }
+    if (n >= 0 && many != nullptr)
+    {
+        for (int i = 0; i < OPENSSL_sk_num(many); i++)
+        {
+            struct ocsp_response_st *r = (struct ocsp_response_st *)OPENSSL_sk_value(many, i);
+            unsigned char *der = nullptr;
+            int len = r != nullptr ? i2d_OCSP_RESPONSE(r, &der) : 0;
+            if (len > 0)
+            {
+                responses.push_back(std::string((const char *)der, (size_t)len));
+                OPENSSL_free(der);
+            }
+        }
+    }
+    else
+    {
+        unsigned char *p = nullptr;
+        long len = SSL_get_tlsext_status_ocsp_resp(ssl, &p);
+        if (len > 0 && p != nullptr)
+        {
+            responses.push_back(std::string((const char *)p, (size_t)len));
+        }
+    }
+    std::vector<std::string> presented;
+    sslPeerCertificates(ssl, presented);
+    std::vector<std::string> byPresented;
+    TrustError why;
+    bool ok = ocspCheck(way->ocsp, presented, s->built, responses, byPresented, why);
+    s->stapled = byPresented;
+    if (!ok)
+    {
+        s->trust = why;
+        return 0;
+    }
+    return 1;
+}
+
+// A server's status callback (a client asked for stapling): the responses
+// its certificate was given (TlsIdentity::staple, in CtxExtra), the
+// chain's too with OpenSSL 3.6 on (TLS 1.3 sends them); none, nothing.
+static int ocspServerStaple(SSL *ssl, void *arg);
+
 // A client's context: the server's certificate is checked (setTrust), and
 // the client's own (TLSOptions~certificate), if it has one, is there for a
 // server that asks for it; nullptr and why if that one cannot be used.
@@ -7026,6 +7754,12 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
     SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     setTrust(context, ctx, t);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    if (t.ocsp.mode > 0)
+    {
+        SSL_CTX_set_tlsext_status_type(ctx, TLSEXT_STATUSTYPE_ocsp);
+        SSL_CTX_set_tlsext_status_cb(ctx, ocspClientStatus);
+        SSL_CTX_set_tlsext_status_arg(ctx, SSL_CTX_get_ex_data(ctx, verifyWayIndex()));
+    }
     std::string alpn = alpnWire(t.protocols);
     if (!alpn.empty())
     {
@@ -7159,7 +7893,9 @@ static bool useIdentity(SSL_CTX *ctx, const TlsIdentity &id, std::string &why)
     unsigned long e = ERR_peek_last_error();
     for (size_t i = 1; ok && i < certs.size(); i++)
     {
-        SSL_CTX_add_extra_chain_cert(ctx, certs[i]);   // takes it
+        // the certificate's own chain (not the context's extra
+        // certificates): OpenSSL 3.6 staples responses for it (TLS 1.3)
+        SSL_CTX_add0_chain_cert(ctx, certs[i]);       // takes it
         certs[i] = nullptr;
     }
     ERR_clear_error();
@@ -7196,6 +7932,7 @@ struct CtxExtra
     std::vector<TlsIdentity> ids;      // [0] this context's
     std::vector<SSL_CTX *> others;     // ids[1], ids[2], ...
     std::vector<ClientIdentity> clients;   // a client's several certificates (P20 (e))
+    std::vector<std::string> staple;       // the OCSP responses its certificate staples (TlsIdentity)
     ~CtxExtra()
     {
         for (SSL_CTX *c : others)
@@ -7329,7 +8066,47 @@ static SSL_CTX *serverContextFor(RexxMethodContext *context, const TlsSettings &
     {
         SSL_CTX_set_alpn_select_cb(ctx, alpnSelect, x);
     }
+    if (!id.staple.empty() && !id.staple[0].empty())
+    {
+        x->staple = id.staple;
+        SSL_CTX_set_tlsext_status_cb(ctx, ocspServerStaple);
+        SSL_CTX_set_tlsext_status_arg(ctx, x);
+    }
     return ctx;
+}
+
+static int ocspServerStaple(SSL *ssl, void *arg)
+{
+    CtxExtra *x = (CtxExtra *)arg;
+    if (x == nullptr || x->staple.empty() || x->staple[0].empty())
+    {
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+    if (x->staple.size() > 1 && opensslStaplesChain())
+    {
+        OPENSSL_STACK *many = OPENSSL_sk_new_null();
+        if (many == nullptr)
+        {
+            return SSL_TLSEXT_ERR_NOACK;
+        }
+        for (const std::string &d : x->staple)
+        {
+            const unsigned char *p = (const unsigned char *)d.data();
+            struct ocsp_response_st *r = d.empty() ? nullptr : d2i_OCSP_RESPONSE(nullptr, &p, (long)d.size());
+            OPENSSL_sk_push(many, r);                   // a NULL where there is none
+        }
+        SSL_ctrl(ssl, OOSOCKETS_SSL_CTRL_SET_TLSEXT_STATUS_REQ_OCSP_RESP_EX, 0, many);   // SSL's now
+        return SSL_TLSEXT_ERR_OK;
+    }
+    const std::string &d = x->staple[0];
+    unsigned char *copy = (unsigned char *)OPENSSL_malloc(d.size());
+    if (copy == nullptr)
+    {
+        return SSL_TLSEXT_ERR_NOACK;
+    }
+    memcpy(copy, d.data(), d.size());
+    SSL_set_tlsext_status_ocsp_resp(ssl, copy, (long)d.size());   // SSL's now
+    return SSL_TLSEXT_ERR_OK;
 }
 
 // A server's TLS context: its first certificate's, which, with several
@@ -7727,6 +8504,43 @@ RexxMethod1(RexxArrayObject, socket_accepted_issuers, CSELF, cself)
         names = s->issuerNames;
     }
     return peerCertificatesResult(context, "OK", names);
+}
+
+// nStapled: the OCSP responses the server stapled, for each certificate it
+// presented (as nPeerCertificates' order; "" where none), as DER: none
+// unless the client asked (TLSOptions~ocspStapling). Kept from the
+// handshake on, as the peer's certificates.
+RexxMethod1(RexxArrayObject, socket_stapled, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    std::vector<std::string> ders;
+    if (s != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        ders = s->stapled;
+    }
+    return peerCertificatesResult(context, "OK", ders);
+}
+
+// OCSPResponse's nDigest(oid, data): data's digest with the hash whose OID
+// (hexadecimal) is given, as a CertID's (SHA-1, -256, -384, -512); "" for
+// another, or without the means. See digestOf.
+RexxMethod2(RexxStringObject, tls_digest, CSTRING, oid, RexxStringObject, data)
+{
+    std::string out;
+    digestOf(oid, std::string(context->StringData(data), context->StringLength(data)), out);
+    return context->NewString(out.data(), out.size());
+}
+
+// TLSOptions' nStoreProblem(file): why Windows' own TLS cannot send the
+// intermediate certificates of file (see schIntermediates); "" if it can,
+// or elsewhere.
+RexxMethod1(RexxStringObject, tls_store_problem, CSTRING, file)
+{
+    std::lock_guard<std::mutex> guard(storeProblemsMu);
+    auto it = storeProblems.find(file);
+    std::string text = it == storeProblems.end() ? std::string() : it->second;
+    return context->NewString(text.data(), text.size());
 }
 
 // Certificate's nSha256(data): "OK" and data's SHA-256 (32 bytes), for a
@@ -16018,6 +16832,19 @@ RexxMethod1(RexxArrayObject, dtls_peer_certificates, CSELF, cself)
     return peerCertificatesResult(context, status, ders);
 }
 
+// nStapled: as a TCPSocket's.
+RexxMethod1(RexxArrayObject, dtls_stapled, CSELF, cself)
+{
+    DtlsHandle *h = handleOf(cself);
+    std::vector<std::string> ders;
+    if (h != nullptr && h->conn != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(h->ep->mu);
+        ders = h->conn->stapled;
+    }
+    return peerCertificatesResult(context, "OK", ders);
+}
+
 // nAcceptedIssuers: as a TCPSocket's.
 RexxMethod1(RexxArrayObject, dtls_accepted_issuers, CSELF, cself)
 {
@@ -18114,6 +18941,10 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_peer_certificates, socket_peer_certificates),
     REXX_METHOD(socket_accepted_issuers, socket_accepted_issuers),
     REXX_METHOD(tls_sha256,      tls_sha256),
+    REXX_METHOD(tls_store_problem, tls_store_problem),
+    REXX_METHOD(socket_stapled,  socket_stapled),
+    REXX_METHOD(tls_digest,      tls_digest),
+    REXX_METHOD(dtls_stapled,    dtls_stapled),
     REXX_METHOD(server_tls,      server_tls),
     REXX_METHOD(crl_parse,       crl_parse),
     REXX_METHOD(dtls_server_renew, dtls_server_renew),

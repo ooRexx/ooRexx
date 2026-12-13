@@ -107,6 +107,7 @@
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
+::method nStapled private unguarded external "LIBRARY oosockets socket_stapled"
 ::method nAcceptedIssuers private unguarded external "LIBRARY oosockets socket_accepted_issuers"
 ::method nHandles  private unguarded external "LIBRARY oosockets sock_handles"
 ::method nDetach   private unguarded external "LIBRARY oosockets sock_detach"
@@ -1143,6 +1144,51 @@ halted:
 halted:
   raise propagate
 
+/** stapledResponse: the OCSP response the server stapled for its
+    certificate, an OCSPResponse, checked in the handshake (see
+    TLSOptions~ocspStapling); .nil if it stapled none, the client did not
+    ask, on a server's socket, and without TLS. Still there once the
+    socket is closed. */
+::method stapledResponse unguarded
+  expose name
+  signal on halt name halted
+  all = self~stapledAll
+  if all == .nil then
+    raise notready description(name) additional(self) return (.nil)
+  if all~items == 0 then return .nil
+  return all[1]
+halted:
+  raise propagate
+
+/** stapledResponses: the OCSP responses the server stapled, an Array with
+    one item for each certificate of peerCertificates, in its order: an
+    OCSPResponse, or .nil where it stapled none (TLS 1.2 staples only the
+    server's own; TLS 1.3 may staple the chain's too, which ooSockets gets
+    with OpenSSL 3.6 or later only). As stapledResponse otherwise. */
+::method stapledResponses unguarded
+  expose name
+  signal on halt name halted
+  all = self~stapledAll
+  if all == .nil then
+    raise notready description(name) additional(self) return (.array~new)
+  return all~copy
+halted:
+  raise propagate
+
+-- The responses, as OCSPResponses (made once), one per certificate of the
+-- peer's chain; .nil as peerChain.
+::method stapledAll private unguarded
+  expose tls stapledKept
+  signal on halt name halted
+  if symbol("stapledKept") == "VAR" then return stapledKept
+  if \tls then return .array~new
+  chain = self~peerChain
+  if chain == .nil then return .nil
+  stapledKept = stapledList(self~nStapled, chain~items)
+  return stapledKept
+halted:
+  raise propagate
+
 -- The peer's certificates, as Certificates (made once); .nil if the
 -- handshake of an accepted socket, made now, failed (the state says how).
 -- The native layer keeps them from the end of the handshake on, also once
@@ -2089,14 +2135,17 @@ halted:
   use strict arg
   return self~nOpenSSLVersion
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
+::method nStoreProblem private external "LIBRARY oosockets tls_store_problem"
 
 ::method init
-  expose trusts minVersion clientCertificate pins identities protocols lists version lastLook
+  expose trusts minVersion clientCertificate pins identities protocols lists version lastLook ocspStapling ocspMaxAge
   trusts = .array~new                        -- each a Directory: file, password, ders; its file's state
   minVersion = "1.2"
   clientCertificate = "none"
+  ocspStapling = "none"
+  ocspMaxAge = 86400
   pins = .array~new
-  identities = .array~new                    -- file, password, names, given, der, data; its file's state
+  identities = .array~new                    -- file, password, names, given, der, data, staples; its file's state
   protocols = .array~new
   lists = .array~new                         -- file (.nil: lists given), lists, certificates; its file's state
   version = 0                                -- one more each time what it says changes
@@ -2124,9 +2173,9 @@ halted:
   version += 1
   return self
 
-/** certificate(file [, password [, names]]): this end's certificate and
-    its private key, in file: a PKCS#12 keystore with its password (as
-    keytool makes them), or PEM with both. What a TLSServerSocket presents
+/** certificate(file [, password [, names [, response]]]): this end's
+    certificate and its private key, in file: a PKCS#12 keystore with its
+    password (as keytool makes them), or PEM with both. What a TLSServerSocket presents
     to its clients; and what a client (TLSSocket, startTLS, DTLSSocket)
     presents to a server that asks for one (mutual TLS). Returns the
     TLSOptions. A file that cannot be used is a SYNTAX condition, 48.4.
@@ -2139,10 +2188,21 @@ halted:
     several too: to a server that asks for one, it presents the first whose
     chain has one of the authorities the server names (acceptedIssuers);
     the first given when none has, or the server names none, or the system
-    does not show them (Windows' own TLS with TLS 1.3). */
+    does not show them (Windows' own TLS with TLS 1.3).
+    A server's response is what it staples (OCSP, RFC 6960) to a client
+    that asks for it (ocspStapling): a file (DER, as "openssl ocsp
+    -respout" writes it) or an OCSPResponse, for this certificate; or an
+    Array of those, the certificate's first, then one for each certificate
+    of its chain (.nil where there is none), which go to a client in TLS
+    1.3 with OpenSSL 3.6 or later (only the first otherwise). A file is
+    read again when it changes, as the others (problems). A response that
+    is not successful, is not for the certificate, or has expired, is a
+    SYNTAX condition, 48.4. Windows' own TLS cannot staple: a server with a
+    response needs OpenSSL there (OOSOCKETS_TLS=openssl), else making it is
+    48.4 "OCSP stapling needs OpenSSL". */
 ::method certificate
-  expose identities version
-  use strict arg file, password = "", names = .nil
+  expose identities version ocspMaxAge
+  use strict arg file, password = "", names = .nil, response = .nil
   file = file~string; password = password~string
   e = .directory~new
   e~file = file; e~password = password; e~given = names \== .nil
@@ -2150,6 +2210,34 @@ halted:
   why = self~identityRead(e)
   if why \== "" then
     raise syntax 48.4 array("cannot use" file":" why, "", 0, "", "TLS")
+  e~staples = .array~new
+  if response \== .nil then do
+    if response~isA(.Array) then list = response
+    else list = .array~of(response)
+    last = list~last                           -- .nil where there is none, the last aside
+    if last == .nil then last = 0
+    do i = 1 to last
+      one = list[i]
+      st = .directory~new
+      st~place = i
+      if one == .nil then do
+        st~file = .nil; st~response = .nil
+      end
+      else if one~isA(.OCSPResponse) then do
+        st~file = .nil; st~response = one
+        why = stapleProblem(one, e, i, ocspMaxAge)
+        if why \== "" then
+          raise syntax 48.4 array("cannot use" one":" why, "", 0, "", "TLS")
+      end
+      else do
+        st~file = one~string
+        why = stapleRead(st, e, ocspMaxAge)
+        if why \== "" then
+          raise syntax 48.4 array("cannot use" st~file":" why, "", 0, "", "TLS")
+      end
+      e~staples~append(st)
+    end
+  end
   identities~append(e)
   version += 1
   return self
@@ -2232,6 +2320,19 @@ halted:
       if e~hasIndex("PROBLEM"), e~problem \== "" then texts~append(e~problem)
     end
   end
+  -- the responses to staple
+  do e over identities
+    do st over e~staples
+      if st~hasIndex("PROBLEM"), st~problem \== "" then texts~append(st~problem)
+      else if st~response \== .nil, st~response~expired(self~ocspMaxAge) then
+        texts~append("cannot staple" stapleName(st)": it has expired; none is stapled")
+    end
+  end
+  -- Windows' own TLS: a certificate file whose intermediates it cannot send
+  do e over identities
+    text = self~nStoreProblem(e~file)
+    if text \== "" then texts~append(text)
+  end
   return texts
 
 -- How many times what it says has changed (its files read again): a
@@ -2265,6 +2366,14 @@ halted:
       why = self~identityRead(e)
       if why == "" then version += 1
       else call fileRefused e, why
+    end
+    do st over e~staples
+      if st~file == .nil then iterate
+      if fileChanged(st, now) then do
+        why = stapleRead(st, e, self~ocspMaxAge)
+        if why == "" then version += 1
+        else call fileRefused st, why
+      end
     end
   end
   do e over lists
@@ -2376,7 +2485,7 @@ halted:
 -- What the native layer takes (TlsSettings in oosockets.cpp): its files
 -- looked at first (refresh).
 ::method settings package
-  expose minVersion identities clientCertificate protocols lists
+  expose minVersion identities clientCertificate protocols lists ocspStapling ocspMaxAge
   self~refresh
   file = ""; password = ""
   if identities~items > 0 then do
@@ -2384,7 +2493,13 @@ halted:
   end
   ids = .array~new
   do id over identities
-    ids~append(.array~of(id~file, id~password, id~names~copy, id~data))
+    staple = .array~new                        -- an expired response is not stapled
+    do st over id~staples
+      if st~response == .nil then staple~append("")
+      else if st~response~expired(ocspMaxAge) then staple~append("")
+      else staple~append(st~response~der)
+    end
+    ids~append(.array~of(id~file, id~password, id~names~copy, id~data, staple))
   end
   listed = .array~new; certs = .array~new
   do e over lists
@@ -2397,7 +2512,47 @@ halted:
       certs~append(c)
     end
   end
-  return .array~of(self~trusted, minVersion, file, password, clientCertificate, protocols~copy, ids, listed, certs)
+  return .array~of(self~trusted, minVersion, file, password, clientCertificate, protocols~copy, ids, listed, certs, -
+                   ocspStapling, ocspMaxAge)
+
+/** ocspStapling: whether a client asks the server to staple an OCSP
+    response (RFC 6960, 6066), which says its certificate has not been
+    revoked: "none" (the default), it does not; "request", it asks, and
+    checks a response if the server sends one; "require", a server that
+    sends none fails the handshake ("the server sent no OCSP response").
+    A certificate that demands stapling (RFC 7633, "must-staple") fails
+    without one with "request" too. A response is checked by ooSockets
+    itself, the same on every system, inside the handshake: for the
+    certificate, signed by its issuer or by a responder its issuer made
+    for OCSP, current (with five minutes' leeway; see ocspMaxAge). A
+    "revoked" one fails ("certificate has been revoked: ..."; the
+    condition's additional items 6 to 10 as for revocationList); an
+    "unknown" one counts as none; one that cannot be used fails ("OCSP
+    response is not valid: ..."). In TLS 1.3 a server may staple
+    responses for its chain too: checked the same where ooSockets' OpenSSL
+    gives them (3.6 on). The client reads them with stapledResponse.
+    Nothing to a server, which staples what it is given (certificate). */
+::attribute ocspStapling get
+::attribute ocspStapling set
+  expose ocspStapling
+  use strict arg value
+  mode = value~string~lower
+  if \.array~of("none", "request", "require")~hasItem(mode) then
+    raise syntax 88.916 array("ocspStapling", '"none", "request", "require"', value)
+  ocspStapling = mode
+
+/** ocspMaxAge: how old, in seconds, an OCSP response that says nothing of
+    its next update (no nextUpdate) may be, counted from its thisUpdate:
+    86400 (a day) by default. A whole number of 1 or more. */
+::attribute ocspMaxAge get
+::attribute ocspMaxAge set
+  expose ocspMaxAge
+  use strict arg value
+  if \value~dataType("W") then
+    raise syntax 88.905 array("ocspMaxAge", value)
+  if value < 1 then
+    raise syntax 88.905 array("ocspMaxAge", value)
+  ocspMaxAge = value + 0
 
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3". */
 ::attribute minVersion get
@@ -2771,6 +2926,313 @@ notOne:
     end
   end
   return .true
+
+
+/*============================================================================*/
+/* OCSPResponse: an OCSP response (RFC 6960), read                            */
+/*============================================================================*/
+
+/* What a server staples (TLSOptions~certificate's fourth argument) and a
+   client gets (stapledResponse): what a CA's responder says of
+   certificates.
+
+     r = s~stapledResponse
+     say r~status                      -- successful
+     say r~responder                   -- CN=Example CA
+     d = r~statusOf(s~peerCertificate)
+     say d~status d~thisUpdate         -- good 2026-12-13T10:00:00.000000
+
+   Read here, in Rexx, from its bytes (DER), as Certificate, so that every
+   field reads the same on every system. A client that asks for stapling
+   checks the server's response itself, in the handshake (see
+   TLSOptions~ocspStapling).                                              */
+
+::class OCSPResponse public
+
+::method nDigest class private external "LIBRARY oosockets tls_digest"
+
+/** read(file) (class method): the response in file (DER, as "openssl ocsp
+    -respout" writes it). A file that cannot be read, or holds no response,
+    is a SYNTAX condition, 48.4. */
+::method read class
+  use strict arg file
+  bytes = fileBytes(file~string)
+  if bytes[1] \== "OK" then
+    raise syntax 48.4 array("cannot use" file":" bytes[2], "", 0, "", "TLS")
+  r = .nil
+  do
+    r = self~new(bytes[2])
+  catch syntax
+    raise syntax 48.4 array("cannot use" file": not an OCSP response", "", 0, "", "TLS")
+  end
+  return r
+
+/** new(data): the response in data, its DER bytes. What is not an OCSP
+    response is a SYNTAX condition, 88.917. */
+::method init
+  expose der status responder producedAt certificates responses
+  use strict arg data
+  der = data~string
+  status = ""; responder = ""; producedAt = .nil; certificates = .array~new; responses = .array~new
+  if \self~readAll then
+    raise syntax 88.917 array("data", "must be an OCSP response (DER)")
+
+/** Its status, the responder's answer as a whole: "successful", or
+    "malformedRequest", "internalError", "tryLater", "sigRequired",
+    "unauthorized" (then it says nothing of any certificate). */
+::attribute status get
+/** Who signed it: a distinguished name ("CN=Example CA"), or the SHA-1 of
+    its key in hexadecimal; "" if it is not successful. */
+::attribute responder get
+/** When it was signed: a .DateTime, in UTC; .nil if it is not successful. */
+::attribute producedAt get
+/** The response's bytes (DER). */
+::attribute der get
+
+/** The certificates it carries (a responder's own, when the CA lets
+    another sign for it), an Array of Certificate objects (a copy). */
+::method certificates
+  expose certificates
+  return certificates~copy
+
+/** What it says, an Array (a copy) of Directories, one per certificate it
+    speaks of: serial (hexadecimal, as Certificate's serial), status
+    ("good", "revoked", "unknown"), revokedAt (a .DateTime, .nil unless
+    revoked), reason ("keyCompromise", ...; "unspecified" if a revoked one
+    gives none; .nil unless revoked), thisUpdate and nextUpdate (.DateTime
+    objects in UTC; nextUpdate .nil if it gives none), and hashAlgorithm
+    ("SHA-1", "SHA-256", "SHA-384", "SHA-512", or the OID), issuerNameHash
+    and issuerKeyHash (hexadecimal), which say whose certificate it is. */
+::method responses
+  expose responses
+  out = .array~new
+  do d over responses
+    out~append(d~copy)
+  end
+  return out
+
+/** statusOf(certificate [, issuer]): what it says of certificate (a
+    Certificate), one of responses' Directories (a copy); .nil if it says
+    nothing of it. With issuer (the Certificate that signed it), only an
+    answer for that issuer's certificate counts; without, the serial
+    number alone. */
+::method statusOf
+  expose responses
+  use strict arg certificate, issuer = .nil
+  if \certificate~isA(.Certificate) then
+    raise syntax 88.914 array("certificate", "Certificate")
+  if issuer \== .nil, \issuer~isA(.Certificate) then
+    raise syntax 88.914 array("issuer", "Certificate")
+  want = certificate~serial~strip("L", "0")
+  if issuer \== .nil then parts = certIdParts(issuer~der)
+  do d over responses
+    if d~serial~strip("L", "0") \== want then iterate
+    if issuer \== .nil then do
+      if parts == .nil then return .nil
+      nameHash = self~class~nDigest(d~hashOid, parts[1])
+      keyHash = self~class~nDigest(d~hashOid, parts[2])
+      if nameHash~c2x \== d~issuerNameHash | keyHash~c2x \== d~issuerKeyHash then iterate
+    end
+    return d~copy
+  end
+  return .nil
+
+-- Whether it has expired for a client that takes maxAge seconds for one
+-- without nextUpdate: every answer's nextUpdate has gone (or its
+-- thisUpdate is older than maxAge). One that is not successful has.
+::method expired package
+  expose status responses
+  use arg maxAge = 86400
+  numeric digits 20                          -- microseconds since the year 1
+  if status \== "successful" | responses~items == 0 then return .true
+  now = .DateTime~new~toTimeZone(0)~fullDate
+  do d over responses
+    if d~nextUpdate \== .nil then do
+      if d~nextUpdate~fullDate >= now then return .false
+    end
+    else if now - d~thisUpdate~fullDate <= maxAge * 1000000 then return .false
+  end
+  return .true
+
+/** "OCSP response of" its responder. */
+::method string
+  expose responder status
+  if status \== "successful" then return "OCSP response:" status
+  return "OCSP response of" responder
+
+-- Reads it all (RFC 6960, 4.2.1): .false if it is not a response.
+--   OCSPResponse ::= SEQUENCE { responseStatus ENUMERATED,
+--     responseBytes [0] EXPLICIT SEQUENCE { responseType, response OCTET STRING } OPTIONAL }
+--   BasicOCSPResponse ::= SEQUENCE { tbsResponseData, signatureAlgorithm,
+--     signature, certs [0] EXPLICIT SEQUENCE OF Certificate OPTIONAL }
+--   ResponseData ::= SEQUENCE { version [0] OPTIONAL, responderID,
+--     producedAt, responses SEQUENCE OF SingleResponse, [1] extensions OPTIONAL }
+::method readAll private
+  expose der status responder producedAt certificates responses
+  t = derItem(der, 1)
+  if t == .nil then return .false
+  if t~tag \== "30" | t~next \== der~length + 1 then return .false
+  top = derItems(der, t~start, t~length)
+  if top == .nil then return .false
+  if top~items < 1 | top[1]~tag \== "0A" | top[1]~length \== 1 then return .false
+  code = top[1]~value(der)~c2d
+  names = .array~of("successful", "malformedRequest", "internalError", "tryLater", "", "sigRequired", "unauthorized")
+  if code + 1 > names~items then return .false
+  status = names[code + 1]
+  if status == "" then return .false
+  if status \== "successful" then return top~items == 1
+  if top~items \== 2 | top[2]~tag \== "A0" then return .false
+  rb = derItem(der, top[2]~start)
+  if rb == .nil then return .false
+  p = derItems(der, rb~start, rb~length)
+  if p == .nil then return .false
+  if p~items \== 2 | p[1]~tag \== "06" | p[2]~tag \== "04" then return .false
+  if p[1]~value(der)~c2x \== "2B0601050507300101" then return .false   -- id-pkix-ocsp-basic
+  b = derItem(der, p[2]~start)
+  if b == .nil then return .false
+  basic = derItems(der, b~start, b~length)
+  if basic == .nil then return .false
+  if basic~items < 3 | basic[1]~tag \== "30" then return .false
+  if basic~items > 3, basic[4]~tag == "A0" then do
+    w = derItem(der, basic[4]~start)
+    if w == .nil then return .false
+    cs = derItems(der, w~start, w~length)
+    if cs == .nil then return .false
+    do c over cs
+      x = .nil
+      do
+        x = .Certificate~new(der~substr(c~at, c~next - c~at))
+      catch syntax
+        return .false
+      end
+      certificates~append(x)
+    end
+  end
+  data = derItems(der, basic[1]~start, basic[1]~length)
+  if data == .nil then return .false
+  i = 1
+  if data~items >= 1, data[1]~tag == "A0" then i = 2      -- version
+  if data~items < i + 2 then return .false
+  id = derItem(der, data[i]~start)
+  if id == .nil then return .false
+  select case data[i]~tag
+    when "A1" then responder = distinguishedName(der, id)
+    when "A2" then responder = id~value(der)~c2x
+    otherwise return .false
+  end
+  if responder == .nil then return .false
+  if data[i + 1]~tag \== "18" then return .false
+  producedAt = derTime("18", data[i + 1]~value(der))
+  if producedAt == .nil then return .false
+  if data[i + 2]~tag \== "30" then return .false
+  list = derItems(der, data[i + 2]~start, data[i + 2]~length)
+  if list == .nil then return .false
+  do one over list
+    d = singleResponse(der, one)
+    if d == .nil then return .false
+    responses~append(d)
+  end
+  return .true
+
+-- One SingleResponse (RFC 6960, 4.2.1) as a Directory (see responses);
+-- .nil if it is not one.
+--   SingleResponse ::= SEQUENCE { certID, certStatus, thisUpdate,
+--     nextUpdate [0] EXPLICIT OPTIONAL, [1] extensions OPTIONAL }
+--   CertID ::= SEQUENCE { hashAlgorithm, issuerNameHash, issuerKeyHash, serialNumber }
+::routine singleResponse
+  use arg der, one
+  if one~tag \== "30" then return .nil
+  f = derItems(der, one~start, one~length)
+  if f == .nil then return .nil
+  if f~items < 3 | f[1]~tag \== "30" then return .nil
+  id = derItems(der, f[1]~start, f[1]~length)
+  if id == .nil then return .nil
+  if id~items \== 4 | id[1]~tag \== "30" | id[2]~tag \== "04" | id[3]~tag \== "04" | id[4]~tag \== "02" then return .nil
+  alg = derItems(der, id[1]~start, id[1]~length)
+  if alg == .nil then return .nil
+  if alg~items < 1 | alg[1]~tag \== "06" then return .nil
+  d = .directory~new
+  d~hashOid = alg[1]~value(der)~c2x
+  select case d~hashOid
+    when "2B0E03021A" then d~hashAlgorithm = "SHA-1"
+    when "608648016503040201" then d~hashAlgorithm = "SHA-256"
+    when "608648016503040202" then d~hashAlgorithm = "SHA-384"
+    when "608648016503040203" then d~hashAlgorithm = "SHA-512"
+    otherwise d~hashAlgorithm = oidText(alg[1]~value(der))
+  end
+  d~issuerNameHash = id[2]~value(der)~c2x
+  d~issuerKeyHash = id[3]~value(der)~c2x
+  d~serial = hexNumber(id[4]~value(der))
+  d~revokedAt = .nil; d~reason = .nil; d~nextUpdate = .nil
+  select case f[2]~tag
+    when "80" then d~status = "good"
+    when "82" then d~status = "unknown"
+    when "A1" then do
+      d~status = "revoked"
+      info = derItems(der, f[2]~start, f[2]~length)
+      if info == .nil then return .nil
+      if info~items < 1 | info[1]~tag \== "18" then return .nil
+      d~revokedAt = derTime("18", info[1]~value(der))
+      if d~revokedAt == .nil then return .nil
+      d~reason = "unspecified"
+      if info~items > 1, info[2]~tag == "A0" then do
+        r = derItem(der, info[2]~start)
+        if r == .nil then return .nil
+        reasons = .array~of("unspecified", "keyCompromise", "cACompromise", "affiliationChanged", "superseded", -
+                            "cessationOfOperation", "certificateHold", "", "removeFromCRL", "privilegeWithdrawn", "aACompromise")
+        n = r~value(der)~c2d
+        if n + 1 <= reasons~items, reasons[n + 1] \== "" then d~reason = reasons[n + 1]
+      end
+    end
+    otherwise return .nil
+  end
+  if f[3]~tag \== "18" then return .nil
+  d~thisUpdate = derTime("18", f[3]~value(der))
+  if d~thisUpdate == .nil then return .nil
+  if f~items > 3, f[4]~tag == "A0" then do
+    n = derItem(der, f[4]~start)
+    if n == .nil then return .nil
+    d~nextUpdate = derTime(n~tag, n~value(der))
+    if d~nextUpdate == .nil then return .nil
+  end
+  return d
+
+-- An OID's bytes in numbers ("1.2.840.113549"), as attributeName writes
+-- one it does not know.
+::routine oidText
+  use arg v
+  first = v~left(1)~c2d
+  out = first % 40 || "." || first // 40
+  n = 0
+  do i = 2 to v~length
+    b = v~subchar(i)~c2d
+    n = n * 128 + b // 128
+    if b < 128 then do
+      out = out || "." || n
+      n = 0
+    end
+  end
+  return out
+
+-- What a certificate's CertID hashes (RFC 6960, 4.1.1): its subject (the
+-- Name's DER) and its public key (the BIT STRING's bits), an Array; .nil
+-- if der is not a certificate.
+::routine certIdParts
+  use arg der
+  t = derItem(der, 1)
+  if t == .nil then return .nil
+  tbs = derItem(der, t~start)
+  if tbs == .nil then return .nil
+  items = derItems(der, tbs~start, tbs~length)
+  if items == .nil then return .nil
+  i = 1
+  if items~items >= 1, items[1]~tag == "A0" then i = 2
+  if items~items < i + 6 then return .nil
+  subject = items[i + 4]
+  spki = derItems(der, items[i + 5]~start, items[i + 5]~length)
+  if spki == .nil then return .nil
+  if spki~items \== 2 | spki[2]~tag \== "03" | spki[2]~length < 1 then return .nil
+  return .array~of(der~substr(subject~at, subject~next - subject~at), spki[2]~value(der)~substr(2))
 
 
 -- One item of DER (tag, length, value) in a string.
@@ -4496,6 +4958,7 @@ halted:
 ::method nPeek    private unguarded external "LIBRARY oosockets dtls_peek"
 ::method nInfo    private unguarded external "LIBRARY oosockets dtls_info"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets dtls_peer_certificates"
+::method nStapled private unguarded external "LIBRARY oosockets dtls_stapled"
 ::method nAcceptedIssuers private unguarded external "LIBRARY oosockets dtls_accepted_issuers"
 ::method nHandshake private unguarded external "LIBRARY oosockets dtls_handshake"
 ::method nAddress private unguarded external "LIBRARY oosockets dtls_address"
@@ -4799,6 +5262,34 @@ halted:
 halted:
   raise propagate
 
+/** stapledResponse, stapledResponses: as a TCPSocket's (a client that asked
+    for stapling: TLSOptions~ocspStapling). */
+::method stapledResponse unguarded
+  signal on halt name halted
+  all = self~stapledAll
+  if all~items == 0 then return .nil
+  return all[1]
+halted:
+  raise propagate
+
+::method stapledResponses unguarded
+  signal on halt name halted
+  return self~stapledAll~copy
+halted:
+  raise propagate
+
+::method stapledAll private unguarded
+  expose stapledKept stapledDers
+  signal on halt name halted
+  if symbol("stapledKept") == "VAR" then return stapledKept
+  chain = self~peerChain
+  self~keepPeer
+  if symbol("stapledDers") \== "VAR" then return stapledList(self~nStapled, chain~items)
+  stapledKept = stapledList(.array~of("OK", stapledDers), chain~items)
+  return stapledKept
+halted:
+  raise propagate
+
 ::method peerChain private unguarded
   expose peerDers peerChain closed receiveTimeout
   signal on halt name halted
@@ -4836,10 +5327,13 @@ halted:
   raise propagate
 
 ::method keepPeer private unguarded
-  expose peerDers closed
+  expose peerDers stapledDers closed
   if closed | peerDers \== .nil then return
   r = self~nPeerCertificates
-  if r[1] == "OK" then peerDers = r[2]
+  if r[1] == "OK" then do
+    peerDers = r[2]
+    stapledDers = self~nStapled[2]
+  end
 
 ::method localAddress unguarded
   r = self~nAddress("L")
@@ -6606,6 +7100,66 @@ halted:
   if m \== .nil then e~modified = m~fullDate
   e~removed = .false
   e~problem = "cannot use" e~file":" why "(still using the one read" e~readAt")"
+
+-- A response to staple, in st's file, read into st: "" if it can be used
+-- for the certificate of e (see stapleProblem), else why not (st
+-- unchanged).
+::routine stapleRead
+  use arg st, e, maxAge
+  bytes = fileBytes(st~file)
+  if bytes[1] \== "OK" then return bytes[2]
+  r = .nil
+  do
+    r = .OCSPResponse~new(bytes[2])
+  catch syntax
+    return "not an OCSP response"
+  end
+  why = stapleProblem(r, e, st~place, maxAge)
+  if why \== "" then return why
+  st~response = r
+  call fileRead st
+  return ""
+
+-- Why the response r cannot be stapled for the place-th certificate of
+-- e's chain (1: e's own); "" if it can: successful, for it (its serial),
+-- not expired. A response for the chain's others is checked for being
+-- successful and current only.
+::routine stapleProblem
+  use arg r, e, place, maxAge
+  if r~status \== "successful" then return "its status is" r~status
+  if place == 1 then do
+    c = .Certificate~new(e~der)
+    if r~statusOf(c) == .nil then return "it is not for" c~subject", serial" c~serial
+  end
+  if r~expired(maxAge) then return "it has expired"
+  return ""
+
+-- The responses r (a result of nStapled: DER, "" for none) as an Array of
+-- count items, OCSPResponse objects or .nil.
+::routine stapledList
+  use arg r, count
+  out = .array~new
+  do i = 1 to count
+    d = ""
+    if r[1] == "OK", i <= r[2]~items then d = r[2][i]
+    if d == "" then out[i] = .nil
+    else do
+      x = .nil
+      do
+        x = .OCSPResponse~new(d)
+      catch syntax
+        nop
+      end
+      out[i] = x
+    end
+  end
+  return out
+
+-- A response to staple, as problems names it.
+::routine stapleName
+  use arg st
+  if st~file \== .nil then return st~file
+  return "the OCSP response given"
 
 -- A result's items after the sixth (a revoked certificate's: subject,
 -- serial, reason, date, place in the chain), added to an additional array.
