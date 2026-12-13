@@ -1059,7 +1059,9 @@ if (ORX_WASM)
               ${build_extensions_rxregexp_dir}/rxregexp.cpp
               ${build_extensions_rxmath_dir}/rxmath.cpp
               ${build_extensions_hostemu_platform_dir}/hostemu.cpp
-              ${build_extensions_hostemu_dir}/cmdparse.cpp)
+              ${build_extensions_hostemu_dir}/cmdparse.cpp
+              # wasmsystem.cls's native side, in every WebAssembly build
+              ${build_extensions_dir}/platform/wasm/rxwasmsys/rxwasmsys.cpp)
   if (NOT DEFINED ORX_WASM_SYSTEM_PACKAGES)
     if (ORX_WASI)
       set (ORX_WASM_SYSTEM_PACKAGES OFF)
@@ -1922,6 +1924,12 @@ copy_build_file(rxregexp.cls     ${build_extensions_rxregexp_dir})
 copy_build_file(rxftp.cls        ${build_extensions_rxftp_dir})
 copy_build_file(csvStream.cls    ${build_extensions_csvstream_dir})
 copy_build_file(logicalwrapper.cls ${build_extensions_logicalwrapper_dir})
+if (ORX_WASM)
+   # the build and the host of a WebAssembly ooRexx (rxwasmsys, linked in)
+   copy_build_file(wasmsystem.cls ${build_extensions_dir}/platform/wasm/rxwasmsys)
+   add_custom_target(wasm_class_files ALL DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/wasmsystem.cls)
+   install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/wasmsystem.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
+endif ()
 copy_build_file(json.cls         ${build_extensions_json_dir})
 copy_build_file(json.dtd         ${build_extensions_json_dir})
 copy_build_file(json.xsd         ${build_extensions_json_dir})

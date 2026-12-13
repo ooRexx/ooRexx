@@ -171,6 +171,17 @@ const char *orxWasmLineEnd(void) __attribute__((weak));
  * marks are per thread (NULL: nothing marked).
  */
 int orxWasmOutputMark(int which, int value) __attribute__((weak));
+/**
+ * What the host says about itself, for SysVersion() and wasmsystem.cls: 1 and
+ * the answer to key in buf (possibly empty), 0 if the host has no answer for
+ * key or the answer does not fit (NULL: no answer for any key).  The keys:
+ *   "sysversion"      SysVersion(): the outermost system a program can reach
+ *                     (what native ooRexx says there, "BROWSER" in a browser)
+ *   "runtime"         what runs the module (V8, SpiderMonkey, Endive...)
+ *   "runtimeversion"  its version
+ *   "hostversion"     the version of the host that PARSE SOURCE names
+ */
+int orxWasmHostInfo(const char *key, char *buf, int size) __attribute__((weak));
 }
 
 // A host whose file names, command shell or RexxAPI daemon are its own says

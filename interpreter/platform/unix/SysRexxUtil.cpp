@@ -777,6 +777,16 @@ RexxRoutine2(int, SysMkDir, CSTRING, path, OPTIONAL_int32_t, mode)
 *************************************************************************/
 RexxRoutine0(RexxStringObject, SysVersion)
 {
+#if defined(ORX_WASM)
+    // WebAssembly: the host says what the program can reach (SysWasmHost.hpp);
+    // without an answer, what the C library's uname() says
+    char hostVersion[256];
+    if (orxWasmHostInfo != NULL && orxWasmHostInfo("sysversion", hostVersion, sizeof(hostVersion)) == 1 &&
+        hostVersion[0] != '\0')
+    {
+        return context->NewStringFromAsciiz(hostVersion);
+    }
+#endif
     struct utsname info;                 /* info structur              */
 
     if (uname(&info) < 0)

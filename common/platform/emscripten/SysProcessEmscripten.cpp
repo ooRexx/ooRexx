@@ -100,6 +100,66 @@ extern "C" const char *orxWasmPlatformName()
     return kind == 1 ? "NODE" : kind == 2 ? "BROWSER" : "EMSCRIPTEN";
 }
 
+/**
+ * What the host says about itself (orxWasmHostInfo() below): the answer, or
+ * undefined for none.  Under Node, SysVersion() is what native ooRexx says on
+ * that machine (uname()'s system name and release; "Windows" and the version
+ * on Windows); in a browser it is BROWSER, and neither the browser's version
+ * nor its engine's is given: no answer is both true and the same in every
+ * browser (navigator.userAgent can be anything, navigator.userAgentData is
+ * Chromium's), so only the engine is named, from what each one has.
+ */
+EM_JS(int, wasmHostInfo, (const char *key, char *buf, int size), {
+    var k = UTF8ToString(key);
+    var v;
+    if (typeof process === 'object' && process.versions && process.versions.node)
+    {
+        var bun = !!process.versions.bun;
+        if (k === 'sysversion')
+        {
+            if (typeof require !== 'function') return 0;
+            try
+            {
+                var os = require('os');
+                var type = os.type();
+                v = (type === 'Windows_NT' ? 'Windows' : type) + ' ' + os.release();
+            }
+            catch (e)
+            {
+                return 0;
+            }
+        }
+        else if (k === 'runtime') v = bun ? 'JavaScriptCore' : 'V8';
+        else if (k === 'runtimeversion') v = bun ? (process.versions.webkit || '') : (process.versions.v8 || '');
+        else if (k === 'hostversion') v = process.versions.node;
+    }
+    else if (typeof window === 'object' || typeof importScripts === 'function')
+    {
+        if (k === 'sysversion') v = 'BROWSER';
+        else if (k === 'runtimeversion' || k === 'hostversion') v = '';
+        else if (k === 'runtime')
+        {
+            var ua = typeof navigator === 'object' && navigator.userAgent || '';
+            if (typeof InternalError === 'function') v = 'SpiderMonkey';
+            else if (typeof navigator === 'object' && navigator.userAgentData) v = 'V8';
+            else if (/AppleWebKit/.test(ua) && !/Chrome|Chromium/.test(ua)) v = 'JavaScriptCore';
+            else if (/Chrome|Chromium/.test(ua)) v = 'V8';
+            else v = '';
+        }
+    }
+    if (typeof v !== 'string' || lengthBytesUTF8(v) >= size) return 0;
+    stringToUTF8(v, buf, size);
+    return 1;
+});
+
+/**
+ * The host function for SysVersion() and wasmsystem.cls (SysWasmHost.hpp).
+ */
+extern "C" int orxWasmHostInfo(const char *key, char *buf, int size)
+{
+    return key != NULL && buf != NULL && size > 0 ? wasmHostInfo(key, buf, size) : 0;
+}
+
 /*
  * WASM: Emscripten's libc has no passwd database (getpwnam()/getpwuid() always
  * fail), so USERID(), "cd ~user" and the like would find no user.  The link

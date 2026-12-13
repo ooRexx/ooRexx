@@ -73,7 +73,8 @@ target_link_options(rexx_exe PRIVATE
     "SHELL:--preload-file ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img@/rexx.img"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/${build_extensions_rxsock_dir}/socket.cls@/socket.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/${build_extensions_rxsock_dir}/streamsocket.cls@/streamsocket.cls"
-    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/${build_extensions_rxregexp_dir}/rxregexp.cls@/rxregexp.cls")
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/${build_extensions_rxregexp_dir}/rxregexp.cls@/rxregexp.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/platform/wasm/rxwasmsys/wasmsystem.cls@/wasmsystem.cls")
 
 # rxsock's code for Emscripten's sockets, when rxsock is in librexx
 if (ORX_WASM_SYSTEM_PACKAGES)
@@ -126,6 +127,7 @@ set(orx_node_files
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/dateparser/dateparser.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/platform/wasm/rxwasmsys/wasmsystem.cls
     # the Rexx Parser (parser.cls and its parser/ directory, below)
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser.cls
     # and its utilities, as a native installation has them in its bin
@@ -214,6 +216,7 @@ target_link_options(rexx_web PRIVATE ${orx_web_link}
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls@/usr/lib/ooRexx/logicalwrapper.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls@/usr/lib/ooRexx/csvStream.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/dateparser/dateparser.cls@/usr/lib/ooRexx/dateparser.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/platform/wasm/rxwasmsys/wasmsystem.cls@/usr/lib/ooRexx/wasmsystem.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser.cls@/usr/lib/ooRexx/parser.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/parser/parser@/usr/lib/ooRexx/parser"
     "SHELL:--preload-file ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/highlight.rex@/usr/lib/ooRexx/highlight.rex"

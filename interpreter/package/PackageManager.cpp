@@ -78,6 +78,7 @@ extern RexxPackageEntry rxsock_package_entry;
 extern RexxPackageEntry rxregexp_package_entry;
 extern RexxPackageEntry rxmath_package_entry;
 extern RexxPackageEntry hostemu_package_entry;
+extern RexxPackageEntry rxwasmsys_package_entry;
 extern RexxPackageEntry orxnixclib_package_entry;
 
 // Extension packages linked into the WASM interpreter (there is no dlopen).
@@ -93,6 +94,7 @@ const PackageManager::EmbeddedPackage PackageManager::embeddedPackages[] =
     { "rxregexp", &rxregexp_package_entry, true },
     { "rxmath",   &rxmath_package_entry,   true },
     { "hostemu",  &hostemu_package_entry,  false },
+    { "rxwasmsys", &rxwasmsys_package_entry, false },
 #if defined(ORX_WASM_RXUNIXSYS)
     { "rxunixsys", &orxnixclib_package_entry, false },
 #endif
