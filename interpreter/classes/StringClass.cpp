@@ -231,15 +231,19 @@ HashCode RexxString::getObjectHashCode()
 
     // if we have at least 4 characters, use them as binary, since that's
     // what is normally returned here.
+    // (copied, not read through a cast: the string data is not aligned
+    // for a HashCode)
     else if (getLength() >= sizeof(HashCode))
     {
-        h = *((HashCode *)getStringData());
+        memcpy(&h, getStringData(), sizeof(HashCode));
     }
     else
     {
-        // either 1 or 2 characters.  Just pick up a short value, which will
+        // a shorter string.  Just pick up a short value, which will
         // also pick up terminating null if only a single character
-        h = *((short *)getStringData());
+        short s;
+        memcpy(&s, getStringData(), sizeof(short));
+        h = s;
     }
     return h;
 }
