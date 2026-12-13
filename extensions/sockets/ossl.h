@@ -119,7 +119,9 @@
     X(EVP_sha1) X(EVP_sha384) X(EVP_sha512) \
     X(OPENSSL_sk_new_null) X(OPENSSL_sk_push) X(OPENSSL_sk_pop_free) \
     X(d2i_OCSP_BASICRESP) X(OCSP_BASICRESP_free) X(OCSP_basic_verify) \
-    X(d2i_OCSP_RESPONSE) X(i2d_OCSP_RESPONSE) X(OCSP_RESPONSE_free)
+    X(d2i_OCSP_RESPONSE) X(i2d_OCSP_RESPONSE) X(OCSP_RESPONSE_free) \
+    X(X509_STORE_CTX_set0_untrusted) X(X509_STORE_CTX_get_error) X(X509_STORE_CTX_get_current_cert) \
+    X(X509_VERIFY_PARAM_set_time)
 
 struct OsslTable
 {
@@ -589,5 +591,9 @@ static bool osslLoad(std::string &why)
 #define OCSP_RESPONSE_free (ossl.OCSP_RESPONSE_free)
 #define X509_CRL_free (ossl.X509_CRL_free)
 #define X509_CRL_verify (ossl.X509_CRL_verify)
+#define X509_STORE_CTX_set0_untrusted (ossl.X509_STORE_CTX_set0_untrusted)
+#define X509_STORE_CTX_get_error (ossl.X509_STORE_CTX_get_error)
+#define X509_STORE_CTX_get_current_cert (ossl.X509_STORE_CTX_get_current_cert)
+#define X509_VERIFY_PARAM_set_time (ossl.X509_VERIFY_PARAM_set_time)
 
 #endif // OOSOCKETS_OSSL_H

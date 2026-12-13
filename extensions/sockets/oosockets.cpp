@@ -205,6 +205,15 @@ struct TrustError
     std::vector<std::string> more;   // further items of the condition's additional (a revoked certificate's)
 };
 
+// Something that online checking, or a missing intermediate, needs fetched
+// over HTTP before the handshake can go on (revocation, step 3): what it is
+// ("OCSP", "CRL", "CERT"), where, the OCSP request (DER; "" for the others),
+// and its key: its name in the process's cache and in PeerCheck::tried.
+struct FetchJob
+{
+    std::string kind, url, body, key;
+};
+
 // Whom a TLS (or DTLS) connection must be with: the host name verified
 // (client) and why the system refused its certificate. SSL_get_app_data
 // of every SSL is one.
@@ -228,6 +237,15 @@ struct PeerCheck
     // peerDers, or shorter): stapledResponses.
     std::vector<std::string> built;
     std::vector<std::string> stapled;
+    // Online checking and missing intermediates (step 3), for one handshake
+    // (a client's): what is to be fetched before it can go on ("REVOCATION";
+    // see "Online checking"), what has been fetched or tried (by key: "" if
+    // fetched, else why not), whether the time for it is up, and why an
+    // intermediate could not be fetched (added to the error).
+    std::vector<FetchJob> fetch;
+    std::map<std::string, std::string> tried;
+    bool fetchTimeUp = false;
+    std::string intermediateWhy;
 };
 
 static void sslPeerCertificates(SSL *ssl, std::vector<std::string> &ders);
@@ -1597,7 +1615,9 @@ static BIO_METHOD *sockBioMethod()
 }
 
 // What a TLS operation came to.
-enum TlsStatus { TLS_OK, TLS_EOF, TLS_TIMEOUT, TLS_AGAIN, TLS_CLOSED, TLS_SOCKET_ERROR, TLS_SSL_ERROR };
+// TLS_FETCH: a client's handshake waits for something to be fetched (see
+// "Online checking and missing intermediates").
+enum TlsStatus { TLS_OK, TLS_EOF, TLS_TIMEOUT, TLS_AGAIN, TLS_CLOSED, TLS_SOCKET_ERROR, TLS_SSL_ERROR, TLS_FETCH };
 
 struct TlsOutcome
 {
@@ -1652,10 +1672,19 @@ struct OcspWay
     long long maxAge = 86400;        // seconds, for a response without nextUpdate
 };
 
+// What a client asks of online checking (TLSOptions~onlineRevocation) and
+// whether it fetches missing intermediates (TLSOptions~fetchIntermediates).
+struct OnlineWay
+{
+    int mode = 0;                    // 0 none, 1 soft, 2 hard
+    bool intermediates = true;
+};
+
 struct TlsSettings
 {
     std::shared_ptr<RevocationSet> rev;   // nullptr: no lists, no check
     OcspWay ocsp;
+    OnlineWay online;
     RexxArrayObject trusted = NULLOBJECT;
     std::string minVersion = "1.2";
     std::string file;
@@ -1749,6 +1778,12 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
         {
             t.ocsp.maxAge = atoll(age.c_str());
         }
+    }
+    if (context->ArraySize(a) >= 13)
+    {
+        std::string online = text(12);
+        t.online.mode = online == "hard" ? 2 : online == "soft" ? 1 : 0;
+        t.online.intermediates = text(13) != "0";
     }
     return t;
 }
@@ -2073,6 +2108,11 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             out.peerIsClient = s->peerIsClient;
             out.trust = s->trust;
             ERR_clear_error();
+        }
+        if (sslErr == SSL_ERROR_WANT_RETRY_VERIFY)
+        {
+            out.status = TLS_FETCH;
+            return out;
         }
         if (sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE)
         {
@@ -2884,7 +2924,15 @@ struct DistPoint
     std::string relative;
     unsigned reasons = 0;
     std::vector<std::string> crlIssuers;
+    std::vector<std::string> uris;   // the full names that are URIs, as written (online checking, step 3)
 };
+
+// The URI a GeneralName holds (uniformResourceIdentifier, [6]); "" if it is
+// another kind.
+static std::string generalNameUri(const DerPart &n)
+{
+    return n.tag == 0x86 ? std::string((const char *)n.v, n.n) : std::string();
+}
 
 // ReasonFlags (a BIT STRING) as bits: bit n of the string is 1 << n.
 static unsigned reasonBits(const DerPart &d)
@@ -2921,6 +2969,11 @@ static bool distPointName(const DerPart &d, DistPoint &dp)
         for (const DerPart &n : names)
         {
             dp.names.push_back(generalNameKey(n.bytes()));
+            std::string uri = generalNameUri(n);
+            if (!uri.empty())
+            {
+                dp.uris.push_back(uri);
+            }
         }
         return true;
     }
@@ -2945,6 +2998,7 @@ struct CertFacts
     std::string issuerKey;           // their keys (nameKey)
     std::string subjectKey;
     std::string serial;              // as Certificate~serial
+    std::string serialDer;           // the INTEGER, as DER (an OCSP request's)
     bool isCA = false;
     bool hasKeyUsage = false;
     bool crlSign = false;
@@ -2959,6 +3013,10 @@ struct CertFacts
     long long notBefore = 0, notAfter = 0;
     bool mustStaple = false;
     bool ocspSigning = false;
+    // For online checking and missing intermediates (step 3): the URIs of
+    // its authority information access, OCSP responders and caIssuers.
+    std::vector<std::string> ocspUris;
+    std::vector<std::string> caIssuerUris;
 };
 
 static CertFacts certFacts(const std::string &der)
@@ -2979,6 +3037,7 @@ static CertFacts certFacts(const std::string &der)
         return c;
     }
     c.serial = serialHex(items[i]);
+    c.serialDer = items[i].bytes();
     c.tbsIssuer = items[i + 2].bytes();
     c.subject = items[i + 4].bytes();
     c.issuerKey = nameKey(c.tbsIssuer);
@@ -3060,6 +3119,35 @@ static CertFacts certFacts(const std::string &der)
                         if (f.tag == 0x02 && f.n == 1 && f.v[0] == 5)          // status_request
                         {
                             c.mustStaple = true;
+                        }
+                    }
+                }
+            }
+            else if (oid == "2B06010505070101" && val.tag == 0x30)   // authorityInfoAccess
+            {
+                std::vector<DerPart> ads;
+                if (derInside(val, ads))
+                {
+                    for (const DerPart &ad : ads)
+                    {
+                        std::vector<DerPart> two;
+                        if (ad.tag != 0x30 || !derInside(ad, two) || two.size() != 2 || two[0].tag != 0x06)
+                        {
+                            continue;
+                        }
+                        std::string method = hexOf(two[0].value());
+                        std::string uri = generalNameUri(two[1]);
+                        if (uri.empty())
+                        {
+                            continue;
+                        }
+                        if (method == "2B06010505073001")         // id-ad-ocsp
+                        {
+                            c.ocspUris.push_back(uri);
+                        }
+                        else if (method == "2B06010505073002")    // id-ad-caIssuers
+                        {
+                            c.caIssuerUris.push_back(uri);
                         }
                     }
                 }
@@ -4300,6 +4388,670 @@ static bool ocspCheck(const OcspWay &w, const std::vector<std::string> &presente
     return true;
 }
 
+/*----------------------------------------------------------------------------*/
+/* Online checking and missing intermediates (revocation, step 3; Rony,      */
+/* 11 and 12/12/2026)                                                         */
+/*                                                                            */
+/* A client whose TLSOptions~onlineRevocation is "soft" or "hard" asks, for   */
+/* each certificate of the chain but the anchor that no list given and no    */
+/* response stapled speaks for, the OCSP responders its authority information */
+/* access names, then the lists its CRL distribution points name: http://    */
+/* only. A client whose TLSOptions~fetchIntermediates is on (the default)    */
+/* fetches, where OpenSSL builds the chain, an intermediate the server did    */
+/* not send from the caIssuers address of the certificate that needs it (as  */
+/* macOS and Windows do themselves).                                          */
+/*                                                                            */
+/* The fetching is oosockets.cls's (plain HTTP over a TCPSocket, the same on  */
+/* every system, with TLSOptions~onlineRevocationTimeout for one handshake's  */
+/* fetching): the check, inside the handshake, says what it needs            */
+/* (PeerCheck::fetch) and stops it (OpenSSL: SSL_set_retry_verify, a client's */
+/* only; Schannel: before our next flight); the native method answers        */
+/* "REVOCATION", the seconds left and the jobs (kind, URL, OCSP request);     */
+/* oosockets.cls fetches them, gives what it got (fetchedRecord: into the    */
+/* process's cache, or why not into PeerCheck::tried), and calls the method   */
+/* again, which runs the check again. Each source is tried once per           */
+/* handshake, in order, so it ends.                                           */
+/*                                                                            */
+/* The cache is the process's, shared by every connection: a list until its   */
+/* nextUpdate, a response until its nextUpdate (or a day after thisUpdate:    */
+/* ocspMaxAge is checked at use), an intermediate for a day.                  */
+/* .TLSOptions~clearRevocationCache empties it.                               */
+/*----------------------------------------------------------------------------*/
+
+static const char *REVOCATION_UNKNOWN = "revocation status not known";
+
+struct Fetched
+{
+    long long until = 0;
+    std::shared_ptr<Crl> crl;            // "CRL"
+    std::string ocsp;                    // "OCSP": the response, DER
+    std::vector<std::string> certs;      // "CERT": DER
+};
+
+static std::mutex fetchedMu;
+static std::map<std::string, Fetched> fetchedCache;
+
+// What the cache has for key, if it is still current.
+static bool fetchedGet(const std::string &key, Fetched &f)
+{
+    std::lock_guard<std::mutex> guard(fetchedMu);
+    auto it = fetchedCache.find(key);
+    if (it == fetchedCache.end())
+    {
+        return false;
+    }
+    if (it->second.until < revocationNow())
+    {
+        fetchedCache.erase(it);
+        return false;
+    }
+    f = it->second;
+    return true;
+}
+
+// An http:// URI (the scheme in any case): the only ones fetched.
+static bool httpUri(const std::string &u)
+{
+    if (u.size() < 8)
+    {
+        return false;
+    }
+    std::string scheme = u.substr(0, 7);
+    for (auto &ch : scheme)
+    {
+        ch = (char)tolower((unsigned char)ch);
+    }
+    return scheme == "http://";
+}
+
+// An ldap:// or ldaps:// URI: never fetched (Active Directory's usually
+// want an authenticated bind; Rony, 12/12/2026), but named in the error.
+static bool ldapUri(const std::string &u)
+{
+    std::string scheme = u.substr(0, 6);
+    for (auto &ch : scheme)
+    {
+        ch = (char)tolower((unsigned char)ch);
+    }
+    return scheme == "ldap:/" || scheme == "ldaps:";
+}
+
+// DER: tag, length, value.
+static std::string derTlv(unsigned char tag, const std::string &v)
+{
+    std::string out(1, (char)tag);
+    size_t n = v.size();
+    if (n < 128)
+    {
+        out.push_back((char)n);
+    }
+    else
+    {
+        std::string b;
+        while (n > 0)
+        {
+            b.insert(b.begin(), (char)(n & 0xFF));
+            n >>= 8;
+        }
+        out.push_back((char)(0x80 | b.size()));
+        out += b;
+    }
+    return out + v;
+}
+
+// The OCSP request for certificate c, issued by issuer (RFC 6960 4.1.1): one
+// CertID with SHA-1, as CAs' responders expect; no nonce, so that it may be
+// asked with GET and kept. "" without the means to hash.
+static std::string ocspRequest(const CertFacts &c, const CertFacts &issuer)
+{
+    std::string nameHash, keyHash;
+    if (!digestOf("2B0E03021A", issuer.subject, nameHash) || !digestOf("2B0E03021A", issuer.keyBits, keyHash)
+        || c.serialDer.empty())
+    {
+        return "";
+    }
+    std::string alg = derTlv(0x30, std::string("\x06\x05\x2B\x0E\x03\x02\x1A\x05\x00", 9));
+    std::string certId = derTlv(0x30, alg + derTlv(0x04, nameHash) + derTlv(0x04, keyHash) + c.serialDer);
+    std::string request = derTlv(0x30, certId);
+    std::string tbs = derTlv(0x30, derTlv(0x30, request));
+    return derTlv(0x30, tbs);
+}
+
+// A short-lived subscriber certificate (CA/Browser Forum's Baseline
+// Requirements, 1.6.1; checked 12/12/2026): issued from 2026-03-15, valid
+// for at most 7 days (604,800 s); from 2024-03-15, at most 10 days (864,000
+// s); the validity counts both ends (6.3.2). It needs no revocation
+// information, and with "hard" one that names none is accepted (Rony,
+// 12/12/2026).
+static bool shortLived(const CertFacts &c)
+{
+    if (c.isCA)
+    {
+        return false;
+    }
+    long long span = c.notAfter - c.notBefore + 1;
+    if (c.notBefore >= 1773532800LL)
+    {
+        return span <= 604800;
+    }
+    if (c.notBefore >= 1710460800LL)
+    {
+        return span <= 864000;
+    }
+    return false;
+}
+
+// What one source said of certificate c: 0 good, 1 revoked (why set),
+// 2 nothing usable (note: why not), 3 to be fetched (job).
+enum { SAID_GOOD, SAID_REVOKED, SAID_NOTHING, SAID_FETCH };
+
+// A source given by its key and URL: what the cache, or the handshake's
+// earlier tries, say of it; SAID_FETCH if neither has it (and the time is
+// not up).
+static int fetchState(PeerCheck *s, const std::string &key, const std::string &url, Fetched &f, std::string &note)
+{
+    if (fetchedGet(key, f))
+    {
+        return -1;                                     // the caller reads f
+    }
+    auto t = s->tried.find(key);
+    if (t != s->tried.end())
+    {
+        note = url + ": " + (t->second.empty() ? std::string("nothing usable") : t->second);
+        return SAID_NOTHING;
+    }
+    if (s->fetchTimeUp)
+    {
+        note = url + ": timed out";
+        return SAID_NOTHING;
+    }
+    return SAID_FETCH;
+}
+
+// The OCSP responder at url, for c (place in the chain), issued by issuer.
+static int onlineOcsp(PeerCheck *s, const OcspWay &ow, const std::string &url, const CertFacts &c,
+                      const CertFacts &issuer, size_t place, long long now, FetchJob &job, std::string &note,
+                      TrustError &why)
+{
+    std::string req = ocspRequest(c, issuer);
+    if (req.empty())
+    {
+        note = url + ": cannot make the request";
+        return SAID_NOTHING;
+    }
+    std::string key = "OCSP " + hexOf(req);
+    Fetched f;
+    int st = fetchState(s, key, url, f, note);
+    if (st == SAID_FETCH)
+    {
+        job.kind = "OCSP";
+        job.url = url;
+        job.body = req;
+        job.key = key;
+        return SAID_FETCH;
+    }
+    if (st != -1)
+    {
+        return st;
+    }
+    OcspResp r;
+    std::string text;
+    if (!ocspRead(f.ocsp, r, text))
+    {
+        note = url + ": " + text;
+        return SAID_NOTHING;
+    }
+    int status;
+    TrustError e;
+    if (!ocspCheckOne(ow, r, c, issuer, place, now, status, e))
+    {
+        if (e.name == "CERT_REVOKED")
+        {
+            why = e;
+            return SAID_REVOKED;
+        }
+        note = url + ": " + e.text;
+        return SAID_NOTHING;
+    }
+    if (status == 0)
+    {
+        return SAID_GOOD;
+    }
+    note = url + ": the responder does not know the certificate";
+    return SAID_NOTHING;
+}
+
+// The list at url, for c (place in the chain), issued by issuer.
+static int onlineCrl(PeerCheck *s, const std::vector<std::string> &certs, const std::string &url,
+                     const std::vector<CertFacts> &chain, size_t i, long long now, FetchJob &job, std::string &note,
+                     TrustError &why)
+{
+    std::string key = "CRL " + url;
+    Fetched f;
+    int st = fetchState(s, key, url, f, note);
+    if (st == SAID_FETCH)
+    {
+        job.kind = "CRL";
+        job.url = url;
+        job.key = key;
+        return SAID_FETCH;
+    }
+    if (st != -1)
+    {
+        return st;
+    }
+    Crl &l = *f.crl;
+    RevocationSet rs;
+    rs.certs = certs;
+    std::string issuerDer;
+    if (l.delta || !listCovers(rs, chain, l, chain[i], chain[i + 1], issuerDer))
+    {
+        note = url + ": the list is not for the certificate";
+        return SAID_NOTHING;
+    }
+    std::string who = nameText(l.issuer);
+    CertFacts signer = certFacts(issuerDer);
+    if (issuerDer.empty() || (signer.hasKeyUsage && !signer.crlSign) || !crlSignedBy(l, issuerDer))
+    {
+        note = url + ": revocation list is not valid: " + who + ": its signature does not verify";
+        return SAID_NOTHING;
+    }
+    if (l.hasNext && l.nextUpdate < now)
+    {
+        note = url + ": revocation list has expired: " + who + ", next update " + timeText(l.nextUpdateText);
+        return SAID_NOTHING;
+    }
+    const CrlEntry *e = crlFind(l, chain[i].issuerKey, chain[i].serial);
+    if (e != nullptr && e->reason != 8)              // on hold too, while it is
+    {
+        revokedError(why, chain[i], *e, i + 1);
+        return SAID_REVOKED;
+    }
+    return SAID_GOOD;
+}
+
+// Whether a response stapled (responses, DER) says c is good.
+static bool stapledGood(const OcspWay &ow, const std::vector<std::string> &responses, const CertFacts &c,
+                        const CertFacts &issuer, size_t place, long long now)
+{
+    for (const std::string &d : responses)
+    {
+        OcspResp r;
+        std::string text;
+        if (!ocspRead(d, r, text) || r.status != 0 || ocspFind(r, c, issuer) == nullptr)
+        {
+            continue;
+        }
+        int status;
+        TrustError e;
+        if (ocspCheckOne(ow, r, c, issuer, place, now, status, e) && status == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum { ONLINE_OK, ONLINE_FAIL, ONLINE_FETCH };
+
+// The check (see above), once the chain (built: the peer's own first, the
+// anchor last) has been accepted and the lists given checked: ONLINE_OK;
+// ONLINE_FAIL, with s->trust saying why; ONLINE_FETCH, with s->fetch saying
+// what. rs: the lists given (nullptr none); staples: responses the server
+// has stapled so far (TLS 1.3 and Schannel have them here; TLS 1.2's come
+// after the chain, and are checked as ever: a certificate they speak for is
+// asked online too).
+static int onlineCheck(PeerCheck *s, const OnlineWay &w, const OcspWay &ow, const RevocationSet *rs,
+                       const std::vector<std::string> &built, const std::vector<std::string> &staples)
+{
+    s->fetch.clear();
+    if (w.mode == 0 || built.size() < 2)
+    {
+        return ONLINE_OK;
+    }
+    std::vector<CertFacts> chain;
+    for (const std::string &d : built)
+    {
+        chain.push_back(certFacts(d));
+    }
+    std::vector<std::string> certs = rs != nullptr ? rs->certs : std::vector<std::string>();
+    long long now = revocationNow();
+    for (size_t i = 0; i + 1 < chain.size(); i++)
+    {
+        const CertFacts &c = chain[i];
+        const CertFacts &issuer = chain[i + 1];
+        if (!c.ok || !issuer.ok)
+        {
+            continue;
+        }
+        bool covered = false;
+        for (size_t k = 0; rs != nullptr && k < rs->lists.size() && !covered; k++)
+        {
+            std::string issuerDer;
+            covered = !rs->lists[k]->delta && listCovers(*rs, chain, *rs->lists[k], c, issuer, issuerDer);
+        }
+        if (covered || stapledGood(ow, staples, c, issuer, i + 1, now))
+        {
+            continue;
+        }
+        // its sources: the OCSP responders, then the lists
+        std::vector<std::string> ocsp, crls;
+        bool any = !c.ocspUris.empty(), ldap = false;
+        for (const std::string &u : c.ocspUris)
+        {
+            if (httpUri(u))
+            {
+                ocsp.push_back(u);
+            }
+            ldap = ldap || ldapUri(u);
+        }
+        for (const DistPoint &dp : c.cdps)
+        {
+            for (const std::string &u : dp.uris)
+            {
+                any = true;
+                ldap = ldap || ldapUri(u);
+                if (httpUri(u))
+                {
+                    crls.push_back(u);
+                    break;                            // one address of each point
+                }
+            }
+        }
+        std::string note;
+        FetchJob job;
+        int said = SAID_NOTHING;
+        for (const std::string &u : ocsp)
+        {
+            said = onlineOcsp(s, ow, u, c, issuer, i + 1, now, job, note, s->trust);
+            if (said != SAID_NOTHING)
+            {
+                break;
+            }
+        }
+        for (size_t k = 0; said == SAID_NOTHING && k < crls.size(); k++)
+        {
+            said = onlineCrl(s, certs, crls[k], chain, i, now, job, note, s->trust);
+        }
+        if (said == SAID_REVOKED)
+        {
+            s->fetch.clear();
+            return ONLINE_FAIL;
+        }
+        if (said == SAID_FETCH)
+        {
+            s->fetch.push_back(job);
+            continue;
+        }
+        if (said == SAID_GOOD || w.mode != 2)
+        {
+            continue;
+        }
+        // "hard": nothing known of c
+        if (ocsp.empty() && crls.empty())
+        {
+            if (!any && i == 0 && shortLived(c))
+            {
+                continue;                             // needs none (Rony, 12/12/2026)
+            }
+            note = !any ? "it names no source of revocation information"
+                   : ldap ? "only LDAP addresses" : "no http:// address";
+        }
+        s->fetch.clear();
+        s->trust = TrustError();
+        s->trust.set = true;
+        s->trust.name = "REVOCATION_UNKNOWN";
+        s->trust.text = std::string(REVOCATION_UNKNOWN) + ": " + nameText(c.subject) + ": " + note;
+        return ONLINE_FAIL;
+    }
+    return s->fetch.empty() ? ONLINE_OK : ONLINE_FETCH;
+}
+
+// The certificates a caIssuers address answered with (RFC 5280 4.2.2.1: one
+// certificate, DER, or a certs-only CMS SignedData, "PKCS #7"); none if
+// neither.
+static std::vector<std::string> fetchedCertificates(const std::string &data)
+{
+    std::vector<std::string> out;
+    if (certFacts(data).ok)
+    {
+        out.push_back(data);
+        return out;
+    }
+    // ContentInfo { contentType signedData, [0] SignedData { version,
+    // digestAlgorithms, encapContentInfo, [0] IMPLICIT certificates ... } }
+    const unsigned char *p = (const unsigned char *)data.data(), *end = p + data.size();
+    DerPart ci;
+    std::vector<DerPart> parts, wrap, sd;
+    if (!derNext(p, end, ci) || ci.tag != 0x30 || !derInside(ci, parts) || parts.size() < 2 || parts[0].tag != 0x06
+        || hexOf(parts[0].value()) != "2A864886F70D010702" || parts[1].tag != 0xA0 || !derInside(parts[1], wrap)
+        || wrap.size() != 1 || !derInside(wrap[0], sd))
+    {
+        return out;
+    }
+    for (const DerPart &x : sd)
+    {
+        std::vector<DerPart> certs;
+        if (x.tag == 0xA0 && derInside(x, certs))
+        {
+            for (const DerPart &one : certs)
+            {
+                if (one.tag == 0x30 && certFacts(one.bytes()).ok)
+                {
+                    out.push_back(one.bytes());
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// What oosockets.cls fetched for a job: data, or why it could not. Kept in
+// the cache when usable; tried, either way.
+static void fetchedRecord(PeerCheck *s, const std::string &kind, const std::string &key, bool ok,
+                          const std::string &data, const std::string &whyNot)
+{
+    std::string why = whyNot;
+    long long now = revocationNow();
+    Fetched f;
+    if (ok)
+    {
+        if (kind == "CRL")
+        {
+            auto l = std::make_shared<Crl>();
+            if (crlRead(data, *l, why))
+            {
+                f.crl = l;
+                f.until = l->hasNext ? l->nextUpdate : now + 86400;
+                why.clear();
+            }
+        }
+        else if (kind == "OCSP")
+        {
+            OcspResp r;
+            if (!ocspRead(data, r, why))
+            {
+            }
+            else if (r.status != 0)
+            {
+                why = std::string("its status is ") + ocspStatusName(r.status);
+            }
+            else
+            {
+                f.ocsp = data;
+                f.until = now + 86400;
+                for (const OcspSingle &one : r.singles)
+                {
+                    long long u = one.nextUpdate >= 0 ? one.nextUpdate + 300 : one.thisUpdate + 86400;
+                    if (u < f.until || &one == &r.singles[0])
+                    {
+                        f.until = u;
+                    }
+                }
+                why.clear();
+            }
+        }
+        else
+        {
+            f.certs = fetchedCertificates(data);
+            if (f.certs.empty())
+            {
+                why = "no certificate in it";
+            }
+            else
+            {
+                f.until = now + 86400;
+                why.clear();
+            }
+        }
+        if (why.empty())
+        {
+            std::lock_guard<std::mutex> guard(fetchedMu);
+            fetchedCache[key] = f;
+        }
+    }
+    s->tried[key] = why;
+}
+
+// A new handshake's fetching starts afresh.
+static void fetchReset(PeerCheck *s)
+{
+    s->fetch.clear();
+    s->tried.clear();
+    s->fetchTimeUp = false;
+    s->intermediateWhy.clear();
+}
+
+// The certificates cached for the caIssuers addresses of those in ders (and
+// of those found so, a few levels): what a missing intermediate was fetched
+// as. Those not in ders already.
+static std::vector<std::string> cachedIntermediates(const std::vector<std::string> &ders)
+{
+    std::vector<std::string> pool = ders, added;
+    for (int level = 0; level < 4; level++)
+    {
+        bool more = false;
+        std::vector<std::string> now = pool;
+        for (const std::string &d : now)
+        {
+            CertFacts c = certFacts(d);
+            for (const std::string &u : c.caIssuerUris)
+            {
+                Fetched f;
+                if (!httpUri(u) || !fetchedGet("CERT " + u, f))
+                {
+                    continue;
+                }
+                for (const std::string &x : f.certs)
+                {
+                    if (std::find(pool.begin(), pool.end(), x) == pool.end())
+                    {
+                        pool.push_back(x);
+                        added.push_back(x);
+                        more = true;
+                    }
+                }
+            }
+        }
+        if (!more)
+        {
+            break;
+        }
+    }
+    return added;
+}
+
+// The job that fetches the issuer of certificate der (its caIssuers
+// addresses, http:// only, in order): true and job if one is to be fetched;
+// false, and why none could be in s->intermediateWhy, if not.
+static bool intermediateJob(PeerCheck *s, const std::string &der, FetchJob &job)
+{
+    CertFacts c = certFacts(der);
+    std::string note;
+    for (const std::string &u : c.caIssuerUris)
+    {
+        if (!httpUri(u))
+        {
+            continue;
+        }
+        std::string key = "CERT " + u;
+        Fetched f;
+        int st = fetchState(s, key, u, f, note);
+        if (st == SAID_FETCH)
+        {
+            job.kind = "CERT";
+            job.url = u;
+            job.key = key;
+            return true;
+        }
+        if (st == -1)
+        {
+            note = u + ": not its issuer";               // fetched, and it did not help
+        }
+    }
+    s->intermediateWhy = note;
+    return false;
+}
+
+// .TLSOptions~clearRevocationCache: empties the process's cache.
+RexxMethod0(RexxObjectPtr, tls_clear_revocation_cache)
+{
+    std::lock_guard<std::mutex> guard(fetchedMu);
+    fetchedCache.clear();
+    return NULLOBJECT;
+}
+
+// The jobs of a "REVOCATION" answer: an Array of Arrays (kind, URL, body,
+// key).
+static RexxArrayObject fetchJobs(RexxMethodContext *context, const std::vector<FetchJob> &jobs)
+{
+    RexxArrayObject a = context->NewArray(jobs.size());
+    for (const FetchJob &j : jobs)
+    {
+        RexxArrayObject one = context->NewArray(4);
+        context->ArrayAppendString(one, j.kind.data(), j.kind.size());
+        context->ArrayAppendString(one, j.url.data(), j.url.size());
+        context->ArrayAppendString(one, j.body.data(), j.body.size());
+        context->ArrayAppendString(one, j.key.data(), j.key.size());
+        context->ArrayAppend(a, one);
+    }
+    return a;
+}
+
+// What oosockets.cls fetched for a "REVOCATION" answer, into s: results, an
+// Array of Arrays (kind, key, data or .nil, why); timeUp, whether the time
+// for fetching is over (the sources not tried yet count as timed out).
+static void fetchedAll(RexxMethodContext *context, PeerCheck *s, RexxArrayObject results, logical_t timeUp)
+{
+    size_t count = context->ArrayItems(results);
+    for (size_t i = 1; i <= count; i++)
+    {
+        RexxObjectPtr o = context->ArrayAt(results, i);
+        if (o == NULLOBJECT || !context->IsArray(o))
+        {
+            continue;
+        }
+        RexxArrayObject one = (RexxArrayObject)o;
+        auto text = [&](size_t k)
+        {
+            RexxObjectPtr x = context->ArrayAt(one, k);
+            if (x == NULLOBJECT || x == context->Nil())
+            {
+                return std::string();
+            }
+            RexxStringObject str = context->ObjectToString(x);
+            return std::string(context->StringData(str), context->StringLength(str));
+        };
+        RexxObjectPtr data = context->ArrayAt(one, 3);
+        bool ok = data != NULLOBJECT && data != context->Nil();
+        fetchedRecord(s, text(1), text(2), ok, text(3), text(4));
+    }
+    if (timeUp)
+    {
+        s->fetchTimeUp = true;
+    }
+}
+
 // RevocationList's native half. Its CSELF: a std::shared_ptr<Crl> on the heap
 // (deleted by nFree, at uninit).
 static std::shared_ptr<Crl> crlOf(void *cself)
@@ -4496,9 +5248,10 @@ static SecCertificateRef toApple(X509 *x)
 // macOS decides, with its SSL policy for the host name (a server's
 // certificate), or for a client's certificate (client: no name). built:
 // the chain macOS built, each as DER, the anchor last (for the revocation
-// lists).
+// lists). noFetch: macOS must not fetch a missing intermediate (TLSOptions~
+// fetchIntermediates off; it then fetches nothing else either).
 static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why,
-                        std::vector<std::string> &built)
+                        std::vector<std::string> &built, bool noFetch)
 {
     CFMutableArrayRef certs = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
     for (X509 *x : chain)
@@ -4516,6 +5269,10 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
     bool ok = false;
     if (SecTrustCreateWithCertificates(certs, policy, &trust) == errSecSuccess)
     {
+        if (noFetch)
+        {
+            SecTrustSetNetworkFetchAllowed(trust, false);
+        }
         CFErrorRef err = nullptr;
 #ifdef OOSOCKETS_HAVE_SECTRUSTEVALUATEWITHERROR
         if (__builtin_available(macOS 10.14, *))
@@ -4723,9 +5480,11 @@ static bool certHasAddress(PCCERT_CONTEXT leaf, const std::string &host)
 // name. engine: nullptr, the system's roots; or one whose only anchors are
 // the certificates trusted explicitly (Schannel's explicit trust). client:
 // the certificate is a client's (a server asked for it): no name to check.
+// noFetch: Windows must not fetch a missing intermediate (TLSOptions~
+// fetchIntermediates off: CERT_CHAIN_DISABLE_AIA).
 static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE engine,
                          const std::string &host, bool client, TrustError &why,
-                         std::vector<std::string> *built = nullptr)
+                         std::vector<std::string> *built = nullptr, bool noFetch = false)
 {
     char serverAuth[] = szOID_PKIX_KP_SERVER_AUTH;
     char clientAuth[] = szOID_PKIX_KP_CLIENT_AUTH;
@@ -4739,7 +5498,8 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
     PCCERT_CHAIN_CONTEXT ctx = nullptr;
     bool ok = false;
     bool address = !client && isAddress(host);
-    if (!CertGetCertificateChain(engine, leaf, nullptr, extra, &para, 0, nullptr, &ctx))
+    if (!CertGetCertificateChain(engine, leaf, nullptr, extra, &para, noFetch ? CERT_CHAIN_DISABLE_AIA : 0, nullptr,
+                                 &ctx))
     {
         windowsTrustError(GetLastError(), why);
     }
@@ -4800,7 +5560,7 @@ static bool windowsTrust(PCCERT_CONTEXT leaf, HCERTSTORE extra, HCERTCHAINENGINE
 
 // OpenSSL's handshake, Windows deciding: its chain, as Windows' certificates.
 static bool systemTrust(const std::vector<X509 *> &chain, const std::string &host, bool client, TrustError &why,
-                        std::vector<std::string> &built)
+                        std::vector<std::string> &built, bool noFetch)
 {
     PCCERT_CONTEXT leaf = toWindows(chain[0]);
     if (leaf == nullptr)
@@ -4818,7 +5578,7 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
             CertFreeCertificateContext(c);
         }
     }
-    bool ok = windowsTrust(leaf, extra, nullptr, host, client, why, &built);
+    bool ok = windowsTrust(leaf, extra, nullptr, host, client, why, &built, noFetch);
     CertCloseStore(extra, 0);
     CertFreeCertificateContext(leaf);
     return ok;
@@ -4835,6 +5595,7 @@ struct VerifyWay
     bool bySystem = false;
     std::shared_ptr<RevocationSet> rev;
     OcspWay ocsp;                    // a client's (see "OCSP responses")
+    OnlineWay online;                // a client's (see "Online checking")
 };
 
 static void verifyWayFree(void *, void *ptr, CRYPTO_EX_DATA *, int, long, void *)
@@ -4870,7 +5631,7 @@ static std::string derOf(X509 *x)
 #if defined(__APPLE__) || defined(_WIN32)
 // The system's verification in place of OpenSSL's (when nothing is trusted
 // explicitly), inside the handshake; built: the chain it built.
-static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::string> &built)
+static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::string> &built, bool noFetch)
 {
     std::vector<X509 *> chain;
     X509 *leaf = X509_STORE_CTX_get0_cert(store);
@@ -4895,7 +5656,7 @@ static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::st
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
     }
-    if (!systemTrust(chain, s->host, s->peerIsClient, s->trust, built))
+    if (!systemTrust(chain, s->host, s->peerIsClient, s->trust, built, noFetch))
     {
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
@@ -4906,16 +5667,103 @@ static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::st
 
 // OpenSSL's verify callback for every context: the chain verified (by the
 // system or by OpenSSL), then the revocation lists checked against it.
+// OpenSSL's verification of the chain, with the intermediates fetched so
+// far (see "Online checking and missing intermediates") among the untrusted
+// certificates; when an issuer is missing, a client that fetches them asks
+// for it: 2, with s->fetch saying what (the handshake to be stopped).
+static int opensslVerify(X509_STORE_CTX *store, PeerCheck *s, bool fetchIssuers)
+{
+    STACK_OF(X509) *given = X509_STORE_CTX_get0_untrusted(store);
+    OPENSSL_STACK *more = nullptr;
+    std::vector<X509 *> added;
+    if (fetchIssuers)
+    {
+        std::vector<std::string> ders;
+        X509 *leaf = X509_STORE_CTX_get0_cert(store);
+        if (leaf != nullptr)
+        {
+            ders.push_back(derOf(leaf));
+        }
+        for (int i = 0; given != nullptr && i < sk_X509_num(given); i++)
+        {
+            ders.push_back(derOf(sk_X509_value(given, i)));
+        }
+        for (const std::string &d : cachedIntermediates(ders))
+        {
+            const unsigned char *p = (const unsigned char *)d.data();
+            X509 *x = d2i_X509(nullptr, &p, (long)d.size());
+            if (x != nullptr)
+            {
+                added.push_back(x);
+            }
+        }
+        if (!added.empty())
+        {
+            more = OPENSSL_sk_new_null();
+            for (int i = 0; given != nullptr && i < sk_X509_num(given); i++)
+            {
+                OPENSSL_sk_push(more, sk_X509_value(given, i));
+            }
+            for (X509 *x : added)
+            {
+                OPENSSL_sk_push(more, x);
+            }
+            X509_STORE_CTX_set0_untrusted(store, (STACK_OF(X509) *)more);
+        }
+    }
+    int ok = X509_verify_cert(store);
+    if (ok != 1 && fetchIssuers && s != nullptr)
+    {
+        int err = X509_STORE_CTX_get_error(store);
+        X509 *at = X509_STORE_CTX_get_current_cert(store);
+        if ((err == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY || err == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT)
+            && at != nullptr)
+        {
+            FetchJob job;
+            if (intermediateJob(s, derOf(at), job))
+            {
+                s->fetch.assign(1, job);
+                ok = 2;
+            }
+        }
+    }
+    if (more != nullptr)
+    {
+        X509_STORE_CTX_set0_untrusted(store, given);
+        OPENSSL_sk_free(more);
+    }
+    for (X509 *x : added)
+    {
+        X509_free(x);
+    }
+    return ok;
+}
+
+// Stops a client's handshake until what s->fetch names has been fetched
+// ("REVOCATION": see "Online checking and missing intermediates"); 1 for
+// the verify callback.
+static int verifyLater(SSL *ssl)
+{
+    (void)SSL_set_retry_verify(ssl);
+    return 1;
+}
+
 static int peerVerify(X509_STORE_CTX *store, void *arg)
 {
     VerifyWay *way = (VerifyWay *)arg;
     SSL *ssl = (SSL *)X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
     PeerCheck *s = (PeerCheck *)SSL_get_app_data(ssl);
+    // a client's (OpenSSL can stop only a client's verification)
+    bool client = s != nullptr && !s->peerIsClient;
+    if (client)
+    {
+        s->fetch.clear();
+    }
     std::vector<std::string> built;
 #if defined(__APPLE__) || defined(_WIN32)
     if (way->bySystem)
     {
-        if (systemVerify(store, s, built) != 1)
+        if (systemVerify(store, s, built, client && !way->online.intermediates) != 1)
         {
             return 0;
         }
@@ -4923,9 +5771,18 @@ static int peerVerify(X509_STORE_CTX *store, void *arg)
     else
 #endif
     {
-        int ok = X509_verify_cert(store);
+        int ok = opensslVerify(store, s, client && way->online.intermediates);
+        if (ok == 2)
+        {
+            return verifyLater(ssl);
+        }
         if (ok != 1)
         {
+            if (client && !s->intermediateWhy.empty())
+            {
+                s->trust = opensslTrustError(X509_STORE_CTX_get_error(store));
+                s->trust.text += "; its issuer could not be fetched: " + s->intermediateWhy;
+            }
             return ok;
         }
         STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(store);
@@ -4942,6 +5799,28 @@ static int peerVerify(X509_STORE_CTX *store, void *arg)
     {
         X509_STORE_CTX_set_error(store, X509_V_ERR_CERT_REVOKED);
         return 0;
+    }
+    if (client && way->online.mode > 0)
+    {
+        // what the server has stapled so far (TLS 1.3: with the chain)
+        std::vector<std::string> staples;
+        unsigned char *p = nullptr;
+        long len = way->ocsp.mode > 0 ? SSL_get_tlsext_status_ocsp_resp(ssl, &p) : 0;
+        if (len > 0 && p != nullptr)
+        {
+            staples.push_back(std::string((const char *)p, (size_t)len));
+        }
+        int r = onlineCheck(s, way->online, way->ocsp, way->rev.get(), built, staples);
+        if (r == ONLINE_FETCH)
+        {
+            return verifyLater(ssl);
+        }
+        if (r == ONLINE_FAIL)
+        {
+            X509_STORE_CTX_set_error(store, s->trust.name == "CERT_REVOKED" ? X509_V_ERR_CERT_REVOKED
+                                                                             : X509_V_ERR_APPLICATION_VERIFICATION);
+            return 0;
+        }
     }
     return 1;
 }
@@ -5199,8 +6078,21 @@ static int minVersionOf(const char *v)
     return strcmp(v, "1.3") == 0 ? TLS1_3_VERSION : TLS1_2_VERSION;
 }
 
+// "REVOCATION", the seconds left of the handshake's timeout (-1 none), and
+// what is to be fetched (fetchJobs): see "Online checking and missing
+// intermediates".
+static RexxArrayObject fetchResult(RexxMethodContext *context, const std::vector<FetchJob> &jobs, bool hasDeadline,
+                                   Clock::time_point deadline)
+{
+    RexxArrayObject r = context->NewArray(3);
+    context->ArrayAppendString(r, "REVOCATION", 10);
+    context->ArrayAppend(r, context->DoubleToObject(hasDeadline ? secondsLeft(true, deadline) : -1));
+    context->ArrayAppend(r, fetchJobs(context, jobs));
+    return r;
+}
+
 // Either side's handshake, for SLICE_MS at most: "OK", "AGAIN" and the
-// seconds left, "TIMEOUT", or the failure.
+// seconds left, "TIMEOUT", "REVOCATION" (see fetchResult), or the failure.
 static RexxArrayObject handshakeStep(RexxMethodContext *context, Sock *s, double timeout)
 {
     bool hasDeadline = timeout >= 0;
@@ -5213,6 +6105,15 @@ static RexxArrayObject handshakeStep(RexxMethodContext *context, Sock *s, double
     if (o.status == TLS_AGAIN)
     {
         return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+    }
+    if (o.status == TLS_FETCH)
+    {
+        std::vector<FetchJob> jobs;
+        {
+            std::lock_guard<std::mutex> guard(s->mu);
+            jobs = s->fetch;
+        }
+        return fetchResult(context, jobs, hasDeadline, deadline);
     }
     return handshakeFailure(context, s, o);
 }
@@ -5311,6 +6212,12 @@ struct Sch
     std::vector<std::string> trusted;  // DER; empty: the system decides
     std::shared_ptr<RevocationSet> rev;    // the revocation lists, if any
     OcspWay ocsp;                      // the client: stapling asked for (see "OCSP responses")
+    OnlineWay online;                  // the client: see "Online checking and missing intermediates"
+    // the client: its next flight and its status, held while what the check
+    // of the server's certificate needs is fetched ("REVOCATION")
+    bool held = false;
+    std::string heldTok;
+    SECURITY_STATUS heldSt = SEC_E_OK;
     int clientCert = 0;                // the server: as SchCred's
     std::shared_ptr<WinIdentity> identity;   // the client's own certificate, its key kept
                                        // until the handshake is over
@@ -5536,38 +6443,57 @@ static SECURITY_STATUS schClientCredentials(Sch *c, DWORD enabled, bool legacyOn
 // certificates trusted explicitly (only those, as anchors and as the
 // peer's own certificate itself), and the host name (a server's).
 static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<std::string> &built);
+static bool schStapled(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, const std::vector<std::string> &built,
+                       const std::vector<std::string> &responses);
 
 // The peer's certificate verified by Windows, then the revocation lists
-// checked against the chain it built.
-static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
+// checked against the chain it built, then (a client) what the server
+// stapled and what online checking finds: 1 good, 0 refused (s->trust says
+// why), 2 something to be fetched first (s->fetch says what).
+static int schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
 {
     std::vector<std::string> built;
     if (!schTrustOnly(s, c, leaf, built))
     {
-        return false;
+        return 0;
     }
     if (c->rev && !revocationCheck(*c->rev, built, s->trust))
     {
-        return false;
+        return 0;
     }
-    if (c->server || c->ocsp.mode == 0)
+    if (c->server)
     {
-        return true;
+        return 1;
     }
-    // Stapling (asked for with SCH_CRED_REVOCATION_CHECK_END_CERT; Schannel
-    // refuses nothing itself, measured: probes/revocation/ on branch
-    // revocation-probe): the response is the server certificate's property.
+    s->built = built;
     std::vector<std::string> responses;
-    DWORD size = 0;
-    if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, nullptr, &size) && size > 0)
+    if (c->ocsp.mode > 0 || c->online.mode > 0)
     {
-        std::string r(size, '\0');
-        if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, &r[0], &size))
+        DWORD size = 0;
+        if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, nullptr, &size) && size > 0)
         {
-            r.resize(size);
-            responses.push_back(r);
+            std::string r(size, '\0');
+            if (CertGetCertificateContextProperty(leaf, CERT_OCSP_RESPONSE_PROP_ID, &r[0], &size))
+            {
+                r.resize(size);
+                responses.push_back(r);
+            }
         }
     }
+    if (c->ocsp.mode > 0 && !schStapled(s, c, leaf, built, responses))
+    {
+        return 0;
+    }
+    int r = onlineCheck(s, c->online, c->ocsp, c->rev.get(), built, responses);
+    return r == ONLINE_OK ? 1 : r == ONLINE_FETCH ? 2 : 0;
+}
+
+// Stapling (asked for with SCH_CRED_REVOCATION_CHECK_END_CERT; Schannel
+// refuses nothing itself, measured: probes/revocation/ on branch
+// revocation-probe): the response is the server certificate's property.
+static bool schStapled(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, const std::vector<std::string> &built,
+                       const std::vector<std::string> &responses)
+{
     std::vector<std::string> presented = { std::string((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded) };
     std::vector<std::string> byPresented;
     bool ok = ocspCheck(c->ocsp, presented, built, responses, byPresented, s->trust);
@@ -5577,9 +6503,10 @@ static bool schTrust(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf)
 
 static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<std::string> &built)
 {
+    bool noFetch = c->server || !c->online.intermediates;     // a server never fetches
     if (c->trusted.empty())
     {
-        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->peerIsClient, s->trust, &built);
+        return windowsTrust(leaf, leaf->hCertStore, nullptr, s->host, s->peerIsClient, s->trust, &built, noFetch);
     }
     HCERTSTORE anchors = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
     HCERTSTORE extra = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
@@ -5613,7 +6540,7 @@ static bool schTrustOnly(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, std::vector<
     }
     else
     {
-        ok = windowsTrust(leaf, extra, engine, s->host, s->peerIsClient, s->trust, &built);
+        ok = windowsTrust(leaf, extra, engine, s->host, s->peerIsClient, s->trust, &built, noFetch);
         CertFreeCertificateChainEngine(engine);
     }
     CertCloseStore(extra, 0);
@@ -5735,7 +6662,9 @@ static int schFill(Sock *s, Sch *c, int &err)
 }
 
 // What a step came to: done (status in the outcome), or wait to read or write.
-enum SchWant { SCH_DONE, SCH_READ, SCH_WRITE };
+// SCH_FETCH: the client's handshake waits for something to be fetched (see
+// "Online checking and missing intermediates").
+enum SchWant { SCH_DONE, SCH_READ, SCH_WRITE, SCH_FETCH };
 
 struct SchOutcome
 {
@@ -5903,10 +6832,17 @@ static bool schSameCertificate(Sch *c, const std::string &checked)
     return same;
 }
 
+static void schFlight(Sock *s, Sch *c, const std::string &tok, SECURITY_STATUS st);
+static SchWant schHeld(Sock *s, Sch *c);
+
 // One step of the client's handshake.
 static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
 {
     o.handshaking = true;
+    if (c->held && schHeld(s, c) == SCH_FETCH)
+    {
+        return SCH_FETCH;
+    }
     for (int rounds = 0; ; rounds++)
     {
         int err = 0;
@@ -5997,11 +6933,21 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
             if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) == SEC_E_OK
                 && leaf != nullptr)
             {
+                int ok = schTrust(s, c, leaf);
+                if (ok == 2)
+                {
+                    // something to be fetched first: our flight is held
+                    // until then (schHeld)
+                    CertFreeCertificateContext(leaf);
+                    c->held = true;
+                    c->heldTok = tok;
+                    c->heldSt = st;
+                    return SCH_FETCH;
+                }
                 c->checked = true;
                 c->checkedDer.assign((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded);
-                bool ok = schTrust(s, c, leaf);
                 CertFreeCertificateContext(leaf);
-                if (!ok)
+                if (ok == 0)
                 {
                     c->out += schAlert(c, alertFor(s->trust));
                     c->failed = SEC_E_CERT_UNKNOWN;
@@ -6029,7 +6975,7 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
             if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) == SEC_E_OK
                 && leaf != nullptr)
             {
-                bool ok = schTrust(s, c, leaf);
+                bool ok = schTrust(s, c, leaf) == 1;
                 CertFreeCertificateContext(leaf);
                 if (!ok)
                 {
@@ -6052,17 +6998,62 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
                 continue;
             }
         }
-        c->out += tok;
-        if (st == SEC_E_OK)
-        {
-            QueryContextAttributesW(&c->ctx, SECPKG_ATTR_STREAM_SIZES, &c->sizes);
-            c->identity.reset();              // the client's key is not needed any more
-            schPeerCertificates(c, s->peerDers);
-            s->issuerNames = c->issuers;
-            s->peerKept = true;
-            c->done = true;                   // what is left in in is the server's data
-        }
+        schFlight(s, c, tok, st);
     }
+}
+
+// Our next flight goes (out), and a handshake that Schannel says is over
+// ends.
+static void schFlight(Sock *s, Sch *c, const std::string &tok, SECURITY_STATUS st)
+{
+    c->out += tok;
+    if (st == SEC_E_OK)
+    {
+        QueryContextAttributesW(&c->ctx, SECPKG_ATTR_STREAM_SIZES, &c->sizes);
+        c->identity.reset();              // the client's key is not needed any more
+        schPeerCertificates(c, s->peerDers);
+        s->issuerNames = c->issuers;
+        s->peerKept = true;
+        c->done = true;                   // what is left in in is the server's data
+    }
+}
+
+// A client whose flight is held (see schHandshake): the server's
+// certificate checked again, with what has been fetched since. SCH_FETCH if
+// more is to be fetched; else the flight goes, or the alert.
+static SchWant schHeld(Sock *s, Sch *c)
+{
+    PCCERT_CONTEXT leaf = nullptr;
+    if (QueryContextAttributesW(&c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) != SEC_E_OK || leaf == nullptr)
+    {
+        c->held = false;
+        s->trust = TrustError();
+        s->trust.set = true;
+        s->trust.name = "SEC_E_CERT_UNKNOWN";
+        s->trust.text = "the server sent no certificate";
+        c->out += schAlert(c, TLS1_ALERT_BAD_CERTIFICATE);
+        c->failed = SEC_E_CERT_UNKNOWN;
+        return SCH_DONE;
+    }
+    int ok = schTrust(s, c, leaf);
+    if (ok == 2)
+    {
+        CertFreeCertificateContext(leaf);
+        return SCH_FETCH;
+    }
+    c->held = false;
+    c->checked = true;
+    c->checkedDer.assign((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded);
+    CertFreeCertificateContext(leaf);
+    if (ok == 0)
+    {
+        c->out += schAlert(c, alertFor(s->trust));
+        c->failed = SEC_E_CERT_UNKNOWN;
+        return SCH_DONE;
+    }
+    schFlight(s, c, c->heldTok, c->heldSt);
+    c->heldTok.clear();
+    return SCH_DONE;
 }
 
 // One step of a read: up to max bytes into got.
@@ -6263,6 +7254,11 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             fd = s->fd;
             want = step(s, s->sch, out);
         }
+        if (want == SCH_FETCH)
+        {
+            out.status = TLS_FETCH;
+            return out;
+        }
         if (want == SCH_DONE)
         {
             return out;
@@ -6339,6 +7335,15 @@ static RexxArrayObject schHandshakeStep(RexxMethodContext *context, Sock *s, dou
         case TLS_CLOSED:       return closedResult(context);
         case TLS_SOCKET_ERROR: return errorResult(context, o.socketError);
         case TLS_EOF:          return errorArray(context, "the peer closed the connection during the handshake", "EOF", 0);
+        case TLS_FETCH:
+        {
+            std::vector<FetchJob> jobs;
+            {
+                std::lock_guard<std::mutex> guard(s->mu);
+                jobs = s->fetch;
+            }
+            return fetchResult(context, jobs, hasDeadline, deadline);
+        }
         default:
             if (s->trust.set)
             {
@@ -6376,6 +7381,7 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
     c->alpnWire = alpnWire(t.protocols);        // ALPN (P20)
     c->trusted = trustedDers(context, t.trusted);
     c->rev = t.rev;
+    c->online = t.online;
     {
         // Checked again under the lock: two startTLS at once (which
         // oosockets.cls's guarded methods prevent) cannot both start.
@@ -6387,6 +7393,7 @@ static RexxArrayObject schStartClient(RexxMethodContext *context, Sock *s, const
         }
         s->host = host;
         s->trust = TrustError();
+        fetchReset(s);
         s->peerIsClient = false;
         s->sch = c;
         setBlocking(s->fd, false);
@@ -6660,27 +7667,7 @@ static bool isCertificateLabel(const std::string &label)
     return label == "CERTIFICATE" || label == "X509 CERTIFICATE";
 }
 
-// DER: a tag, a length, the contents.
-static std::string derTlv(unsigned char tag, const std::string &contents)
-{
-    std::string out(1, (char)tag);
-    size_t n = contents.size();
-    if (n < 0x80)
-    {
-        out.push_back((char)n);
-    }
-    else
-    {
-        std::string len;
-        for (; n > 0; n >>= 8)
-        {
-            len.insert(len.begin(), (char)(n & 0xFF));
-        }
-        out.push_back((char)(0x80 | len.size()));
-        out += len;
-    }
-    return out + contents;
-}
+// (derTlv: see "Online checking and missing intermediates")
 
 // Reads one DER element at p (of what is left, n): its tag, its contents
 // (offset and size), and where the next element starts. False if malformed.
@@ -7634,6 +8621,7 @@ static void setTrust(RexxMethodContext *context, SSL_CTX *ctx, const TlsSettings
     VerifyWay *way = new VerifyWay();
     way->rev = t.rev;
     way->ocsp = t.ocsp;
+    way->online = t.online;
     SSL_CTX_set_ex_data(ctx, verifyWayIndex(), way);     // freed with ctx
     size_t count = context->ArrayItems(trusted);
     if (count > 0)
@@ -7785,9 +8773,37 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
     return ctx;
 }
 
-// The name the server's certificate must have (and SNI, for a name).
+// OOSOCKETS_TEST_VERIFY_TIME (seconds since 1970, read here only, for the
+// tests of short-lived certificates, whose validity is a few days): the
+// time a client's OpenSSL verifies the server's chain at.
+static void testVerifyTime(SSL *ssl)
+{
+    char v[32] = "";
+#ifdef _WIN32
+    DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_VERIFY_TIME", v, sizeof(v));
+    if (n == 0 || n >= sizeof(v))
+    {
+        return;
+    }
+#else
+    const char *e = getenv("OOSOCKETS_TEST_VERIFY_TIME");
+    if (e == nullptr || strlen(e) >= sizeof(v))
+    {
+        return;
+    }
+    strcpy(v, e);
+#endif
+    if (v[0] != '\0')
+    {
+        X509_VERIFY_PARAM_set_time(SSL_get0_param(ssl), (time_t)atoll(v));
+    }
+}
+
+// The name the server's certificate must have (and SNI, for a name); the
+// tests' verification time (testVerifyTime).
 static void setPeerName(SSL *ssl, const std::string &h)
 {
+    testVerifyTime(ssl);
     if (isAddress(h))
     {
         X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), h.substr(0, h.find('%')).c_str());
@@ -7840,10 +8856,24 @@ RexxMethod4(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxA
         std::lock_guard<std::mutex> guard(s->mu);
         s->host = host;
         s->trust = TrustError();
+        fetchReset(s);
         setPeerName(s->ssl, s->host);
     }
     SSL_set_connect_state(s->ssl);
     return handshakeStep(context, s, timeout);
+}
+
+// nRevocationFetched(results, timeUp): what oosockets.cls fetched for a
+// handshake's "REVOCATION" answer (see fetchedAll); then nTLSMore goes on.
+RexxMethod3(RexxObjectPtr, socket_revocation_fetched, CSELF, cself, RexxArrayObject, results, logical_t, timeUp)
+{
+    Sock *s = (Sock *)cself;
+    if (s != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        fetchedAll(context, s, results, timeUp);
+    }
+    return NULLOBJECT;
 }
 
 // nTLSMore(timeout): goes on with a handshake that returned "AGAIN".
@@ -14638,6 +15668,7 @@ struct DtlsConn : PeerCheck
     size_t at = 0;                       // server on a name: the socket its client came to (epSocket)
     Dest src;                            // server on every address: where its client sent to (P26)
     bool restarted = false;              // PEER_CLOSED: the peer began anew
+    bool fetching = false;               // the client's handshake waits for PeerCheck::fetch
 #ifdef _WIN32
     Sch *sch = nullptr;                  // the client's DTLS by Schannel, instead of ssl
 #endif
@@ -15180,7 +16211,7 @@ static bool schDtlsCheck(DtlsConn *c, Sch *x)
     }
     else
     {
-        ok = schTrust(c, x, leaf);
+        ok = schTrust(c, x, leaf) == 1;     // (no online checking: dtls_connect)
         CertFreeCertificateContext(leaf);
     }
     CertCloseStore(store, 0);
@@ -15285,7 +16316,7 @@ static void schDtlsStep(DtlsEndpoint *ep, DtlsConn *c, std::string *d)
                 && leaf != nullptr)
             {
                 x->checked = true;
-                bool ok = schTrust(c, x, leaf);
+                bool ok = schTrust(c, x, leaf) == 1;
                 CertFreeCertificateContext(leaf);
                 if (!ok)
                 {
@@ -15550,6 +16581,15 @@ static void driveConn(DtlsEndpoint *ep, DtlsConn *c)
         else
         {
             int e = SSL_get_error(c->ssl, rc);
+            if (e == SSL_ERROR_WANT_RETRY_VERIFY)
+            {
+                // the client's handshake waits for something to be fetched
+                // (see "Online checking and missing intermediates")
+                ERR_clear_error();
+                c->fetching = true;
+                ep->cv.notify_all();
+                return;
+            }
             if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE)
             {
                 failConn(ep, c, dtlsOutcome(c, rc));
@@ -16036,7 +17076,12 @@ static RexxArrayObject clientStep(RexxMethodContext *context, DtlsHandle *h, dou
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::unique_lock<std::mutex> lk(ep->mu);
-    int w = dtlsWait(ep, lk, hasDeadline, deadline, [&]() { return c->state != DtlsConn::HANDSHAKING; });
+    int w = dtlsWait(ep, lk, hasDeadline, deadline,
+                     [&]() { return c->state != DtlsConn::HANDSHAKING || c->fetching; });
+    if (w == 1 && c->state == DtlsConn::HANDSHAKING && c->fetching)
+    {
+        return fetchResult(context, c->fetch, hasDeadline, deadline);
+    }
     if (w == 1)
     {
         // (the peer may have closed already, right after the handshake)
@@ -16167,6 +17212,19 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
             return errorArray(context, "DTLS with a client's certificate needs OpenSSL: " + why, "OPENSSL", 0);
         }
         return errorArray(context, "DTLS with a client's certificate needs OpenSSL's DTLS client (OOSOCKETS_TLS is schannel)",
+                          "OPENSSL", 0);
+    }
+    if (bySchannel && t.online.mode > 0)
+    {
+        // Schannel's DTLS client shows the server's certificate only at the
+        // end (see "the client by Schannel"): no handshake to hold while
+        // fetching. OpenSSL's does it.
+        std::string why;
+        if (!osslLoad(why))
+        {
+            return errorArray(context, "DTLS with online revocation checking needs OpenSSL: " + why, "OPENSSL", 0);
+        }
+        return errorArray(context, "DTLS with online revocation checking needs OpenSSL's DTLS client (OOSOCKETS_TLS is schannel)",
                           "OPENSSL", 0);
     }
 #endif
@@ -16335,6 +17393,7 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     DtlsConn *c = newConn(ep, peer, peerLen);
     c->host = hostName;
     c->accepted = true;                  // it belongs to its DTLSSocket
+    fetchReset(c);
     setPeerName(c->ssl, c->host);
     SSL_set_connect_state(c->ssl);
     ep->client = c;
@@ -16345,6 +17404,28 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         driveConn(ep, c);                // the ClientHello goes out
     }
     return clientStep(context, h, timeout);
+}
+
+// nRevocationFetched(results, timeUp): what oosockets.cls fetched for the
+// client handshake's "REVOCATION" answer (see fetchedAll); the handshake
+// goes on (nMore).
+RexxMethod3(RexxObjectPtr, dtls_revocation_fetched, CSELF, cself, RexxArrayObject, results, logical_t, timeUp)
+{
+    DtlsHandle *h = handleOf(cself);
+    if (h == nullptr || h->conn == nullptr)
+    {
+        return NULLOBJECT;
+    }
+    DtlsEndpoint *ep = h->ep.get();
+    DtlsConn *c = h->conn;
+    std::lock_guard<std::mutex> guard(ep->mu);
+    fetchedAll(context, c, results, timeUp);
+    if (c->fetching && c->state == DtlsConn::HANDSHAKING)
+    {
+        c->fetching = false;
+        driveConn(ep, c);                    // verified again, with what was fetched
+    }
+    return NULLOBJECT;
 }
 
 // nMore(timeout): goes on with the client's handshake.
@@ -18936,6 +20017,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(server_listen,   server_listen),
     REXX_METHOD(server_accept,   server_accept),
     REXX_METHOD(socket_starttls, socket_starttls),
+    REXX_METHOD(socket_revocation_fetched, socket_revocation_fetched),
+    REXX_METHOD(tls_clear_revocation_cache, tls_clear_revocation_cache),
     REXX_METHOD(socket_starttls_server, socket_starttls_server),
     REXX_METHOD(socket_tlsinfo,  socket_tlsinfo),
     REXX_METHOD(socket_peer_certificates, socket_peer_certificates),
@@ -18966,6 +20049,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(mcast_option,    mcast_option),
     REXX_METHOD(dtls_connect,    dtls_connect),
     REXX_METHOD(dtls_more,       dtls_more),
+    REXX_METHOD(dtls_revocation_fetched, dtls_revocation_fetched),
     REXX_METHOD(dtls_listen,     dtls_listen),
     REXX_METHOD(dtls_accept,     dtls_accept),
     REXX_METHOD(dtls_adopt,      dtls_adopt),

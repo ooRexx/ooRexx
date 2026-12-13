@@ -57,6 +57,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 
 extern "C" {
 
@@ -230,6 +231,12 @@ int OPENSSL_sk_push(OPENSSL_STACK *st, const void *data);
 void OPENSSL_sk_pop_free(OPENSSL_STACK *st, void (*func)(void *));
 OCSP_BASICRESP *d2i_OCSP_BASICRESP(OCSP_BASICRESP **a, const unsigned char **in, long len);
 void OCSP_BASICRESP_free(OCSP_BASICRESP *a);
+// Missing intermediates fetched (revocation, step 3).
+void X509_STORE_CTX_set0_untrusted(X509_STORE_CTX *ctx, struct stack_st_X509 *sk);
+int X509_STORE_CTX_get_error(const X509_STORE_CTX *ctx);
+X509 *X509_STORE_CTX_get_current_cert(const X509_STORE_CTX *ctx);
+// The tests' OOSOCKETS_TEST_VERIFY_TIME.
+void X509_VERIFY_PARAM_set_time(X509_VERIFY_PARAM *param, time_t t);
 int OCSP_basic_verify(OCSP_BASICRESP *bs, struct stack_st_X509 *certs, X509_STORE *st, unsigned long flags);
 // (OCSP_RESPONSE is struct ocsp_response_st; said so, since Windows' wincrypt.h
 // has a macro of that name)
@@ -277,6 +284,8 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define SSL_ERROR_WANT_WRITE                         3
 #define SSL_ERROR_SYSCALL                            5
 #define SSL_ERROR_ZERO_RETURN                        6
+#define SSL_ERROR_WANT_RETRY_VERIFY                  12
+#define SSL_CTRL_SET_RETRY_VERIFY                    136
 #define SSL_MODE_ENABLE_PARTIAL_WRITE                1
 #define SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER          2
 #define SSL_VERIFY_PEER                              1
@@ -375,6 +384,8 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
     SSL_CTX_ctrl((ctx), SSL_CTRL_SET_TLSEXT_STATUS_REQ_TYPE, (type), NULL)
 #define SSL_get_tlsext_status_type(s) \
     SSL_ctrl((s), SSL_CTRL_GET_TLSEXT_STATUS_REQ_TYPE, 0, NULL)
+#define SSL_set_retry_verify(ssl) \
+    (SSL_ctrl(ssl, SSL_CTRL_SET_RETRY_VERIFY, 0, NULL) > 0)
 #define SSL_get_tlsext_status_ocsp_resp(s, arg) \
     SSL_ctrl((s), SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP, 0, (arg))
 #define SSL_set_tlsext_status_ocsp_resp(s, arg, arglen) \

@@ -86,6 +86,7 @@
 ::method nConnect  private external "LIBRARY oosockets socket_connect"
 ::method nConnectMore private external "LIBRARY oosockets socket_connect_more"
 ::method nTLSMore  private external "LIBRARY oosockets socket_tls_more"
+::method nRevocationFetched private external "LIBRARY oosockets socket_revocation_fetched"
 ::method nAdopt    private external "LIBRARY oosockets socket_adopt"
 ::method nRecv     private unguarded external "LIBRARY oosockets socket_recv"
 ::method nPeek     private unguarded external "LIBRARY oosockets socket_peek"
@@ -1359,8 +1360,15 @@ halted:
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
   r = self~nStartTLS(host, options~settings, timeout)
-  loop while r[1] == "AGAIN"
-    r = self~nTLSMore(r[2])
+  fetching = .nil                            -- see RevocationFetching
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
+    if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
+    else do
+      if fetching == .nil then fetching = .RevocationFetching~new(options~onlineRevocationTimeout)
+      f = fetching~round(r[3], r[2])
+      self~nRevocationFetched(f[1], f[2])
+      r = self~nTLSMore(f[3])
+    end
   end
   if r[1] == "OK" then do
     tls = .true
@@ -2136,14 +2144,28 @@ halted:
   return self~nOpenSSLVersion
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 ::method nStoreProblem private external "LIBRARY oosockets tls_store_problem"
+::method nClearRevocationCache class private external "LIBRARY oosockets tls_clear_revocation_cache"
+
+/** clearRevocationCache (class method): forgets what online checking and
+    fetchIntermediates have fetched (revocation lists, OCSP responses,
+    intermediate certificates), which the process keeps for every
+    connection: a list and a response until their next update, an
+    intermediate for a day. */
+::method clearRevocationCache class
+  use strict arg
+  self~nClearRevocationCache
 
 ::method init
-  expose trusts minVersion clientCertificate pins identities protocols lists version lastLook ocspStapling ocspMaxAge
+  expose trusts minVersion clientCertificate pins identities protocols lists version lastLook ocspStapling ocspMaxAge -
+         onlineRevocation onlineRevocationTimeout fetchIntermediates
   trusts = .array~new                        -- each a Directory: file, password, ders; its file's state
   minVersion = "1.2"
   clientCertificate = "none"
   ocspStapling = "none"
   ocspMaxAge = 86400
+  onlineRevocation = "none"
+  onlineRevocationTimeout = 10
+  fetchIntermediates = .true
   pins = .array~new
   identities = .array~new                    -- file, password, names, given, der, data, staples; its file's state
   protocols = .array~new
@@ -2485,7 +2507,8 @@ halted:
 -- What the native layer takes (TlsSettings in oosockets.cpp): its files
 -- looked at first (refresh).
 ::method settings package
-  expose minVersion identities clientCertificate protocols lists ocspStapling ocspMaxAge
+  expose minVersion identities clientCertificate protocols lists ocspStapling ocspMaxAge onlineRevocation -
+         fetchIntermediates
   self~refresh
   file = ""; password = ""
   if identities~items > 0 then do
@@ -2513,7 +2536,7 @@ halted:
     end
   end
   return .array~of(self~trusted, minVersion, file, password, clientCertificate, protocols~copy, ids, listed, certs, -
-                   ocspStapling, ocspMaxAge)
+                   ocspStapling, ocspMaxAge, onlineRevocation, (fetchIntermediates == .true)~string)
 
 /** ocspStapling: whether a client asks the server to staple an OCSP
     response (RFC 6960, 6066), which says its certificate has not been
@@ -2553,6 +2576,66 @@ halted:
   if value < 1 then
     raise syntax 88.905 array("ocspMaxAge", value)
   ocspMaxAge = value + 0
+
+/** onlineRevocation: whether a client asks the certificates' own sources
+    whether they have been revoked: "none" (the default), it does not;
+    "soft" or "hard", it does, for each certificate of the server's chain
+    but its anchor that no revocation list given (revocationList) and no
+    response stapled (ocspStapling) speaks for: the OCSP responders its
+    authority information access names first, then the revocation lists
+    its CRL distribution points name. Only http:// addresses (the lists
+    and responses are signed; ldap:// ones are not asked), over ooSockets'
+    own TCPSocket, the same on every system, inside the handshake, within
+    onlineRevocationTimeout. What is fetched is kept for the process
+    (clearRevocationCache). A revoked certificate always fails the
+    handshake, as with revocationList. With "soft", a source that cannot
+    be reached, does not answer in time, or answers with something that
+    cannot be used counts as no answer, and the handshake goes on. With
+    "hard", every certificate must get an answer ("revocation status not
+    known: CN=...: ..." otherwise), also one that names no source, except
+    a short-lived one (a server's certificate valid for at most 7 days, or
+    10 if issued before 2026-03-15: the CA/Browser Forum's rule), which
+    needs none. Asking a CA's responder tells it which certificate is
+    checked, and so roughly which server the program talks to: one reason
+    it is off by default. A server cannot ask (OpenSSL can stop only a
+    client's handshake for it): making one with "soft" or "hard" is a
+    SYNTAX condition, 88.938. */
+::attribute onlineRevocation get
+::attribute onlineRevocation set
+  expose onlineRevocation
+  use strict arg value
+  mode = value~string~lower
+  if \.array~of("none", "soft", "hard")~hasItem(mode) then
+    raise syntax 88.916 array("onlineRevocation", '"none", "soft", "hard"', value)
+  onlineRevocation = mode
+
+/** onlineRevocationTimeout: the seconds one handshake may spend fetching
+    (onlineRevocation, fetchIntermediates), all of it together; 10 by
+    default; .nil, no limit of its own. The handshake's own timeout
+    (connectTimeout) counts too. A source that does not answer within it
+    is one that cannot be reached. */
+::attribute onlineRevocationTimeout get
+::attribute onlineRevocationTimeout set
+  expose onlineRevocationTimeout
+  use strict arg value
+  onlineRevocationTimeout = checkTimeout(value, "TLSOptions~onlineRevocationTimeout=", "value")
+
+/** fetchIntermediates: whether a client fetches an intermediate
+    certificate that the server did not send, from the address (caIssuers,
+    http:// only) in the certificate that needs it, as macOS and Windows
+    do themselves: .true (the default), or .false, never, on any system
+    (also macOS's and Windows' own fetching is switched off then; an
+    intermediate Windows has already fetched in the process is still used,
+    since it keeps them). Within
+    onlineRevocationTimeout, kept for a day (clearRevocationCache). A
+    server never fetches. */
+::attribute fetchIntermediates get
+::attribute fetchIntermediates set
+  expose fetchIntermediates
+  use strict arg value
+  if value \== .true, value \== .false then
+    raise syntax 88.927 array("fetchIntermediates", value)
+  fetchIntermediates = (value == .true)
 
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3". */
 ::attribute minVersion get
@@ -4952,6 +5035,7 @@ halted:
 
 ::method nConnect private external "LIBRARY oosockets dtls_connect"
 ::method nMore    private external "LIBRARY oosockets dtls_more"
+::method nRevocationFetched private external "LIBRARY oosockets dtls_revocation_fetched"
 ::method nAdopt   private external "LIBRARY oosockets dtls_adopt"
 ::method nSend    private unguarded external "LIBRARY oosockets dtls_send"
 ::method nReceive private unguarded external "LIBRARY oosockets dtls_receive"
@@ -5022,8 +5106,15 @@ halted:
     closed = .true
     raise syntax 88.917 array("handle", "must be a connected UDP socket; found" r[2] "(handle" handle")")
   end
-  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
-    r = self~nMore(r[2])
+  fetching = .nil                            -- see RevocationFetching
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"   -- see "HALT" in oosockets.cpp
+    if r[1] == "AGAIN" then r = self~nMore(r[2])
+    else do
+      if fetching == .nil then fetching = .RevocationFetching~new(options~onlineRevocationTimeout)
+      f = fetching~round(r[3], r[2])
+      self~nRevocationFetched(f[1], f[2])
+      r = self~nMore(f[3])
+    end
   end
   if r[1] == "OK" then do
     if handle \== "" then do                -- adopted: known by its peer
@@ -7183,6 +7274,10 @@ halted:
   -- the public authorities' (Rony, 7/12/2026).
   if options~clientCertificate \== "none", options~trusted~items == 0 then
     raise syntax 88.938 array('TLSOptions~clientCertificate "'options~clientCertificate'"', "the system's trusted certificates", "TLSOptions~trust with the clients' certificates or their CA")
+  -- A server cannot ask the certificates' sources: OpenSSL can stop only a
+  -- client's handshake for it (SSL_set_retry_verify)
+  if options~onlineRevocation \== "none" then
+    raise syntax 88.938 array('TLSOptions~onlineRevocation "'options~onlineRevocation'"', who, "TLSOptions~revocationList with the clients' CA's lists")
   return options~settings
 
 -- The names a server sent with its request for a client's certificate (r:
@@ -7226,6 +7321,285 @@ halted:
     chain~append(c)
   end
   return chain
+
+/*============================================================================*/
+/* Online checking and missing intermediates: the fetching                    */
+/*============================================================================*/
+
+/* A client's handshake that answers "REVOCATION" (see "Online checking and
+   missing intermediates" in oosockets.cpp) waits for what it names to be
+   fetched: OCSP responses, revocation lists, intermediate certificates.
+   They are fetched here, over plain HTTP with a TCPSocket, the same on
+   every system: http:// only, up to three redirects to http://, OCSP with
+   GET when the request is short (RFC 6960 A.1: under 255 bytes in base64),
+   else POST. One RevocationFetching per handshake keeps the time:
+   TLSOptions~onlineRevocationTimeout for all of its fetching, and the
+   handshake's own timeout. */
+
+::class RevocationFetching private
+
+::method init
+  expose limit started
+  use arg limit                              -- seconds, or .nil
+  numeric digits 20
+  started = .DateTime~new~fullDate
+
+/* round(jobs, left): fetches jobs (each an Array: kind, URL, OCSP request,
+   key) with left seconds of the handshake's (-1, none). An Array: the
+   results for the native layer (each kind, key, the data or .nil, why
+   not), whether the time is up, and the seconds left of the handshake's
+   (-1, none). */
+::method round
+  expose limit started
+  signal on halt name halted
+  use arg jobs, left
+  numeric digits 20
+  roundStart = .DateTime~new~fullDate
+  results = .array~new
+  timeUp = .false
+  do job over jobs
+    now = .DateTime~new~fullDate
+    avail = .nil
+    if limit \== .nil then avail = limit - (now - started) / 1000000
+    if left >= 0 then do
+      h = left - (now - roundStart) / 1000000
+      if avail == .nil then avail = h
+      else avail = min(avail, h)
+    end
+    if avail \== .nil, avail <= 0 then do
+      timeUp = .true
+      results~append(.array~of(job[1], job[4], .nil, "timed out"))
+      iterate
+    end
+    r = httpFetch(job[2], job[3], avail, job[1])
+    if r[1] == "OK" then results~append(.array~of(job[1], job[4], r[2], ""))
+    else results~append(.array~of(job[1], job[4], .nil, r[2]))
+  end
+  now = .DateTime~new~fullDate
+  if limit \== .nil, now - started >= limit * 1000000 then timeUp = .true
+  if left >= 0 then do
+    left = max(0, left - (now - roundStart) / 1000000)
+    if left == 0 then timeUp = .true
+  end
+  return .array~of(results, timeUp, left)
+halted:
+  raise propagate
+
+-- The bytes at url (http://), within seconds (.nil: no limit): an Array,
+-- "OK" and the data, or "ERROR" and why not. kind: "OCSP" (body, the
+-- request), "CRL" (up to 64 MB), "CERT".
+::routine httpFetch
+  use arg url, body, seconds, kind
+  signal on halt name halted
+  numeric digits 20
+  started = .DateTime~new~fullDate
+  limit = 1048576
+  if kind == "CRL" then limit = 67108864
+  method = "GET"
+  if kind == "OCSP" then do
+    b64 = body~encodeBase64
+    if b64~length < 255 then do
+      if url~right(1) \== "/" then url = url || "/"
+      url = url || b64~changeStr("+", "%2B")~changeStr("/", "%2F")~changeStr("=", "%3D")
+    end
+    else method = "POST"
+  end
+  do redirects = 0 to 3
+    u = httpUrl(url)
+    if u == .nil then return .array~of("ERROR", "not an http:// address")
+    r = httpOnce(u, method, body, kind, limit, seconds, started)
+    if r[1] \== "REDIRECT" then return r
+    location = r[2]
+    if location~left(1) == "/" then location = "http://" || u[4] || location
+    if location~left(7)~lower \== "http://" then
+      return .array~of("ERROR", "redirected to" location", not an http:// address")
+    url = location
+  end
+  return .array~of("ERROR", "more than three redirects")
+halted:
+  raise propagate
+
+-- An http:// URL's parts: an Array (host, port, path, host and port as
+-- written), or .nil if it is not one.
+::routine httpUrl
+  use arg url
+  if url~left(7)~lower \== "http://" then return .nil
+  rest = url~substr(8)
+  p = rest~verify("/?#", "M")
+  if p == 0 then do
+    authority = rest; path = "/"
+  end
+  else do
+    authority = rest~left(p - 1); path = rest~substr(p)
+    if path~left(1) \== "/" then path = "/" || path
+  end
+  p = path~pos("#")
+  if p > 0 then path = path~left(p - 1)
+  if authority~pos("@") > 0 then authority = authority~substr(authority~lastPos("@") + 1)
+  port = 80
+  if authority~left(1) == "[" then do
+    q = authority~pos("]")
+    if q == 0 then return .nil
+    host = authority~substr(2, q - 2)
+    after = authority~substr(q + 1)
+    if after \== "" then do
+      if after~left(1) \== ":" then return .nil
+      port = after~substr(2)
+    end
+  end
+  else do
+    q = authority~lastPos(":")
+    if q > 0 then do
+      host = authority~left(q - 1); port = authority~substr(q + 1)
+    end
+    else host = authority
+  end
+  if port == "" then port = 80
+  if host == "" | \port~dataType("W") then return .nil
+  if port < 1 | port > 65535 then return .nil
+  return .array~of(host, port + 0, path, authority)
+
+-- One request: "OK" and the data, "REDIRECT" and where, or "ERROR" and why.
+::routine httpOnce
+  use arg u, method, body, kind, limit, seconds, started
+  signal on halt name halted
+  numeric digits 20
+  crlf = "0d0a"x
+  s = .nil; c = .nil; r = .nil
+  do
+    left = timeLeft(seconds, started)
+    if left \== .nil, left <= 0 then return .array~of("ERROR", "timed out")
+    s = .TCPSocket~new(u[1], u[2], left)
+    request = method u[3] "HTTP/1.1" || crlf || "Host:" u[4] || crlf || "User-Agent: ooSockets" || crlf -
+              || "Connection: close" || crlf
+    if method == "POST" then
+      request = request || "Content-Type: application/ocsp-request" || crlf || "Content-Length:" body~length || crlf
+    request = request || crlf
+    if method == "POST" then request = request || body
+    left = timeLeft(seconds, started)
+    if left \== .nil then s~writeTimeout = max(left, 0)
+    s~charOut(request)
+    line = httpLine(s, seconds, started)
+    if line == .nil then return .array~of("ERROR", httpEnded(s, "no answer"))
+    parse var line version code reason
+    if version~left(5) \== "HTTP/" | \code~dataType("W") then
+      return .array~of("ERROR", "not an HTTP answer")
+    headers = .directory~new
+    loop
+      line = httpLine(s, seconds, started)
+      if line == .nil then return .array~of("ERROR", httpEnded(s, "an incomplete answer"))
+      if line == "" then leave
+      parse var line name ":" value
+      headers[name~strip~upper] = value~strip
+    end
+    if code >= 300, code < 400, code \== 304, headers~hasIndex("LOCATION") then
+      return .array~of("REDIRECT", headers["LOCATION"])
+    if code \== 200 then return .array~of("ERROR", ("HTTP" code reason~strip)~strip)
+    if headers~hasIndex("TRANSFER-ENCODING"), headers["TRANSFER-ENCODING"]~lower~pos("chunked") > 0 then do
+      data = .mutableBuffer~new
+      loop
+        line = httpLine(s, seconds, started)
+        if line == .nil then return .array~of("ERROR", httpEnded(s, "an incomplete answer"))
+        size = line~strip~translate(" ", ";")~word(1)
+        if size == "" | \size~dataType("X") then return .array~of("ERROR", "not an HTTP answer (a chunk's size)")
+        size = size~x2d
+        if size == 0 then leave
+        if data~length + size > limit then
+          return .array~of("ERROR", "the answer is larger than" limit "bytes")
+        r = httpBody(s, size, limit, seconds, started)
+        if r[1] \== "OK" then return r
+        data~append(r[2])
+        line = httpLine(s, seconds, started)
+      end
+      r = .array~of("OK", data~string)
+    end
+    else do
+      n = .nil
+      if headers~hasIndex("CONTENT-LENGTH") then do
+        n = headers["CONTENT-LENGTH"]
+        if \n~dataType("W") then return .array~of("ERROR", "not an HTTP answer (its length)")
+        if n > limit then return .array~of("ERROR", "the answer is larger than" limit "bytes")
+      end
+      r = httpBody(s, n, limit, seconds, started)
+    end
+  catch c = syntax
+    nop
+  finally
+    if s \== .nil then s~close
+  end
+  if c \== .nil then do
+    if c~code == 48.3 then return .array~of("ERROR", c~additional[1])
+    return .array~of("ERROR", c~message)
+  end
+  return r
+halted:
+  raise propagate
+
+-- What a read that ended (s's description) says: "timed out", or what.
+::routine httpEnded
+  use arg s, what
+  if s~description~pos("TIMEOUT") > 0 then return "timed out"
+  return what "(the connection closed)"
+
+-- A line of the answer; .nil if none came in time (or the connection
+-- closed).
+::routine httpLine
+  use arg s, seconds, started
+  signal on halt name halted
+  left = timeLeft(seconds, started)
+  if left \== .nil then do
+    if left <= 0 then return .nil
+    s~readTimeout = left
+  end
+  line = .nil
+  do
+    line = s~lineIn
+  catch notready
+    line = .nil
+  end
+  return line
+halted:
+  raise propagate
+
+-- n bytes of the answer (.nil: to the end of the connection): "OK" and
+-- them, or "ERROR" and why not.
+::routine httpBody
+  use arg s, n, limit, seconds, started
+  signal on halt name halted
+  data = .mutableBuffer~new
+  loop while n == .nil | data~length < n
+    left = timeLeft(seconds, started)
+    if left \== .nil then do
+      if left <= 0 then return .array~of("ERROR", "timed out")
+      s~readTimeout = left
+    end
+    want = 65536
+    if n \== .nil then want = min(want, n - data~length)
+    got = ""; ended = .false
+    do
+      got = s~read(want)
+    catch notready
+      ended = .true
+    end
+    if ended then do
+      if s~description~pos("TIMEOUT") > 0 then return .array~of("ERROR", "timed out")
+      if n == .nil then leave
+      return .array~of("ERROR", "an incomplete answer (the connection closed)")
+    end
+    data~append(got)
+    if data~length > limit then return .array~of("ERROR", "the answer is larger than" limit "bytes")
+  end
+  return .array~of("OK", data~string)
+halted:
+  raise propagate
+
+-- The seconds left of seconds counted from started (fullDate); .nil if
+-- there is no limit.
+::routine timeLeft
+  use arg seconds, started
+  if seconds == .nil then return .nil
+  numeric digits 20
+  return seconds - (.DateTime~new~fullDate - started) / 1000000
 
 -- A port: a whole number 0..65535, or a service name ("domain").
 ::routine checkPort
