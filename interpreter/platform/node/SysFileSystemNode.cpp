@@ -184,16 +184,18 @@ extern "C" int orxWasmSetFileAttributes(const char *name, int attributes)
  * SHARED, SHAREREAD or SHAREWRITE): the file is opened unshared
  * (node-sharing.js), so that it cannot be opened again while this one is
  * open, and this open fails if it is open already.  libuv has no other
- * sharing mode: the rest, and every other host, take the C library's open(),
- * which shares.
+ * sharing mode: the rest share, but they too fail on a file that is open
+ * unshared, and libuv says EBUSY for that sharing violation: every open on a
+ * Windows host is made here, so that it says EACCES, as natively (ERROR:13,
+ * not ERROR:16).  Every other host takes the C library's open().
  */
 extern "C" int orxWasmOpen(const char *name, int flags, int mode, int share)
 {
-    int exclusive = share == RX_SH_DENYRW && nodeWindowsHost() ? orxNodeExclusiveFlag() : 0;
-    if (exclusive == 0)
+    if (!nodeWindowsHost())
     {
         return -2;
     }
+    int exclusive = share == RX_SH_DENYRW ? orxNodeExclusiveFlag() : 0;
     int fd = open(name, flags | exclusive, mode);
     if (fd == -1 && errno == EBUSY)
     {

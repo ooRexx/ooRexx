@@ -43,16 +43,31 @@
 // FIFO, a socket or a character device cannot seek, and Node answers
 // ESPIPE, so that nothing is read (CHARS and LINES on a FIFO, bug #2223's
 // tests).  Here FS.open marks such a stream as not seekable, and Node then
-// reads and writes it where it is.  NODERAWFS puts its FS.open in place
-// when the module loads (its __postset), in an order with this library's
-// that is not fixed: the wrapping is done before main() (addOnPreRun), when
-// it is there.
+// reads and writes it where it is.
+//
+// NODERAWFS's open also cuts each part of a name at 255 characters, the
+// parts split at '/' only: on Windows a name written with '\' is then one
+// part, and one longer than 255 characters is cut and not found (a directory
+// deeper than that cannot be listed: SysFileTree's long paths).  Here such a
+// name reaches it with '/', which Node turns back into '\' (path.resolve,
+// \\?\ names too).  This FS.open is the innermost (node-pre.js's, for a
+// Windows host's names, wraps it), so it sees the names as they go to Node.
+//
+// NODERAWFS puts its FS.open in place when the module loads (its
+// __postset), in an order with this library's that is not fixed: the
+// wrapping is done before main() (addOnPreRun), when it is there.
 addToLibrary({
   $orxNodeStreams__deps: ['$FS', '$NODERAWFS', '$addOnPreRun'],
   $orxNodeStreams__postset: 'addOnPreRun(orxNodeStreams);',
   $orxNodeStreams: () => {
     var open = FS.open;
+    var windows = process.platform === 'win32';
+    var backslash = String.fromCharCode(92);
     FS.open = (...args) => {
+      if (windows && typeof args[0] === 'string' && args[0].indexOf(backslash) >= 0)
+      {
+        args[0] = args[0].split(backslash).join('/');
+      }
       var stream = open(...args);
       if (stream && stream.nfd !== undefined && stream.seekable)
       {

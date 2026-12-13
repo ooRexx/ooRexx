@@ -369,10 +369,28 @@ void TreeFinder::validateFileSpecName()
 {
     // no extra validation required
 #if defined(ORX_WASM)
-    // a new search: a host that remembers attributes forgets them
     if (hostFileNames() != NULL)
     {
+        // a new search: a host that remembers attributes forgets them
         hostFileNames()->forgetAttributes();
+
+        // a host whose file names are its own (Windows): its rules, as
+        // ooRexx for Windows checks them (platform/windows/SysRexxUtil.cpp):
+        // no <, >, | or ", and a colon only second or sixth (C:\, \\?\C:\),
+        // once
+        if (strpbrk((const char *)fileSpec, "<>|\"") != NULL)
+        {
+            throw InvalidFileName;
+        }
+        const char *pos = strchr((const char *)fileSpec, ':');
+        if (pos != NULL)
+        {
+            size_t p = pos - (const char *)fileSpec + 1;
+            if ((p != 2 && p != 6) || strchr(pos + 1, ':') != NULL)
+            {
+                throw InvalidFileName;
+            }
+        }
     }
 #endif
 }
