@@ -992,7 +992,14 @@ PackageClass *PackageManager::loadRequires(Activity *activity, RexxString *short
 PackageClass *PackageManager::getMacroSpaceRequires(Activity *activity, RexxString *name, Protected<PackageClass> &package, RexxObject *securityManager)
 {
     // unflatten the method and protect it
-    RoutineClass *code = RexxActivation::getMacroCode(name);
+    Protected<RoutineClass> code = RexxActivation::getMacroCode(name);
+
+    // getMacroCode asks rxapi without holding the kernel lock, so another
+    // activity may have loaded the same package in the meantime: use that one
+    if (checkRequiresCache(name, package) != OREF_NULL)
+    {
+        return package;
+    }
     package = code->getPackage();
 
     if (securityManager != OREF_NULL)
@@ -1019,7 +1026,17 @@ PackageClass *PackageManager::getRequiresFile(Activity *activity, RexxString *na
 {
     // try to load this from a previously compiled source file or
     // translate it a new if not.
-    package = LanguageParser::createPackage(name);
+    Protected<PackageClass> newPackage = LanguageParser::createPackage(name);
+
+    // the file is read without holding the kernel lock, so another activity
+    // may have loaded the same file in the meantime.  A file is loaded only
+    // once, so if that happened use the one already in the cache and drop ours
+    // (its prolog has not run).
+    if (checkRequiresCache(name, package) != OREF_NULL)
+    {
+        return package;
+    }
+    package = (PackageClass *)newPackage;
 
     if (securityManager != OREF_NULL)
     {

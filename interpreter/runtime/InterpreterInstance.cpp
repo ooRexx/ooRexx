@@ -1212,6 +1212,13 @@ PackageClass *InterpreterInstance::loadRequires(Activity *activity, RexxString *
 
     // make sure we lock this package until we finish running the requires.
     GuardLock lock(activity, package, ThePackageClass);
+    // another activity of this instance may have loaded it while we were
+    // reading the file or waiting for the lock: its prolog has run already,
+    // so don't run it again
+    if (getRequiresFile(activity, shortName) == (PackageClass *)package)
+    {
+        return package;
+    }
     // add this to the instance cache too, under both the long
     // name and the fullName (if it was resolved)
     addRequiresFile(shortName, fullName, package);
