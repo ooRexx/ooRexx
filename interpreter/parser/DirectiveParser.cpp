@@ -2631,14 +2631,16 @@ void LanguageParser::routineDirective()
                 // make sure this is followed by a directive or end of file
                 checkDirective(Error_Translation_external_routine);
                 // create a new native method.
-                RoutineClass *routine = PackageManager::resolveRoutine(library, entry);
+                Protected<RoutineClass> routine = PackageManager::resolveRoutine(library, entry);
                 // raise an exception if this entry point is not found.
                 if (routine == OREF_NULL)
                 {
                      syntaxError(Error_External_name_not_found_routine, entry);
                 }
-                // make sure this is attached to the source object for context information
-                routine->setPackageObject(package);
+                // make sure this is attached to the source object for context information.
+                // If another package has already declared this routine, this returns
+                // a copy, which is the one we must keep
+                routine = (RoutineClass *)routine->setPackageObject(package);
                 // add to the routine directory
                 routines->setEntry(name, routine);
                 // if this is a public routine, add to the public directory as well.
@@ -2675,14 +2677,16 @@ void LanguageParser::routineDirective()
                 // go check the next clause to make
                 checkDirective(Error_Translation_external_routine);
                 // resolve the native routine
-                RoutineClass *routine = PackageManager::resolveRoutine(name, library, entry);
+                Protected<RoutineClass> routine = PackageManager::resolveRoutine(name, library, entry);
                 // raise an exception if this entry point is not found.
                 if (routine == OREF_NULL)
                 {
                      syntaxError(Error_External_name_not_found_routine, entry);
                 }
-                // make sure this is attached to the source object for context information
-                routine->setPackageObject(package);
+                // make sure this is attached to the source object for context information.
+                // If another package has already declared this routine, this returns
+                // a copy, which is the one we must keep
+                routine = (RoutineClass *)routine->setPackageObject(package);
                 // add to the routine directory
                 routines->setEntry(name, routine);
                 // if this is a public routine, add to the public directory as well.
