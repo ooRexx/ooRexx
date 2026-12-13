@@ -1059,6 +1059,7 @@ if (ORX_WASM)
               ${build_extensions_rxregexp_dir}/dblqueue.cpp
               ${build_extensions_rxregexp_dir}/rxregexp.cpp
               ${build_extensions_rxmath_dir}/rxmath.cpp
+              ${build_extensions_checksum_dir}/rxchecksum.cpp
               ${build_extensions_hostemu_platform_dir}/hostemu.cpp
               ${build_extensions_hostemu_dir}/cmdparse.cpp
               # wasmsystem.cls's native side, in every WebAssembly build

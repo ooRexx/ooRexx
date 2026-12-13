@@ -123,6 +123,7 @@ set(orx_node_files
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxftp/rxftp.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxregexp/rxregexp.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/json/json.cls
+    ${CMAKE_CURRENT_SOURCE_DIR}/extensions/checksum/checksum.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/yaml/yaml.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls
     ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls
@@ -212,6 +213,7 @@ target_link_options(rexx_web PRIVATE ${orx_web_link}
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxftp/rxftp.cls@/usr/lib/ooRexx/rxftp.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/rxregexp/rxregexp.cls@/usr/lib/ooRexx/rxregexp.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/json/json.cls@/usr/lib/ooRexx/json.cls"
+    "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/checksum/checksum.cls@/usr/lib/ooRexx/checksum.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/yaml/yaml.cls@/usr/lib/ooRexx/yaml.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/logicalwrapper/logicalwrapper.cls@/usr/lib/ooRexx/logicalwrapper.cls"
     "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/extensions/csvStream/csvStream.cls@/usr/lib/ooRexx/csvStream.cls"

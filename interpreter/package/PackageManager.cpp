@@ -77,6 +77,7 @@ StringTable *PackageManager::loadedRequires = OREF_NULL;
 extern RexxPackageEntry rxsock_package_entry;
 extern RexxPackageEntry rxregexp_package_entry;
 extern RexxPackageEntry rxmath_package_entry;
+extern RexxPackageEntry rxchecksum_package_entry;
 extern RexxPackageEntry hostemu_package_entry;
 extern RexxPackageEntry rxwasmsys_package_entry;
 extern RexxPackageEntry orxnixclib_package_entry;
@@ -93,6 +94,7 @@ const PackageManager::EmbeddedPackage PackageManager::embeddedPackages[] =
 #endif
     { "rxregexp", &rxregexp_package_entry, true },
     { "rxmath",   &rxmath_package_entry,   true },
+    { "rxchecksum", &rxchecksum_package_entry, true },
     { "hostemu",  &hostemu_package_entry,  false },
     { "rxwasmsys", &rxwasmsys_package_entry, false },
 #if defined(ORX_WASM_RXUNIXSYS)
