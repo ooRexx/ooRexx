@@ -127,7 +127,7 @@ protected:
 class MacroSpaceFile
 {
 public:
-    MacroSpaceFile(const char *name) : fileName(name), fileInst(NULL) { ; }
+    MacroSpaceFile(const char *name) : creating(false), fileName(name), fileInst(NULL) { ; }
 
     ~MacroSpaceFile();
     void close();
