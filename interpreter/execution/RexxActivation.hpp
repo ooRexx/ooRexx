@@ -678,7 +678,7 @@ class RexxActivation : public ActivationBase
    // marker used for tagged traces to separate tag from the value
    static const char *ASSIGNMENT_MARKER;
 
-   void displayUsingTraceOutput(Activity *, RexxString *);
+   static void displayUsingTraceOutput(Activity *, RexxActivation *, RexxString *);
 
    static StringTable *getStackFrameAsStringTable(StackFrameClass *);
 
@@ -686,6 +686,7 @@ class RexxActivation : public ActivationBase
 
     static StringTable * createTraceObject(Activity *, RexxActivation *, RexxString *line, TracePrefix tracePrefix, RexxString *tag, RexxObject *value);
     void processTraceInfo(Activity *, RexxString *traceLine, TracePrefix tracePrefix, RexxString *tag, RexxObject *value);
+    static void processTraceInfo(Activity *, RexxActivation *, RexxString *traceLine, TracePrefix tracePrefix, RexxString *tag, RexxObject *value);
 
     ActivationSettings   settings;      // inherited REXX settings
     ExpressionStack      stack;         // current evaluation stack

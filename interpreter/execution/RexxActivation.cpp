@@ -6645,6 +6645,22 @@ class TraceCodeMarker
  */
 void RexxActivation::processTraceInfo(Activity *activity, RexxString *traceLine, TracePrefix tracePrefix, RexxString *tag, RexxObject *value)
 {
+   processTraceInfo(activity, this, traceLine, tracePrefix, tag, value);
+}
+
+
+/** Builds the trace object for a trace line and writes the line out.
+ *
+ * @param activity the current activity
+ * @param activation the activation the line belongs to, or NULL if there is
+ *        none (an error displayed after the Rexx frames are gone)
+ * @param traceLine the trace line to display
+ * @param tracePrefix the kind of trace taking place
+ * @param tag optional RexxString, e.g. the traced variable name
+ * @param value optional RexxObject, e.g. the traced variable value
+ */
+void RexxActivation::processTraceInfo(Activity *activity, RexxActivation *activation, RexxString *traceLine, TracePrefix tracePrefix, RexxString *tag, RexxObject *value)
+{
    // make sure this is a real string value (likely, since we constructed it in the first place)
    Protected<RexxString> pline = traceLine->stringTrace();
    // Building and writing out a trace line runs Rexx code: TraceObject (and
@@ -6654,18 +6670,20 @@ void RexxActivation::processTraceInfo(Activity *activity, RexxString *traceLine,
    // again, recursively, until the C stack ran out: the activations created
    // while this runs are never traced.
    TraceCodeMarker marker(activity);
-   Protected<StringTable> traceObject=createTraceObject(activity, this, pline, tracePrefix, tag, value);
-   activity->traceOutput(this, pline, traceObject);
+   Protected<StringTable> traceObject=createTraceObject(activity, activation, pline, tracePrefix, tag, value);
+   activity->traceOutput(activation, pline, traceObject);
 }
 
 
 /** Outputs the line using the trace output destination.
  *
+ * @param activity the current activity
+ * @param activation the current Rexx activation, or NULL if there is none
  * @param traceLine the trace line to display
  */
-void RexxActivation::displayUsingTraceOutput(Activity *activity, RexxString *traceLine)
+void RexxActivation::displayUsingTraceOutput(Activity *activity, RexxActivation *activation, RexxString *traceLine)
 {
-   processTraceInfo(activity, traceLine, TRACE_OUTPUT, NULLOBJECT, NULLOBJECT);
+   processTraceInfo(activity, activation, traceLine, TRACE_OUTPUT, NULLOBJECT, NULLOBJECT);
 }
 
 

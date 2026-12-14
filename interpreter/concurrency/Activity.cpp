@@ -1959,7 +1959,7 @@ void Activity::display(DirectoryClass *exobj)
             {
                 // not a string: its default name, which runs no Rexx code
                 Protected<RexxString> text = isOfClassType(String, line) ? (RexxString *)line : line->defaultName();
-                currentRexxFrame->displayUsingTraceOutput(this, text);
+                RexxActivation::displayUsingTraceOutput(this, currentRexxFrame, text);
             }
         }
     }
@@ -1997,7 +1997,7 @@ void Activity::display(DirectoryClass *exobj)
 
     // and finally the primary error message
     text = text->concat((RexxString *)exobj->get(GlobalNames::ERRORTEXT));
-    currentRexxFrame->displayUsingTraceOutput(this, text);
+    RexxActivation::displayUsingTraceOutput(this, currentRexxFrame, text);
 
     // now add the secondary message if we have one.
     RexxString *secondary = (RexxString *)exobj->get(GlobalNames::MESSAGE);
@@ -2012,7 +2012,7 @@ void Activity::display(DirectoryClass *exobj)
         text = text->concat(secondary);
 
         // and write that out also
-        currentRexxFrame->displayUsingTraceOutput(this, text);
+        RexxActivation::displayUsingTraceOutput(this, currentRexxFrame, text);
     }
 }
 
@@ -2040,7 +2040,7 @@ void Activity::displayDebug(DirectoryClass *exobj)
     text = text->concatWith((exobj->get(GlobalNames::RC))->requestString(), ' ');
     text = text->concatWithCstring(":  ");
     text = text->concatWith((RexxString *)exobj->get(GlobalNames::ERRORTEXT), ' ');
-    currentRexxFrame->displayUsingTraceOutput(this, text);
+    RexxActivation::displayUsingTraceOutput(this, currentRexxFrame, text);
 
 
     // now any secondary message
@@ -2051,7 +2051,7 @@ void Activity::displayDebug(DirectoryClass *exobj)
         text = text->concatWith((RexxString *)exobj->get(GlobalNames::CODE), ' ');
         text = text->concatWithCstring(":  ");
         text = text->concat(secondary);
-        currentRexxFrame->displayUsingTraceOutput(this, text);
+        RexxActivation::displayUsingTraceOutput(this, currentRexxFrame, text);
     }
 }
 
