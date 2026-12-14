@@ -722,6 +722,32 @@ int TreeFinder::findDirectoryEnd()
  */
 void TreeFinder::fixupFilePath()
 {
+#if defined(ORX_WASM)
+    // a host whose file names are its own (Windows): the directory as ooRexx
+    // for Windows gives it, _fullpath() in platform/windows/SysRexxUtil.cpp:
+    // qualified, its . and .. resolved, but its case and 8.3 names as they
+    // are written (not as the file system stores them, as qualify() gives
+    // them)
+    if (hostFileNames() != NULL)
+    {
+        RoutineFileNameBuffer fullPath(context, filePath.length() + 1);
+        fullPath = filePath;
+        if (SysFileSystem::canonicalizeName(fullPath))
+        {
+            // canonicalizeName() gives the drive in upper case
+            // (as qualify() does); _fullpath() keeps it as written
+            if (filePath.at(0) != '\0' && filePath.at(1) == ':' &&
+                toupper((unsigned char)filePath.at(0)) == fullPath.at(0))
+            {
+                fullPath.at(0) = filePath.at(0);
+            }
+            filePath = fullPath;
+        }
+        filePath.addFinalPathDelimiter();
+        return;
+    }
+#endif
+
     // now go resolve current directories, userid, etc. to get a fully
     // qualified name
     RoutineQualifiedName qualifiedName(context, filePath);
