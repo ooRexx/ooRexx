@@ -461,7 +461,9 @@ void Activity::generateRandomNumberSeed()
     // reasonably random starting seed.  Using both the time and
     // clock makes things a little more random, and the process
     // id and thread id lessens the chance that we get a repeat.
-    srand((int)time(NULL) + (int)clock() + SysProcess::getPid() + (intptr_t)currentThread.getThreadID());
+    // The sum is done unsigned: in an int, time() plus clock() overflows
+    // after a few minutes of CPU time (undefined behaviour).
+    srand((unsigned int)((uintptr_t)time(NULL) + (uintptr_t)clock() + (uintptr_t)SysProcess::getPid() + (uintptr_t)currentThread.getThreadID()));
 
     // the random number implementations vary on how large the
     // values are, but the are guaranteed to be at least 16-bit
