@@ -3127,45 +3127,47 @@ RETURN weekstart
 
   parse upper source os .
 
-  if if os = 'WINDOWSNT' | ((os = 'NODE' | os = 'JAVA') & .File~separator == '\')
-  then do
-  -- fetch locale data from Registry at HKEY_CURRENT_USER\Control Panel\International\iFirstDayOfWeek
-  -- REG query returns - "    iFirstDayOfWeek    REG_SZ    0"
-     out = .array~new
-     address system 'reg query "HKCU\Control Panel\International" /v iFirstDayOfWeek' -
-             with output using (out) error using (.array~new)
-     if rc = 0 then do line over out
-        if line~word(1)~caselessEquals('iFirstDayOfWeek')
+  select
+     when os = 'WINDOWSNT' | ((os = 'NODE' | os = 'JAVA') & .File~separator == '\')
         then do
-           win_day = line~word(line~words)
-           if win_day~datatype('W'), win_day >= 0, win_day <= 6
-           then RETURN win_day + 1     -- Windows 0 indexes this    -->|
+        -- fetch locale data from Registry at HKEY_CURRENT_USER\Control Panel\International\iFirstDayOfWeek
+        -- REG query returns - "    iFirstDayOfWeek    REG_SZ    0"
+           out = .array~new
+           address system 'reg query "HKCU\Control Panel\International" /v iFirstDayOfWeek' -
+                   with output using (out) error using (.array~new)
+           if rc = 0 then do line over out
+              if line~word(1)~caselessEquals('iFirstDayOfWeek')
+              then do
+                 win_day = line~word(line~words)
+                 if win_day~datatype('W'), win_day >= 0, win_day <= 6
+                 then RETURN win_day + 1     -- Windows 0 indexes this    -->|
+              end
+           end
+
+           RETURN self~class~weekstarts['DEFAULT'] -- default to ISO or other default set if we cant get one
         end
-     end
+     when os = 'BROWSER' then RETURN self~class~weekstarts['DEFAULT']
 
-     RETURN self~class~weekstarts['DEFAULT'] -- default to ISO or other default set if we cant get one
+     otherwise
+        out = .array~new
+        if os = 'DARWIN'  -- MacOS
+        then cmd = 'osascript -l JavaScript -e "ObjC.import(''Foundation''); $.NSCalendar.currentCalendar.firstWeekday"'
+        else cmd = 'locale first_weekday'
 
-  end
-  else do
-     out = .array~new
-     if os = 'DARWIN'  -- MacOS
-     then cmd = 'osascript -l JavaScript -e "ObjC.import(''Foundation''); $.NSCalendar.currentCalendar.firstWeekday"'
-     else cmd = 'locale first_weekday'
+        address system cmd with output using (out)
 
-     address system cmd with output using (out)
-
-     if rc = 0, out~items > 0
-     then do
-        wkDay1 = out[1]~strip
-        -- POSIX & MacOS locale first_weekday: 1=Sun, 2=Mon, ..., 7=Sat
-        if wkDay1~datatype('W'), wkDay1 >= 1, wkDay1 <= 7
+        if rc = 0, out~items > 0
         then do
-           if wkDay1 = 1 then return 7
-           return wkDay1 - 1
+           wkDay1 = out[1]~strip
+           -- POSIX & MacOS locale first_weekday: 1=Sun, 2=Mon, ..., 7=Sat
+           if wkDay1~datatype('W'), wkDay1 >= 1, wkDay1 <= 7
+           then do
+              if wkDay1 = 1 then return 7
+              return wkDay1 - 1
+           end
         end
-     end
 
-     RETURN self~class~weekstarts['DEFAULT'] -- default to ISO or other default set if we cant get one
+        RETURN self~class~weekstarts['DEFAULT'] -- default to ISO or other default set if we cant get one
 
   end
 
