@@ -42,8 +42,10 @@
 //   number, which Node takes as "now" when it is negative and libuv
 //   truncates to the microsecond below whenever the double falls short.
 //   Here the time goes to fs.utimesSync() as a decimal string, which Node
-//   takes as it is, negative or not, with 200 ns added to a time after
-//   1970 so that the truncation keeps the microsecond asked for.
+//   takes as it is, negative or not, with 200 ns away from zero so that
+//   the truncation keeps the microsecond asked for (towards zero: later
+//   before 1970); on a Windows host 200 ns are always added (libuv
+//   truncates a FILETIME, counted from 1601: earlier before 1970 too).
 // - SYSCALLS.writeStat (stat() and its kind): the nanoseconds come from
 //   the milliseconds of Node's fs.Stats, a double whose last digit may fall
 //   short, and Math.floor() then loses a microsecond, and before 1970 they
@@ -126,7 +128,7 @@ addToLibrary({
       }
       // seconds as a decimal string
       function seconds(ns) {
-        if (ns >= 0n) ns += 200n;
+        ns += ns >= 0n || windows ? 200n : -200n;
         var sign = ns < 0n ? '-' : '';
         if (ns < 0n) ns = -ns;
         return sign + (ns / 1000000000n) + '.' + (ns % 1000000000n).toString().padStart(9, '0');
