@@ -63,14 +63,15 @@ int WINAPI WinMain(
 {
     int32_t rc;                          /* actually running program RC       */
     const char *program_name;            /* name to run                       */
-    CHAR  arg_buffer[8192];              /* starting argument buffer         */
+    CHAR  message[8192];                 // the error message, cut if longer
     CONSTRXSTRING arguments;             /* rexxstart argument                */
     size_t argcount;
 
     rc = 0;                              /* set default return                */
 
-    strcpy(arg_buffer, lpCmdLine);
-    getArguments(&program_name, arg_buffer, &argcount, &arguments);
+    // getArguments() copies what it returns: no need to copy the command line,
+    // which can be longer than any fixed buffer
+    getArguments(&program_name, lpCmdLine, &argcount, &arguments);
 
     if (program_name == NULL)
     {
@@ -139,7 +140,8 @@ int WINAPI WinMain(
             pgmThrdInst->DecodeConditionInfo(condition, &conditionInfo);
             wholenumber_t minorCode = conditionInfo.code - (conditionInfo.rc * 1000);
 
-            sprintf(arg_buffer, "Error %zd.%1zd running %s line %zd\n\n%s\n%s", conditionInfo.rc, minorCode,
+            // the error text and the message can be of any length (inserts are not cut)
+            snprintf(message, sizeof(message), "Error %zd.%1zd running %s line %zd\n\n%s\n%s", conditionInfo.rc, minorCode,
                 pgmThrdInst->StringData(conditionInfo.program), conditionInfo.position,
                 pgmThrdInst->StringData(conditionInfo.errortext), pgmThrdInst->StringData(conditionInfo.message));
 
@@ -148,7 +150,7 @@ int WINAPI WinMain(
             struct tm *local = localtime(&now);
             strftime(title, sizeof(title) - 1, "%F %T  Open Object Rexx Execution Error", local);
 
-            MessageBox(NULL, arg_buffer, title, MB_OK | MB_ICONHAND);
+            MessageBox(NULL, message, title, MB_OK | MB_ICONHAND);
 
             pgmInst->Terminate();
             return -rc;   // well, the negation of the error number is the return code

@@ -81,7 +81,7 @@ int __cdecl main(int argc, char *argv[])
     int32_t   i;                         /* loop counter                      */
     int32_t  rc;                         /* actually running program RC       */
     const char *program_name;            /* name to run                       */
-    char  arg_buffer[8192];              /* starting argument buffer          */
+    char *arg_buffer;                    /* starting argument buffer          */
 
     rc = 0;                              /* set default return                */
 
@@ -92,6 +92,20 @@ int __cdecl main(int argc, char *argv[])
      * currently accept any options, so the parsing is straight forward.
     */
     set_pause_at_exit();
+
+    // the argument string is all the arguments but the first one, with
+    // blanks between them: it can be longer than any fixed buffer
+    size_t bufferSize = 1;
+    for (i = 2; i < argc; i++)
+    {
+        bufferSize += strlen(argv[i]) + 1;
+    }
+    arg_buffer = (char *)malloc(bufferSize);
+    if (arg_buffer == NULL)
+    {
+        printf("REXXPAWS: not enough memory for the arguments\n");
+        return -1;
+    }
 
     arg_buffer[0] = '\0';                /* default to no argument string     */
     program_name = NULL;                 /* no program to run yet             */
@@ -117,6 +131,7 @@ int __cdecl main(int argc, char *argv[])
         /* give a simple error message       */
 #undef printf
         printf("Syntax: REXXPAWS ProgramName [parameter_1....parameter_n]\n");
+        free(arg_buffer);
         return -1;
     }
     else                                 /* real program execution            */
@@ -139,6 +154,7 @@ int __cdecl main(int argc, char *argv[])
         {
             rxargs = pgmThrdInst->NewArray(0);
         }
+        free(arg_buffer);                // String() made a copy
 
         // set up the C args into the .local environment
         dir = (RexxDirectoryObject)pgmThrdInst->GetLocalEnvironment();
