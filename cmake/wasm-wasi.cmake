@@ -11,6 +11,26 @@
 
 set(ORX_WASI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/wasi)
 
+set(ORX_WASI_HOST_FLAGS "")
+# The host the WASI build is made for, if any: its functions are linked in
+# (CMakeLists.txt, after the targets).  java: the JVM, through a launcher
+# that runs rexx.wasm on any Java virtual machine and gives the module the
+# imports of common/platform/java ("rexxjvm"): commands, local time, the
+# host's file names (Windows' too), sockets, the shared API server.  The
+# launcher is not part of ooRexx: https://github.com/JosepMariaBlasco/ooRexxjava
+# (host/, Maven and Endive; its jar runs a module: java -jar rexxjvm-*.jar),
+# and it is also what runs rexximage (CMAKE_CROSSCOMPILING_EMULATOR, below).
+set(ORX_WASM_HOST "" CACHE STRING "The host of the WASI build: none (any WASI runtime) or java")
+set_property(CACHE ORX_WASM_HOST PROPERTY STRINGS "" java)
+if (ORX_WASM_HOST STREQUAL "java")
+  set(ORX_WASI_HOST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/platform/java)
+  # the file system calls the launcher does instead of WASI, in every
+  # translation unit (the configuration checks see the same headers)
+  set(ORX_WASI_HOST_FLAGS " -include ${ORX_WASI_HOST_DIR}/SysFileCallsJava.h")
+elseif (NOT ORX_WASM_HOST STREQUAL "")
+  message(FATAL_ERROR "ORX_WASM_HOST=${ORX_WASM_HOST}: a WASI host is none or java")
+endif ()
+
 # wasi-libc's emulations of what WASI preview 1 lacks: signal() for the
 # signals the program raises itself, getpid(), the process clocks, mmap()
 set(ORX_WASI_EMULATED SIGNAL GETPID PROCESS_CLOCKS MMAN)
@@ -20,14 +40,19 @@ foreach(e ${ORX_WASI_EMULATED})
   string(TOLOWER ${e} l)
   string(REPLACE "_" "-" l ${l})
   string(APPEND ORX_WASI_DEFINES " -D_WASI_EMULATED_${e}")
-  string(APPEND ORX_WASI_LIBRARIES " -lwasi-emulated-${l}")
+  # the JVM host's getpid() is the real process id (the emulated one is a
+  # constant: every process would be the same session of the API server)
+  if (NOT (e STREQUAL "GETPID" AND ORX_WASM_HOST STREQUAL "java"))
+    string(APPEND ORX_WASI_LIBRARIES " -lwasi-emulated-${l}")
+  endif ()
 endforeach()
 
 # the system headers wasi-libc lacks (common/platform/wasi), and what every
 # translation unit needs (SysWasiCompat.h); native WebAssembly exceptions,
 # the standardized encoding (exnref), as in the Emscripten build: ooRexx
 # raises its conditions as C++ exceptions
-set(ORX_WASI_COMPILE_FLAGS "-isystem ${ORX_WASI_DIR} -include ${ORX_WASI_DIR}/SysWasiCompat.h -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false${ORX_WASI_DEFINES}")
+set(ORX_WASI_COMPILE_FLAGS "-isystem ${ORX_WASI_DIR} -include ${ORX_WASI_DIR}/SysWasiCompat.h -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false${ORX_WASI_DEFINES}${ORX_WASI_HOST_FLAGS}")
+
 set(CMAKE_C_FLAGS "${ORX_WASI_COMPILE_FLAGS} ${CMAKE_C_FLAGS}")
 set(CMAKE_CXX_FLAGS "${ORX_WASI_COMPILE_FLAGS} ${CMAKE_CXX_FLAGS}")
 
