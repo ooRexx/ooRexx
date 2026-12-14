@@ -177,7 +177,6 @@ void getUniqueFileName(const char *fileTemplate, char filler, FileNameBuffer &fi
     {
         if (fileTemplate[x] == filler)
         {
-            max = max * 10;
             j++;
         }
     }
@@ -187,6 +186,13 @@ void getUniqueFileName(const char *fileTemplate, char filler, FileNameBuffer &fi
     {
         file = "";
         return;
+    }
+
+    // 10 ** j, at most 10 ** 9: computed only now, as it would overflow
+    // an int with more than 9 filler chars
+    for (int x = 0; x < j; x++)
+    {
+        max = max * 10;
     }
 
     // generate a random starting point
