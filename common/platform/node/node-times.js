@@ -49,16 +49,22 @@
 //   short, and Math.floor() then loses a microsecond, and before 1970 they
 //   come out negative; here the times are written again from the
 //   milliseconds plus 200 ns, with nanoseconds that are never negative.
+//   On a Windows host Node gives a time before 1970 as 2^32 seconds after
+//   it (libuv's seconds are a 32-bit long there, and Node casts them to
+//   unsigned long: nodejs/node#66634); such a time, 2^31 seconds or more
+//   (no time on Windows can be that late), is taken back 2^32 seconds.
 addToLibrary({
   $orxNodeTimes__deps: ['$SYSCALLS'],
   $orxNodeTimes__postset: 'orxNodeTimes();',
   $orxNodeTimes: () => {
     var writeStat = SYSCALLS.writeStat;
+    var windows = process.platform === 'win32';
     SYSCALLS.writeStat = (buf, stat) => {
       var rc = writeStat(buf, stat);
       // seconds and nanoseconds from milliseconds, before 1970 too (the
       // nanoseconds are never negative)
       function split(ms) {
+        if (windows && ms >= 2 ** 31 * 1000) ms -= 2 ** 32 * 1000;
         var t = ms + 0.0002;
         var sec = Math.floor(t / 1000);
         var nsec = Math.floor((t - sec * 1000) * 1_000_000);
@@ -92,6 +98,7 @@ addToLibrary({
     try {
       var fs = require('node:fs');
       var nofollow = flags & {{{ cDefs.AT_SYMLINK_NOFOLLOW }}};
+      var windows = process.platform === 'win32';
       path = SYSCALLS.getStr(path);
       path = SYSCALLS.calculateAt(dirfd, path, true);
       var now = BigInt(Date.now()) * 1000000n;
@@ -109,8 +116,13 @@ addToLibrary({
       if (atime === null && mtime === null) return 0;
       if (atime === null || mtime === null) {
         var st = nofollow ? fs.lstatSync(path, {bigint: true}) : fs.statSync(path, {bigint: true});
-        atime ??= st.atimeNs;
-        mtime ??= st.mtimeNs;
+        // a Windows host's time before 1970 back from 2^32 seconds later
+        // (as in writeStat)
+        function stored(ns) {
+          return windows && ns >= 2n ** 31n * 1000000000n ? ns - 2n ** 32n * 1000000000n : ns;
+        }
+        atime ??= stored(st.atimeNs);
+        mtime ??= stored(st.mtimeNs);
       }
       // seconds as a decimal string
       function seconds(ns) {
