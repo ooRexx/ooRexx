@@ -1105,8 +1105,17 @@ static void keepLibraryLoaded()
 
 // A number of milliseconds (1 to 60000) in an environment variable of the
 // tests', or 0.
+// The tests' switches (OOSOCKETS_TEST_*, read from the environment) are
+// compiled only where OOSOCKETS_TEST_SWITCHES is defined: the repository's
+// own builds (its CMakeLists.txt), never ooRexx's. Read elsewhere, whoever
+// sets a program's environment could make it accept expired certificates
+// (Rony's F1, 13/12/2026). The tests that need one ask testSwitches.
 static int testMs(const char *variable)
 {
+#ifndef OOSOCKETS_TEST_SWITCHES
+    (void)variable;
+    return 0;
+#else
     char buf[32] = "";
 #ifdef _WIN32
     DWORD n = GetEnvironmentVariableA(variable, buf, sizeof(buf));
@@ -1124,6 +1133,7 @@ static int testMs(const char *variable)
 #endif
     int ms = atoi(buf);
     return ms > 0 && ms <= 60000 ? ms : 0;
+#endif
 }
 
 // OOSOCKETS_TEST_LOOKUP_DELAY: for the tests only, the milliseconds a lookup
@@ -3783,10 +3793,11 @@ static bool listError(TrustError &why, const std::string &text)
 }
 
 // The time revocation is checked at: now, plus OOSOCKETS_TEST_CLOCK
-// (seconds, read here only, for the tests).
+// (seconds, read here only, for the tests; test builds only: testMs).
 static long long revocationNow()
 {
     long long now = (long long)time(nullptr);
+#ifdef OOSOCKETS_TEST_SWITCHES
     char shift[32] = "";
 #ifdef _WIN32
     DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_CLOCK", shift, sizeof(shift));
@@ -3802,6 +3813,7 @@ static long long revocationNow()
     }
 #endif
     now += atoll(shift);
+#endif
     return now;
 }
 
@@ -4545,11 +4557,57 @@ static bool shortLived(const CertFacts &c)
 // 2 nothing usable (note: why not), 3 to be fetched (job).
 enum { SAID_GOOD, SAID_REVOKED, SAID_NOTHING, SAID_FETCH };
 
+// Whether u has only what RFC 3986 allows in a URI: unreserved and reserved
+// characters and '%'. A certificate's address is the server's to choose
+// (caIssuers is fetched before the chain is trusted): CR LF in it would
+// write a request of its own (Rony's F2, 13/12/2026). oosockets.cls's
+// httpFetch checks the same, for the address and every Location.
+static bool uriClean(const std::string &u)
+{
+    static const char *allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                                 "-._~:/?#[]@!$&'()*+,;=%";
+    for (char ch : u)
+    {
+        if (ch == '\0' || strchr(allowed, ch) == nullptr)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// u as error texts show it: what RFC 3986 does not allow, percent-encoded.
+static std::string uriShown(const std::string &u)
+{
+    static const char *allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                                 "-._~:/?#[]@!$&'()*+,;=%";
+    std::string out;
+    for (char ch : u)
+    {
+        if (ch != '\0' && strchr(allowed, ch) != nullptr)
+        {
+            out += ch;
+        }
+        else
+        {
+            char hex[4];
+            snprintf(hex, sizeof(hex), "%%%02X", (unsigned char)ch);
+            out += hex;
+        }
+    }
+    return out;
+}
+
 // A source given by its key and URL: what the cache, or the handshake's
 // earlier tries, say of it; SAID_FETCH if neither has it (and the time is
-// not up).
+// not up). An address RFC 3986 does not allow is never fetched.
 static int fetchState(PeerCheck *s, const std::string &key, const std::string &url, Fetched &f, std::string &note)
 {
+    if (!uriClean(url))
+    {
+        note = uriShown(url) + ": not a valid address";
+        return SAID_NOTHING;
+    }
     if (fetchedGet(key, f))
     {
         return -1;                                     // the caller reads f
@@ -4557,12 +4615,12 @@ static int fetchState(PeerCheck *s, const std::string &key, const std::string &u
     auto t = s->tried.find(key);
     if (t != s->tried.end())
     {
-        note = url + ": " + (t->second.empty() ? std::string("nothing usable") : t->second);
+        note = uriShown(url) + ": " + (t->second.empty() ? std::string("nothing usable") : t->second);
         return SAID_NOTHING;
     }
     if (s->fetchTimeUp)
     {
-        note = url + ": timed out";
+        note = uriShown(url) + ": timed out";
         return SAID_NOTHING;
     }
     return SAID_FETCH;
@@ -4576,7 +4634,7 @@ static int onlineOcsp(PeerCheck *s, const OcspWay &ow, const std::string &url, c
     std::string req = ocspRequest(c, issuer);
     if (req.empty())
     {
-        note = url + ": cannot make the request";
+        note = uriShown(url) + ": cannot make the request";
         return SAID_NOTHING;
     }
     std::string key = "OCSP " + hexOf(req);
@@ -4598,7 +4656,7 @@ static int onlineOcsp(PeerCheck *s, const OcspWay &ow, const std::string &url, c
     std::string text;
     if (!ocspRead(f.ocsp, r, text))
     {
-        note = url + ": " + text;
+        note = uriShown(url) + ": " + text;
         return SAID_NOTHING;
     }
     int status;
@@ -4610,14 +4668,14 @@ static int onlineOcsp(PeerCheck *s, const OcspWay &ow, const std::string &url, c
             why = e;
             return SAID_REVOKED;
         }
-        note = url + ": " + e.text;
+        note = uriShown(url) + ": " + e.text;
         return SAID_NOTHING;
     }
     if (status == 0)
     {
         return SAID_GOOD;
     }
-    note = url + ": the responder does not know the certificate";
+    note = uriShown(url) + ": the responder does not know the certificate";
     return SAID_NOTHING;
 }
 
@@ -4646,19 +4704,19 @@ static int onlineCrl(PeerCheck *s, const std::vector<std::string> &certs, const 
     std::string issuerDer;
     if (l.delta || !listCovers(rs, chain, l, chain[i], chain[i + 1], issuerDer))
     {
-        note = url + ": the list is not for the certificate";
+        note = uriShown(url) + ": the list is not for the certificate";
         return SAID_NOTHING;
     }
     std::string who = nameText(l.issuer);
     CertFacts signer = certFacts(issuerDer);
     if (issuerDer.empty() || (signer.hasKeyUsage && !signer.crlSign) || !crlSignedBy(l, issuerDer))
     {
-        note = url + ": revocation list is not valid: " + who + ": its signature does not verify";
+        note = uriShown(url) + ": revocation list is not valid: " + who + ": its signature does not verify";
         return SAID_NOTHING;
     }
     if (l.hasNext && l.nextUpdate < now)
     {
-        note = url + ": revocation list has expired: " + who + ", next update " + timeText(l.nextUpdateText);
+        note = uriShown(url) + ": revocation list has expired: " + who + ", next update " + timeText(l.nextUpdateText);
         return SAID_NOTHING;
     }
     const CrlEntry *e = crlFind(l, chain[i].issuerKey, chain[i].serial);
@@ -4986,7 +5044,7 @@ static bool intermediateJob(PeerCheck *s, const std::string &der, FetchJob &job)
         }
         if (st == -1)
         {
-            note = u + ": not its issuer";               // fetched, and it did not help
+            note = uriShown(u) + ": not its issuer";     // fetched, and it did not help
         }
     }
     s->intermediateWhy = note;
@@ -8775,9 +8833,13 @@ static SSL_CTX *clientContext(RexxMethodContext *context, const SSL_METHOD *meth
 
 // OOSOCKETS_TEST_VERIFY_TIME (seconds since 1970, read here only, for the
 // tests of short-lived certificates, whose validity is a few days): the
-// time a client's OpenSSL verifies the server's chain at.
+// time a client's OpenSSL verifies the server's chain at. Test builds only
+// (see testMs).
 static void testVerifyTime(SSL *ssl)
 {
+#ifndef OOSOCKETS_TEST_SWITCHES
+    (void)ssl;
+#else
     char v[32] = "";
 #ifdef _WIN32
     DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_VERIFY_TIME", v, sizeof(v));
@@ -8797,6 +8859,7 @@ static void testVerifyTime(SSL *ssl)
     {
         X509_VERIFY_PARAM_set_time(SSL_get0_param(ssl), (time_t)atoll(v));
     }
+#endif
 }
 
 // The name the server's certificate must have (and SNI, for a name); the
@@ -20072,6 +20135,24 @@ static RexxMethodEntry oosockets_methods[] =
   #define OOSOCKETS_VERSION "0.0.0"        // CMakeLists.txt's project version
 #endif
 
+// testSwitches (for the tests: ::routine ... external "LIBRARY oosockets
+// oosockets_test_switches"): whether this build reads the tests' switches
+// (OOSOCKETS_TEST_*: see testMs).
+RexxRoutine0(logical_t, oosockets_test_switches)
+{
+#ifdef OOSOCKETS_TEST_SWITCHES
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+static RexxRoutineEntry oosockets_routines[] =
+{
+    REXX_TYPED_ROUTINE(oosockets_test_switches, oosockets_test_switches),
+    REXX_LAST_ROUTINE()
+};
+
 static RexxPackageEntry oosockets_package_entry =
 {
     STANDARD_PACKAGE_HEADER
@@ -20080,7 +20161,7 @@ static RexxPackageEntry oosockets_package_entry =
     OOSOCKETS_VERSION,
     oosocketsLoader,
     nullptr,
-    nullptr,
+    oosockets_routines,
     oosockets_methods
 };
 

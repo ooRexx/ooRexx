@@ -2628,7 +2628,10 @@ halted:
     intermediate Windows has already fetched in the process is still used,
     since it keeps them). Within
     onlineRevocationTimeout, kept for a day (clearRevocationCache). A
-    server never fetches. */
+    server never fetches. The address is the server certificate's, read
+    before the chain is trusted, so the server decides where the client
+    sends a request (browsers do the same); one with what a URI does not
+    allow is never asked. Where that matters, switch it off. */
 ::attribute fetchIntermediates get
 ::attribute fetchIntermediates set
   expose fetchIntermediates
@@ -6011,10 +6014,9 @@ halted:
   serverAttempts = value
 
 -- Where lookup asks, and how: .array~of(servers, seconds for each try,
--- rounds, the question's id). The servers: nameServers', if set; else the
--- tests' (OOSOCKETS_TEST_DNS: "timeout rounds address port [address
--- port]...", whose timeout and rounds count for nameServers' too);
--- Windows' (from the system); or resolv.conf's, with its options.
+-- rounds, the question's id). The servers: nameServers', if set; else
+-- Windows' (from the system); or resolv.conf's, with its options. (The
+-- tests set nameServers: no switch of the environment, Rony's F1.)
 ::method dnsSetup class private unguarded
   expose servers serverTimeout serverAttempts
   use arg name
@@ -6023,16 +6025,7 @@ halted:
   id = r[2]~d2c(2)
   per = 5; rounds = 2
   found = .nil
-  test = value("OOSOCKETS_TEST_DNS", , "ENVIRONMENT")
-  if test \== "" then do
-    parse var test per rounds test
-    found = .array~new
-    loop while test \== ""
-      parse var test host port test
-      found~append(host port)
-    end
-  end
-  else if r[3]~items > 0 then found = r[3]
+  if r[3]~items > 0 then found = r[3]
   else do
     conf = resolvConf()
     found = conf[1]; per = conf[2]; rounds = conf[3]
@@ -7405,11 +7398,15 @@ halted:
     else method = "POST"
   end
   do redirects = 0 to 3
+    -- only what RFC 3986 allows: CR LF in a certificate's address would
+    -- write a request of its own (Rony's F2, 13/12/2026)
+    if \uriClean(url) then return .array~of("ERROR", "not a valid address:" uriShown(url))
     u = httpUrl(url)
     if u == .nil then return .array~of("ERROR", "not an http:// address")
     r = httpOnce(u, method, body, kind, limit, seconds, started)
     if r[1] \== "REDIRECT" then return r
     location = r[2]
+    if \uriClean(location) then return .array~of("ERROR", "redirected to" uriShown(location)", not a valid address")
     if location~left(1) == "/" then location = "http://" || u[4] || location
     if location~left(7)~lower \== "http://" then
       return .array~of("ERROR", "redirected to" location", not an http:// address")
@@ -7418,6 +7415,27 @@ halted:
   return .array~of("ERROR", "more than three redirects")
 halted:
   raise propagate
+
+-- Whether u has only what RFC 3986 allows in a URI (unreserved and reserved
+-- characters, '%'): no control characters, spaces, non-ASCII.
+::routine uriClean
+  use arg u
+  return u \== "" & u~verify(uriAllowed()) == 0
+
+-- u as error texts show it: what RFC 3986 does not allow, percent-encoded.
+::routine uriShown
+  use arg u
+  out = .mutableBuffer~new
+  ok = uriAllowed()
+  do i = 1 to u~length
+    ch = u~subchar(i)
+    if ok~pos(ch) > 0 then out~append(ch)
+    else out~append("%" || ch~c2x)
+  end
+  return out~string
+
+::routine uriAllowed
+  return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%"
 
 -- An http:// URL's parts: an Array (host, port, path, host and port as
 -- written), or .nil if it is not one.
@@ -7479,15 +7497,21 @@ halted:
     left = timeLeft(seconds, started)
     if left \== .nil then s~writeTimeout = max(left, 0)
     s~charOut(request)
-    line = httpLine(s, seconds, started)
-    if line == .nil then return .array~of("ERROR", httpEnded(s, "no answer"))
+    conn = .directory~new                    -- the socket, and what was read beyond a line
+    conn~s = s; conn~rest = ""
+    room = .directory~new                    -- what the headers may still take
+    room~bytes = 65536
+    l = httpLine(conn, seconds, started, room, "no answer")
+    if l[1] \== "OK" then return l
+    line = l[2]
     parse var line version code reason
     if version~left(5) \== "HTTP/" | \code~dataType("W") then
       return .array~of("ERROR", "not an HTTP answer")
     headers = .directory~new
     loop
-      line = httpLine(s, seconds, started)
-      if line == .nil then return .array~of("ERROR", httpEnded(s, "an incomplete answer"))
+      l = httpLine(conn, seconds, started, room, "an incomplete answer")
+      if l[1] \== "OK" then return l
+      line = l[2]
       if line == "" then leave
       parse var line name ":" value
       headers[name~strip~upper] = value~strip
@@ -7498,18 +7522,19 @@ halted:
     if headers~hasIndex("TRANSFER-ENCODING"), headers["TRANSFER-ENCODING"]~lower~pos("chunked") > 0 then do
       data = .mutableBuffer~new
       loop
-        line = httpLine(s, seconds, started)
-        if line == .nil then return .array~of("ERROR", httpEnded(s, "an incomplete answer"))
-        size = line~strip~translate(" ", ";")~word(1)
+        l = httpLine(conn, seconds, started, .nil, "an incomplete answer")
+        if l[1] \== "OK" then return l
+        size = l[2]~strip~translate(" ", ";")~word(1)
         if size == "" | \size~dataType("X") then return .array~of("ERROR", "not an HTTP answer (a chunk's size)")
         size = size~x2d
         if size == 0 then leave
         if data~length + size > limit then
           return .array~of("ERROR", "the answer is larger than" limit "bytes")
-        r = httpBody(s, size, limit, seconds, started)
+        r = httpBody(conn, size, limit, seconds, started)
         if r[1] \== "OK" then return r
         data~append(r[2])
-        line = httpLine(s, seconds, started)
+        l = httpLine(conn, seconds, started, .nil, "an incomplete answer")   -- the chunk's CR LF
+        if l[1] \== "OK" then return l
       end
       r = .array~of("OK", data~string)
     end
@@ -7520,7 +7545,7 @@ halted:
         if \n~dataType("W") then return .array~of("ERROR", "not an HTTP answer (its length)")
         if n > limit then return .array~of("ERROR", "the answer is larger than" limit "bytes")
       end
-      r = httpBody(s, n, limit, seconds, started)
+      r = httpBody(conn, n, limit, seconds, started)
     end
   catch c = syntax
     nop
@@ -7541,54 +7566,91 @@ halted:
   if s~description~pos("TIMEOUT") > 0 then return "timed out"
   return what "(the connection closed)"
 
--- A line of the answer; .nil if none came in time (or the connection
--- closed).
+-- A line of the answer, without its CR LF: "OK" and it; else "ERROR" and
+-- why (what: what is missing then, if the connection closed). conn: the
+-- socket (s) and what was read beyond the last line (rest). At most 8 KB a
+-- line, and room~bytes for all the headers (room: .nil, no such limit);
+-- the time left looked at on every read, so that bytes that trickle in
+-- do not stretch it (Rony's F3, 13/12/2026).
 ::routine httpLine
-  use arg s, seconds, started
+  use arg conn, seconds, started, room, what
   signal on halt name halted
-  left = timeLeft(seconds, started)
-  if left \== .nil then do
-    if left <= 0 then return .nil
-    s~readTimeout = left
+  loop
+    p = conn~rest~pos("0a"x)
+    if p > 0 then do
+      text = conn~rest~left(p - 1)
+      conn~rest = conn~rest~substr(p + 1)
+      if text~length > 8192 then return .array~of("ERROR", "an answer's line is longer than 8192 bytes")
+      if room \== .nil then do
+        room~bytes -= p
+        if room~bytes < 0 then return .array~of("ERROR", "an answer's headers are longer than 65536 bytes")
+      end
+      if text~right(1) == "0d"x then text = text~left(text~length - 1)
+      return .array~of("OK", text)
+    end
+    if conn~rest~length > 8192 then return .array~of("ERROR", "an answer's line is longer than 8192 bytes")
+    if room \== .nil, conn~rest~length > room~bytes then
+      return .array~of("ERROR", "an answer's headers are longer than 65536 bytes")
+    r = httpRead(conn, 8192, seconds, started)
+    if r[1] == "ENDED" then return .array~of("ERROR", httpEnded(conn~s, what))
+    if r[1] \== "OK" then return r
   end
-  line = .nil
-  do
-    line = s~lineIn
-  catch notready
-    line = .nil
-  end
-  return line
 halted:
   raise propagate
 
--- n bytes of the answer (.nil: to the end of the connection): "OK" and
--- them, or "ERROR" and why not.
+-- Up to n more bytes into conn~rest, within the time left: "OK", "ENDED"
+-- (the connection closed, or the time ran out: httpEnded tells), or
+-- "ERROR" and "timed out".
+::routine httpRead
+  use arg conn, n, seconds, started
+  signal on halt name halted
+  left = timeLeft(seconds, started)
+  if left \== .nil then do
+    if left <= 0 then return .array~of("ERROR", "timed out")
+    conn~s~readTimeout = left
+  end
+  got = ""
+  do
+    got = conn~s~read(n)
+  catch notready
+    return .array~of("ENDED")
+  end
+  conn~rest = conn~rest || got
+  return .array~of("OK")
+halted:
+  raise propagate
+
+-- n bytes of the answer (.nil: to the end of the connection), what conn
+-- already has (rest) first: "OK" and them, or "ERROR" and why not.
 ::routine httpBody
-  use arg s, n, limit, seconds, started
+  use arg conn, n, limit, seconds, started
   signal on halt name halted
   data = .mutableBuffer~new
-  loop while n == .nil | data~length < n
-    left = timeLeft(seconds, started)
-    if left \== .nil then do
-      if left <= 0 then return .array~of("ERROR", "timed out")
-      s~readTimeout = left
-    end
+  loop while n == .nil | data~length + conn~rest~length < n
+    if data~length + conn~rest~length > limit then
+      return .array~of("ERROR", "the answer is larger than" limit "bytes")
+    data~append(conn~rest)
+    conn~rest = ""
     want = 65536
     if n \== .nil then want = min(want, n - data~length)
-    got = ""; ended = .false
-    do
-      got = s~read(want)
-    catch notready
-      ended = .true
-    end
-    if ended then do
-      if s~description~pos("TIMEOUT") > 0 then return .array~of("ERROR", "timed out")
+    r = httpRead(conn, want, seconds, started)
+    if r[1] == "ENDED" then do
+      if conn~s~description~pos("TIMEOUT") > 0 then return .array~of("ERROR", "timed out")
       if n == .nil then leave
       return .array~of("ERROR", "an incomplete answer (the connection closed)")
     end
-    data~append(got)
-    if data~length > limit then return .array~of("ERROR", "the answer is larger than" limit "bytes")
+    if r[1] \== "OK" then return r
   end
+  if n == .nil then do
+    data~append(conn~rest)
+    conn~rest = ""
+  end
+  else do
+    k = n - data~length
+    data~append(conn~rest~left(k))
+    conn~rest = conn~rest~substr(k + 1)
+  end
+  if data~length > limit then return .array~of("ERROR", "the answer is larger than" limit "bytes")
   return .array~of("OK", data~string)
 halted:
   raise propagate
