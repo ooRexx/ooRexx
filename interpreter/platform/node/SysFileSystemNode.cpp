@@ -179,6 +179,148 @@ extern "C" int orxWasmSetFileAttributes(const char *name, int attributes)
     return wasmFileAttributes(name) == attributes ? 1 : 0;
 }
 
+// whether a Windows directory tells names apart by case (fsutil file
+// setCaseSensitiveInfo): Node cannot read that flag.  The directory is the
+// name, or the nearest one above it that exists.  One of its names with
+// ASCII letters, the case of those swapped: if the directory lists that too,
+// or it is not there, the directory tells them apart; if it is there, it is
+// the same name (no identifiers needed: the listing has the names as they
+// are).  A directory with no such name: fsutil file queryCaseSensitiveInfo,
+// whose message (in the system's language, exit status 0 either way) is
+// compared, the directory's name taken out, with the one for the Windows
+// directory, which does not.  1, 0, or -1 when there is no answer.
+// (No backslashes in EM_JS code)
+EM_JS(int, wasmCaseSensitive, (const char *name), {
+    var fs = require('fs');
+    var path = require('path').win32;
+    var swap = function(s) {
+        return s.replace(/[A-Za-z]/g, function(c) {
+            return c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase();
+        });
+    };
+    // fsutil's message about a directory, without the directory's name
+    var query = function(dir) {
+        var out = require('child_process').execFileSync('fsutil.exe',
+            ['file', 'queryCaseSensitiveInfo', dir],
+            {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).trim();
+        var at = out.toLowerCase().indexOf(dir.toLowerCase());
+        return at < 0 ? null : out.substring(0, at) + out.substring(at + dir.length);
+    };
+    try
+    {
+        var dir = path.resolve(UTF8ToString(name));
+        while (true)
+        {
+            try
+            {
+                if (fs.statSync(dir).isDirectory()) break;
+            }
+            catch (e)
+            {
+            }
+            var up = path.dirname(dir);
+            if (up === dir) return -1;
+            dir = up;
+        }
+        var names = fs.readdirSync(dir);
+        var listed = new Set(names);
+        for (var i = 0; i < names.length; i++)
+        {
+            var other = swap(names[i]);
+            if (other === names[i]) continue;
+            if (listed.has(other)) return 1;
+            try
+            {
+                fs.lstatSync(path.join(dir, other));
+                return 0;
+            }
+            catch (e)
+            {
+                if (e.code === 'ENOENT') return 1;
+            }
+        }
+        var reference = globalThis.orxCaseReference;
+        if (reference === undefined)
+        {
+            // the Windows directory (the interpreter's process.env may not
+            // have SystemRoot: then C:'s)
+            var windows = path.resolve(process.env.SystemRoot || process.env.windir || 'C:/Windows');
+            reference = globalThis.orxCaseReference = fs.statSync(windows).isDirectory() ? query(windows) : null;
+        }
+        var message = query(dir);
+        if (reference === null || message === null) return -1;
+        return message === reference ? 0 : 1;
+    }
+    catch (e)
+    {
+        return -1;
+    }
+});
+/**
+ * The host function for case sensitivity (SysWasmHost.hpp): only a Windows
+ * host has it.
+ */
+extern "C" int orxWasmCaseSensitive(const char *name)
+{
+    return nodeWindowsHost() ? wasmCaseSensitive(name) : -1;
+}
+
+// whether two Windows names are the same existing file: the volume and the
+// file's identifier, as Node gives them (64 bits, exact as BigInt).  Two
+// that match are the same file on NTFS; ReFS's identifiers have 128 bits,
+// so when the names differ, fsutil file queryFileID (which needs no
+// administrator) is asked for those.  1, 0 (or one does not exist), or -1
+// when there is no answer.  (No backslashes in EM_JS code)
+EM_JS(int, wasmSameFile, (const char *name1, const char *name2), {
+    var fs = require('fs');
+    var path = require('path').win32;
+    var id = function(file) {
+        var out = require('child_process').execFileSync('fsutil.exe', ['file', 'queryFileID', file],
+            {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']});
+        var found = out.match(/0x[0-9A-Fa-f]{32}/);
+        return found ? found[0].toLowerCase() : null;
+    };
+    try
+    {
+        var file1 = path.resolve(UTF8ToString(name1));
+        var file2 = path.resolve(UTF8ToString(name2));
+        var stat1, stat2;
+        try
+        {
+            stat1 = fs.statSync(file1, {bigint: true});
+            stat2 = fs.statSync(file2, {bigint: true});
+        }
+        catch (e)
+        {
+            return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 0 : -1;
+        }
+        if (stat1.ino === 0n || stat2.ino === 0n) return -1;
+        if (stat1.dev !== stat2.dev || stat1.ino !== stat2.ino) return 0;
+        if (file1 === file2) return 1;
+        try
+        {
+            var id1 = id(file1), id2 = id(file2);
+            if (id1 !== null && id2 !== null) return id1 === id2 ? 1 : 0;
+        }
+        catch (e)
+        {
+        }
+        return 1;
+    }
+    catch (e)
+    {
+        return -1;
+    }
+});
+/**
+ * The host function for the same file (SysWasmHost.hpp): only a Windows
+ * host has it.
+ */
+extern "C" int orxWasmSameFile(const char *name1, const char *name2)
+{
+    return nodeWindowsHost() ? wasmSameFile(name1, name2) : -1;
+}
+
 /**
  * A Windows host keeps one sharing mode, RX_SH_DENYRW (an OPEN without
  * SHARED, SHAREREAD or SHAREWRITE): the file is opened unshared

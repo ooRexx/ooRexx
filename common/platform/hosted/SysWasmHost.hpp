@@ -130,6 +130,19 @@ int orxWasmSetFileAttributes(const char *name, int attributes) __attribute__((we
  */
 int orxWasmStoredName(const char *name, char *buf, int size) __attribute__((weak));
 /**
+ * A host whose file names are its own (Windows): whether the directory of a
+ * name (the name itself, if it is a directory; else the nearest directory
+ * that exists above it) tells its names apart by case.  1 it does, 0 it does
+ * not, -1 the host cannot tell (NULL: never).
+ */
+int orxWasmCaseSensitive(const char *name) __attribute__((weak));
+/**
+ * Whether two names are the same existing file, when the host knows better
+ * than by their names: 1 the same, 0 not (or one does not exist), -1 the
+ * host cannot tell (NULL: never): their names are compared then.
+ */
+int orxWasmSameFile(const char *name1, const char *name2) __attribute__((weak));
+/**
  * open() with a sharing mode, for a host that has them (Windows): the file
  * named, with the C library's open() flags and mode, and share one of
  * SysFile.hpp's RX_SH_DENYRW, RX_SH_DENYWR, RX_SH_DENYRD, RX_SH_DENYNO

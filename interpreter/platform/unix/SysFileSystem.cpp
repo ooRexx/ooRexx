@@ -1510,6 +1510,17 @@ bool SysFileSystem::setCurrentDirectory(const char *directory)
  */
 bool samePaths(const char *path1, const char *path2)
 {
+#if defined(ORX_WASM)
+    // a host that knows (Windows: the files' identifiers) says
+    if (orxWasmSameFile != NULL)
+    {
+        int same = orxWasmSameFile(path1, path2);
+        if (same >= 0)
+        {
+            return same == 1;
+        }
+    }
+#endif
     AutoFree actualPath1 = SysProcess::realPath(path1);
 
     // realpath() gives a NULL return if the file does not exist. For this operation
