@@ -93,6 +93,12 @@
  *------------------------------------------------------------------*/
 #include "rxsock.h"
 
+#if defined(__wasi__)
+// WASI preview 1 has no sockets: the calls below are the host's
+// (its SysWasiSockets.h, on the build's include path)
+#include "SysWasiSockets.h"
+#endif
+
 /*-/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\-*/
 /*-\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/-*/
 
@@ -293,6 +299,14 @@ void stemToSockAddr(RexxCallContext *context, StemManager &stem, sockaddr_in *pS
     else
     {
         pSockAddr->sin_family = (short) strtol(pszFamily,NULL,10);
+#ifdef __wasi__
+        // the native number of AF_INET (2 on every platform ooRexx runs on);
+        // wasi-libc's is 1, which socket.cls reads as AF_LOCAL
+        if (pSockAddr->sin_family == 2)
+        {
+            pSockAddr->sin_family = AF_INET;
+        }
+#endif
     }
 
     /*---------------------------------------------------------------
@@ -339,7 +353,12 @@ void sockAddrToStem(RexxCallContext *context, sockaddr_in *pSockAddr, StemManage
     /*---------------------------------------------------------------
      * set family
      *---------------------------------------------------------------*/
+#ifdef __wasi__
+    // AF_INET as its native number (2), not wasi-libc's (1, AF_LOCAL natively)
+    stem.setValue("FAMILY", context->WholeNumber(pSockAddr->sin_family == AF_INET ? 2 : pSockAddr->sin_family));
+#else
     stem.setValue("FAMILY", context->WholeNumber(pSockAddr->sin_family));
+#endif
 
     /*---------------------------------------------------------------
      * set port

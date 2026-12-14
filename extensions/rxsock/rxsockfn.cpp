@@ -105,6 +105,12 @@
  *------------------------------------------------------------------*/
 #include "rxsock.h"
 
+#if defined(__wasi__)
+// WASI preview 1 has no sockets: the calls below are the host's
+// (its SysWasiSockets.h, on the build's include path)
+#include "SysWasiSockets.h"
+#endif
+
 /*------------------------------------------------------------------
  * sock_errno()
  *------------------------------------------------------------------*/
