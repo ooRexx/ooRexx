@@ -89,7 +89,9 @@ class InputWriterThread : public SysThread
 public:
     inline InputWriterThread() : SysThread(),
         pipe(0), inputBuffer(NULL), bufferLength(0), error(0) { }
-    inline ~InputWriterThread() { terminate(); }
+    // A thread that was started is waited for: when ioCommandHandler() returns
+    // early, it may still be using its pipe and buffer.
+    inline ~InputWriterThread() { waitForTermination(); }
 
     void start(int _pipe)
     {
@@ -131,13 +133,16 @@ class ErrorReaderThread : public SysThread
 public:
     inline ErrorReaderThread() : SysThread(),
         pipe(0), errorBuffer(NULL), bufferLength(0), error(0) { }
+    // A thread that was started is waited for before its buffer is freed:
+    // when ioCommandHandler() returns early, it may still be reading into it
+    // (and reallocating it).
     inline ~ErrorReaderThread()
     {
+        waitForTermination();
         if (errorBuffer != NULL)
         {
             free(errorBuffer);
         }
-        terminate();
     }
 
     void start(int _pipe)
@@ -805,7 +810,7 @@ RexxObjectPtr ErrorRedirection(RexxExitContext *context, int errCode)
 {
     // raise 98.923 Address command redirection failed
     context->RaiseException1(Error_Execution_address_redirection_failed,
-      context->CString(strerror(errno)));
+      context->CString(strerror(errCode)));
     return NULLOBJECT;
 }
 
@@ -1013,7 +1018,12 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
             }
             if (outputLength != 0) // 0 is EOF, success
             {
-                return ErrorRedirection(context, errno);
+                int readError = errno;
+                // close our end, so that a command still writing to its
+                // stdout does not block, and the ERROR and INPUT threads
+                // (which the destructors wait for) can finish
+                close(output[0]);
+                return ErrorRedirection(context, readError);
             }
             close(output[0]);
         }
