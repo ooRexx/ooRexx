@@ -1679,6 +1679,7 @@ struct TlsIdentity
     std::string data;                  // the file's bytes as last read well (TLSOptions); "": read the file
     std::vector<std::string> names;    // lowercase; "*.example.org" for any one label
     std::vector<std::string> staple;   // OCSP responses to staple: its own, its chain's ("" none)
+    bool fetch = false;                // the server fetches them itself ("fetch", step 4)
 };
 
 struct RevocationSet;
@@ -1789,6 +1790,7 @@ static TlsSettings tlsSettings(RexxMethodContext *context, RexxArrayObject a)
             id.data = parts.size() > 3 ? parts[3] : "";
             id.staple = stringsOf(context, context->ArraySize((RexxArrayObject)one) >= 5
                                                ? context->ArrayAt((RexxArrayObject)one, 5) : NULLOBJECT);
+            id.fetch = parts.size() > 5 && parts[5] == "1";
             t.ids.push_back(id);
         }
     }
@@ -9196,7 +9198,7 @@ static bool schServerCredentials(RexxMethodContext *context, const TlsSettings &
 {
     for (const TlsIdentity &one : t.ids)
     {
-        if (!one.staple.empty() && !one.staple[0].empty())
+        if (one.fetch || (!one.staple.empty() && !one.staple[0].empty()))
         {
             // Schannel's server never staples, however its certificate is
             // given (measured: probes/revocation/, parts 2 and 3)
@@ -21082,9 +21084,26 @@ RexxRoutine0(logical_t, oosockets_test_switches)
 #endif
 }
 
+// stapleTestRefresh (oosockets.cls): the seconds until a response a server
+// fetches to staple is fetched again (OOSOCKETS_TEST_STAPLE_REFRESH, whole
+// seconds, 1 to 60, for the tests); .nil if not set, and always in a build
+// without the tests' switches (Rony's F1).
+RexxRoutine0(RexxObjectPtr, oosockets_test_staple_refresh)
+{
+#ifdef OOSOCKETS_TEST_SWITCHES
+    int ms = testMs("OOSOCKETS_TEST_STAPLE_REFRESH");    // the variable is in seconds
+    if (ms > 0 && ms <= 60)
+    {
+        return context->WholeNumber(ms);
+    }
+#endif
+    return context->Nil();
+}
+
 static RexxRoutineEntry oosockets_routines[] =
 {
     REXX_TYPED_ROUTINE(oosockets_test_switches, oosockets_test_switches),
+    REXX_TYPED_ROUTINE(oosockets_test_staple_refresh, oosockets_test_staple_refresh),
     REXX_LAST_ROUTINE()
 };
 

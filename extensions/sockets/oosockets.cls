@@ -2262,9 +2262,18 @@ halted:
     1.3 with OpenSSL 3.6 or later (only the first otherwise). A file is
     read again when it changes, as the others (problems). A response that
     is not successful, is not for the certificate, or has expired, is a
-    SYNTAX condition, 48.4. Windows' own TLS cannot staple: a server with a
-    response needs OpenSSL there (OOSOCKETS_TLS=openssl), else making it is
-    48.4 "OCSP stapling needs OpenSSL". */
+    SYNTAX condition, 48.4. In place of a response, "fetch": the server
+    fetches it itself from the OCSP responder (http://) the certificate
+    names, when it is made, and again in an activity of its own when half
+    of the response's validity has gone, until it is closed (see
+    fetchStaples). A response that cannot be fetched leaves the last good
+    one stapled while it is current, and problems says why; with no current
+    one, none is stapled. "fetch" for a certificate that names no http://
+    OCSP responder is a SYNTAX condition, 88.938; for one whose issuer's
+    certificate is neither in file nor trusted (trust), 48.4. Windows' own
+    TLS cannot staple: a server with a response, or "fetch", needs OpenSSL
+    there (OOSOCKETS_TLS=openssl), else making it is 48.4 "OCSP stapling
+    needs OpenSSL". */
 ::method certificate
   expose identities version ocspMaxAge
   use strict arg file, password = "", names = .nil, response = .nil
@@ -2287,6 +2296,15 @@ halted:
       st~place = i
       if one == .nil then do
         st~file = .nil; st~response = .nil
+      end
+      else if \one~isA(.OCSPResponse), one~string~lower == "fetch" then do
+        st~file = .nil; st~response = .nil; st~fetch = .true
+        st~busy = .false; st~problem = ""
+        r = self~fetchSetup(st, e)
+        if r[1] == "NOSOURCE" then
+          raise syntax 88.938 array('"fetch"', .Certificate~new(r[3])~subject", which" r[2]~substr(4), "a file or an OCSPResponse")
+        if r[1] \== "OK" then
+          raise syntax 48.4 array("cannot use" file": cannot fetch its OCSP response:" r[2], "", 0, "", "TLS")
       end
       else if one~isA(.OCSPResponse) then do
         st~file = .nil; st~response = one
@@ -2335,10 +2353,165 @@ halted:
   expose identities
   do e over identities
     do st over e~staples
-      if st~response \== .nil | st~file \== .nil then return .true
+      if st~hasIndex("FETCH") | st~response \== .nil | st~file \== .nil then return .true
     end
   end
   return .false
+
+-- What the server asks to fetch st, a response to staple for the place-th
+-- certificate of e's chain ("fetch"): its certificate, the responders, the
+-- request, kept in st; due at once. The result of nOcspFor.
+::method fetchSetup private
+  use arg st, e
+  r = self~nOcspFor(e~data, e~password, st~place, self~trusted)
+  if r[1] \== "OK" then return r
+  st~cert = .Certificate~new(r[3])
+  st~issuer = .Certificate~new(r[4])
+  st~urls = r[5]; st~ocspAsk = r[6]
+  if st~place == 1 then st~name = "the OCSP response for" e~file
+  else st~name = "the OCSP response for certificate" st~place "of" e~file
+  st~due = 0
+  return r
+
+/** Whether a server with it fetches a response to staple itself
+    (certificate's "fetch"). */
+::method fetches package
+  expose identities
+  do e over identities
+    do st over e~staples
+      if st~hasIndex("FETCH") then return .true
+    end
+  end
+  return .false
+
+/* fetchStaples: fetches the responses to staple that are due
+   (certificate's "fetch"), each from its responders in turn (the
+   certificate's OCSP addresses, http://), all within
+   onlineRevocationTimeout, over ooSockets' own TCPSocket (as online
+   checking: httpFetch). A response is due when the server is made, and
+   then when half of its validity has gone (from its thisUpdate to its
+   nextUpdate, or ocspMaxAge without one), but not sooner than a minute
+   after it was fetched; one that could not be fetched, five minutes later
+   (OOSOCKETS_TEST_STAPLE_REFRESH, seconds, replaces both: the tests). What
+   is fetched counts for every server with this TLSOptions, which makes its
+   context again (version). */
+::method fetchStaples package unguarded
+  signal on halt name halted
+  jobs = self~staplesDue
+  if jobs~items == 0 then return
+  f = .RevocationFetching~new(self~onlineRevocationTimeout)
+  do st over jobs
+    done = .false
+    do
+      got = .nil; why = "it names no http:// OCSP responder"; from = ""
+      do url over st~urls
+        r = f~round(.array~of(.array~of("OCSP", url, st~ocspAsk, "")), -1)
+        from = url
+        if r[1][1][3] \== .nil then do
+          got = r[1][1][3]
+          leave
+        end
+        why = r[1][1][4]
+      end
+      self~stapleFetched(st, got, from, why)
+      done = .true
+    finally
+      if \done then self~stapleFetched(st, .nil, from, "halted")
+    end
+  end
+  return
+halted:
+  raise propagate
+
+-- The responses to staple that are due, each marked as being fetched.
+::method staplesDue private
+  expose identities
+  numeric digits 20
+  now = .DateTime~new~toTimeZone(0)~fullDate
+  jobs = .array~new
+  do e over identities
+    do st over e~staples
+      if \st~hasIndex("FETCH") then iterate
+      if st~busy | st~urls~items == 0 | st~due > now then iterate
+      st~busy = .true
+      jobs~append(st)
+    end
+  end
+  return jobs
+
+/* nextStapleDue: the seconds until a response to staple is next due
+   (fetchStaples), 0 if one is now; .nil if none is to be fetched. */
+::method nextStapleDue package
+  expose identities
+  numeric digits 20
+  now = .DateTime~new~toTimeZone(0)~fullDate
+  next = .nil
+  do e over identities
+    do st over e~staples
+      if \st~hasIndex("FETCH") then iterate
+      if st~urls~items == 0 then iterate
+      due = st~due
+      if st~busy then due = now + 1000000     -- being fetched: look again in a second
+      if next == .nil then next = due
+      else next = min(next, due)
+    end
+  end
+  if next == .nil then return .nil
+  return max(0, (next - now) / 1000000)
+
+-- What fetching st gave: data (the response's bytes; .nil if none came),
+-- from the responder at url; why, if none.
+::method stapleFetched private
+  expose version ocspMaxAge
+  use arg st, data, url, why
+  numeric digits 20
+  now = .DateTime~new~toTimeZone(0)~fullDate
+  st~busy = .false
+  if data \== .nil then do
+    r = .nil
+    do
+      r = .OCSPResponse~new(data)
+    catch syntax
+      r = .nil
+    end
+    d = .nil
+    if r == .nil then why = "not an OCSP response"
+    else if r~status \== "successful" then why = "its status is" r~status
+    else do
+      d = r~statusOf(st~cert, st~issuer)
+      if d == .nil then why = "it is not for" st~cert~subject", serial" st~cert~serial
+      else if r~expired(ocspMaxAge) then why = "it has expired"
+    end
+    if d \== .nil, \r~expired(ocspMaxAge) then do
+      st~response = r
+      st~fetchedAt = utcText(.DateTime~new~toTimeZone(0))
+      st~problem = ""
+      -- half its validity (ocspMaxAge without nextUpdate), a minute at least
+      this = d~thisUpdate~fullDate
+      if d~nextUpdate \== .nil then till = d~nextUpdate~fullDate
+      else till = this + ocspMaxAge * 1000000
+      st~due = max(this + (till - this) % 2, now + 60000000)
+      wait = stapleTestRefresh()
+      if wait \== .nil then st~due = now + wait * 1000000
+      version += 1
+      return
+    end
+  end
+  if url \== "" then why = url":" why
+  text = "cannot fetch" st~name":" why
+  if st~response \== .nil, \st~response~expired(ocspMaxAge) then
+    text = text "(still stapling the one fetched" st~fetchedAt")"
+  else do
+    text = text"; none is stapled"
+    if st~response \== .nil then do           -- expired: the servers make their context without it
+      st~response = .nil
+      version += 1
+    end
+  end
+  st~problem = text
+  wait = stapleTestRefresh()
+  if wait == .nil then wait = 300
+  st~due = now + wait * 1000000
 
 /** revocationList(source): checks the peer's chain against the revocation
     lists in source, a file (DER, or PEM with any number of lists, "X509
@@ -2449,7 +2622,19 @@ halted:
   do e over identities
     if fileChanged(e, now) then do
       why = self~identityRead(e)
-      if why == "" then version += 1
+      if why == "" then do
+        version += 1
+        do st over e~staples                   -- "fetch": for the certificate as it is now
+          if \st~hasIndex("FETCH") then iterate
+          st~response = .nil
+          r = self~fetchSetup(st, e)
+          if r[1] == "OK" then st~problem = ""
+          else do
+            st~urls = .array~new
+            st~problem = "cannot fetch the OCSP response for" e~file":" r[2]
+          end
+        end
+      end
       else call fileRefused e, why
     end
     do st over e~staples
@@ -2585,7 +2770,11 @@ halted:
       else if st~response~expired(ocspMaxAge) then staple~append("")
       else staple~append(st~response~der)
     end
-    ids~append(.array~of(id~file, id~password, id~names~copy, id~data, staple))
+    fetch = 0
+    do st over id~staples
+      if st~hasIndex("FETCH") then fetch = 1
+    end
+    ids~append(.array~of(id~file, id~password, id~names~copy, id~data, staple, fetch))
   end
   listed = .array~new; certs = .array~new
   do e over lists
@@ -3974,7 +4163,8 @@ halted:
 ::method nTLS private external "LIBRARY oosockets server_tls"
 
 ::method init
-  expose options version
+  expose options version refresher
+  refresher = .nil
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
     use strict arg pointer, options
     settings = serverSettings(options, "TLSServerSocket~adopt")
@@ -3991,6 +4181,19 @@ halted:
     self~close
     raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
   end
+  if options~fetches then refresher = .StapleRefresher~new(self, options)
+
+/** close: as TCPServerSocket's; a server that fetches its responses to
+    staple (TLSOptions~certificate's "fetch") stops fetching them. */
+::method close unguarded
+  expose refresher
+  if var("refresher"), refresher \== .nil then refresher~stop
+  forward class (super)
+
+-- Its responses to staple fetched again (StapleRefresher): its context
+-- made again with them.
+::method staplesFetched package unguarded
+  self~renew
 
 /** accept: as TCPServerSocket's, a TLSSocket. Before each, the files of the
     server's TLSOptions are looked at (see TLSOptions), and a client is
@@ -4001,11 +4204,13 @@ halted:
 
 -- The server's context made again when its TLSOptions' files have changed.
 ::method renew private
-  expose options version
+  expose options version refresher
   v = options~version
   if v == version then return
   r = self~nTLS(options~settings)
   if r[1] == "OK" then version = v
+  if refresher \== .nil then refresher~schedule
+  else if options~fetches then refresher = .StapleRefresher~new(self, options)
 
 ::method accepted private
   expose options
@@ -5732,7 +5937,8 @@ halted:
   return "DTLSServerSocket"
 
 ::method init
-  expose port closed acceptTimeout options version
+  expose port closed acceptTimeout options version refresher
+  refresher = .nil
   signal on halt name halted
   handle = ""
   if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
@@ -5773,12 +5979,18 @@ halted:
     raise syntax 48.4 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
   end
   if port == 0 then port = self~localPort
+  if options~fetches then refresher = .StapleRefresher~new(self, options)
   return
 halted:
   raise propagate
 
 ::method uninit
   self~nFree
+
+-- Its responses to staple fetched again (StapleRefresher): its context
+-- made again with them.
+::method staplesFetched package unguarded
+  self~renew
 
 /** adopt(handle, options) (class method): a DTLSServerSocket of a UDP
     socket that is not connected, that the program got from elsewhere
@@ -5842,16 +6054,22 @@ halted:
 -- The server's context made again when its TLSOptions' files have changed
 -- (see TLSOptions), for the clients from then on.
 ::method renew private
-  expose options version
+  expose options version refresher closed
+  if closed then return
   v = options~version
   if v == version then return
   r = self~nRenew(options~settings)
   if r[1] == "OK" then version = v
+  if refresher \== .nil then refresher~schedule
+  else if options~fetches then refresher = .StapleRefresher~new(self, options)
 
-/** close: stops the server; the connections it accepted end with it. */
+/** close: stops the server; the connections it accepted end with it. A
+    server that fetches its responses to staple (TLSOptions~certificate's
+    "fetch") stops fetching them. */
 ::method close unguarded
-  expose closed
+  expose closed refresher
   closed = .true
+  if var("refresher"), refresher \== .nil then refresher~stop
   self~nClose
   return "READY:"
 
@@ -7404,6 +7622,7 @@ halted:
 -- A response to staple, as problems names it.
 ::routine stapleName
   use arg st
+  if st~hasIndex("FETCH") then return st~name
   if st~file \== .nil then return st~file
   return "the OCSP response given"
 
@@ -7429,6 +7648,7 @@ halted:
   -- the public authorities' (Rony, 7/12/2026).
   if options~clientCertificate \== "none", options~trusted~items == 0 then
     raise syntax 88.938 array('TLSOptions~clientCertificate "'options~clientCertificate'"', "the system's trusted certificates", "TLSOptions~trust with the clients' certificates or their CA")
+  options~fetchStaples                       -- certificate's "fetch": what is due, now
   return options~settings
 
 ::routine clientStaples
@@ -7436,6 +7656,11 @@ halted:
   if options == .nil then return
   if \options~staples then return
   raise syntax 48.4 array("a client cannot staple an OCSP response: OpenSSL and Schannel send none for a client's certificate" where, "", 0, "", "TLS")
+
+-- OOSOCKETS_TEST_STAPLE_REFRESH: the seconds until a response to staple is
+-- fetched again (the tests); .nil if not set, and in a build without the
+-- tests' switches (Rony's F1: it reads nothing then).
+::routine stapleTestRefresh external "LIBRARY oosockets oosockets_test_staple_refresh"
 
 -- The names a server sent with its request for a client's certificate (r:
 -- "OK" and an array of names, each as DER), as Certificate's subject is
@@ -7478,6 +7703,57 @@ halted:
     chain~append(c)
   end
   return chain
+
+/*============================================================================*/
+/* A server's responses to staple, fetched again (revocation, step 4)         */
+/*============================================================================*/
+
+/* A TLSServerSocket or DTLSServerSocket whose TLSOptions has "fetch" for a
+   certificate (TLSOptions~certificate) has one: an alarm (.Alarm) for when
+   the next response is due (TLSOptions~nextStapleDue); then, in the alarm's
+   activity, the TLSOptions fetches what is due (fetchStaples), the server
+   makes its context again with it (staplesFetched), and the next alarm is
+   set. The server's close stops it. A server whose context changes for
+   another reason (its files read again: renew) sets it again, since a
+   certificate read again is due at once.                               */
+::class StapleRefresher private
+
+::method init
+  expose server options alarm stopped
+  use arg server, options
+  alarm = .nil
+  stopped = .false
+  self~schedule
+
+/* schedule: the alarm set for the next response due; none if none is. */
+::method schedule
+  expose options alarm stopped
+  if stopped then return
+  if alarm \== .nil then alarm~cancel
+  alarm = .nil
+  wait = options~nextStapleDue
+  if wait == .nil then return
+  alarm = .Alarm~new(max(wait, 0.01), .message~new(self, "ring"))
+
+-- The alarm: what is due fetched, the server's context made again, the
+-- next alarm set.
+::method ring unguarded
+  expose server options stopped
+  if stopped then return
+  do
+    options~fetchStaples
+    if \stopped then server~staplesFetched
+  catch syntax
+    nop                                      -- the server closed meanwhile: nothing to renew
+  end
+  self~schedule
+
+/* stop: no more alarms. */
+::method stop
+  expose alarm stopped
+  stopped = .true
+  if alarm \== .nil then alarm~cancel
+  alarm = .nil
 
 /*============================================================================*/
 /* Online checking and missing intermediates: the fetching                    */
