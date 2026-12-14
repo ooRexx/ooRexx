@@ -121,7 +121,9 @@
     X(d2i_OCSP_BASICRESP) X(OCSP_BASICRESP_free) X(OCSP_basic_verify) \
     X(d2i_OCSP_RESPONSE) X(i2d_OCSP_RESPONSE) X(OCSP_RESPONSE_free) \
     X(X509_STORE_CTX_set0_untrusted) X(X509_STORE_CTX_get_error) X(X509_STORE_CTX_get_current_cert) \
-    X(X509_VERIFY_PARAM_set_time)
+    X(X509_VERIFY_PARAM_set_time) \
+    X(X509_STORE_CTX_new) X(X509_STORE_CTX_free) X(X509_STORE_CTX_init) X(X509_STORE_CTX_set_default) \
+    X(X509_STORE_CTX_get0_param) X(X509_VERIFY_PARAM_set1)
 
 struct OsslTable
 {
@@ -595,5 +597,11 @@ static bool osslLoad(std::string &why)
 #define X509_STORE_CTX_get_error (ossl.X509_STORE_CTX_get_error)
 #define X509_STORE_CTX_get_current_cert (ossl.X509_STORE_CTX_get_current_cert)
 #define X509_VERIFY_PARAM_set_time (ossl.X509_VERIFY_PARAM_set_time)
+#define X509_STORE_CTX_new (ossl.X509_STORE_CTX_new)
+#define X509_STORE_CTX_free (ossl.X509_STORE_CTX_free)
+#define X509_STORE_CTX_init (ossl.X509_STORE_CTX_init)
+#define X509_STORE_CTX_set_default (ossl.X509_STORE_CTX_set_default)
+#define X509_STORE_CTX_get0_param (ossl.X509_STORE_CTX_get0_param)
+#define X509_VERIFY_PARAM_set1 (ossl.X509_VERIFY_PARAM_set1)
 
 #endif // OOSOCKETS_OSSL_H

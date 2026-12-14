@@ -237,6 +237,14 @@ int X509_STORE_CTX_get_error(const X509_STORE_CTX *ctx);
 X509 *X509_STORE_CTX_get_current_cert(const X509_STORE_CTX *ctx);
 // The tests' OOSOCKETS_TEST_VERIFY_TIME.
 void X509_VERIFY_PARAM_set_time(X509_VERIFY_PARAM *param, time_t t);
+// A chain verified again after the handshake, with what was fetched (see
+// "Checks after the handshake" in oosockets.cpp).
+X509_STORE_CTX *X509_STORE_CTX_new(void);
+void X509_STORE_CTX_free(X509_STORE_CTX *ctx);
+int X509_STORE_CTX_init(X509_STORE_CTX *ctx, X509_STORE *trust_store, X509 *target, struct stack_st_X509 *untrusted);
+int X509_STORE_CTX_set_default(X509_STORE_CTX *ctx, const char *name);
+X509_VERIFY_PARAM *X509_STORE_CTX_get0_param(const X509_STORE_CTX *ctx);
+int X509_VERIFY_PARAM_set1(X509_VERIFY_PARAM *to, const X509_VERIFY_PARAM *from);
 int OCSP_basic_verify(OCSP_BASICRESP *bs, struct stack_st_X509 *certs, X509_STORE *st, unsigned long flags);
 // (OCSP_RESPONSE is struct ocsp_response_st; said so, since Windows' wincrypt.h
 // has a macro of that name)

@@ -1224,8 +1224,9 @@ halted:
     self~enterWrite
     do
       r = self~nTLSMore(timeout)
-      loop while r[1] == "AGAIN"
-        r = self~nTLSMore(r[2])
+      loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
+        if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
+        else r = self~nTLSMore(self~fetchRound(r))   -- see fetchRound
       end
     finally
       self~leaveWrite
@@ -1256,7 +1257,7 @@ halted:
     one). The handshake is made now, waiting at most readTimeout; not making
     it is a SYNTAX condition, 48.4, and the socket is closed. */
 ::method startTLSServer unguarded
-  expose tls closed st desc peerHost peerPort readTimeout
+  expose tls closed st desc peerHost peerPort readTimeout fetchLimit
   signal on halt name halted
   use strict arg options
   settings = serverSettings(options, "TCPSocket~startTLSServer")
@@ -1268,9 +1269,11 @@ halted:
       self~beforeHandshake(where)
       timeout = readTimeout
       if timeout == .nil then timeout = -1
+      fetchLimit = options~onlineRevocationTimeout
       r = self~nStartTLSServer(settings, timeout)
-      loop while r[1] == "AGAIN"
-        r = self~nTLSMore(r[2])
+      loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
+        if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
+        else r = self~nTLSMore(self~fetchRound(r))   -- see fetchRound
       end
     finally
       self~leaveWrite
@@ -1435,13 +1438,16 @@ halted:
       return "ERROR"
     end
   r = self~nRecv(65536, timeout)
-  loop while r[1] == "AGAIN", \inputShut     -- see "HALT" in oosockets.cpp
-    r = self~nRecv(65536, r[2])
+  -- "REVOCATION": see fetchRound (a poll does not wait for it)
+  loop while (r[1] == "AGAIN" | (r[1] == "REVOCATION" & \poll)), \inputShut
+    if r[1] == "AGAIN" then r = self~nRecv(65536, r[2])   -- see "HALT" in oosockets.cpp
+    else r = self~nRecv(65536, self~fetchRound(r))
   end
   if inputShut then do                       -- shutdownInput, while it waited
     self~discardInput
     return "EOF"
   end
+  if r[1] == "REVOCATION" then return "TIMEOUT"
   select
     when r[1] == "OK" then do
       buffer = buffer || r[2]
@@ -1486,8 +1492,9 @@ halted:
       return .array~of("ERROR")
     end
   r = self~nPeek(max, timeout)
-  loop while r[1] == "AGAIN", \inputShut     -- see "HALT" in oosockets.cpp
-    r = self~nPeek(max, r[2])
+  loop while (r[1] == "AGAIN" | r[1] == "REVOCATION"), \inputShut
+    if r[1] == "AGAIN" then r = self~nPeek(max, r[2])     -- see "HALT" in oosockets.cpp
+    else r = self~nPeek(max, self~fetchRound(r))         -- see fetchRound
   end
   if inputShut then do                       -- shutdownInput, while it waited
     self~discardInput
@@ -1635,6 +1642,30 @@ halted:
   use arg r
   st = "ERROR"; desc = ("ERROR:" || r[3] r[2])~strip
 
+-- A server's read, write or handshake that answers "REVOCATION" waits for
+-- the checks after its handshake (see "Checks after the handshake" in
+-- oosockets.cpp): what they need is fetched (RevocationFetching, with the
+-- server's TLSOptions~onlineRevocationTimeout for all of it), and the
+-- seconds left of the call's own timeout (-1, none) are returned, to call
+-- it again. Nothing has been read or sent meanwhile.
+::method fetchRound private unguarded
+  expose fetching fetchLimit
+  signal on halt name halted
+  use arg r
+  if var("fetchLimit") == 0 then fetchLimit = 10
+  if var("fetching") == 0 then fetching = .RevocationFetching~new(fetchLimit)
+  else if fetching == .nil then fetching = .RevocationFetching~new(fetchLimit)
+  f = fetching~round(r[3], r[2])
+  self~nRevocationFetched(f[1], f[2])
+  return f[3]
+halted:
+  raise propagate
+
+-- TLSServerSocket~accept: the server's TLSOptions~onlineRevocationTimeout.
+::method "fetchLimit=" package unguarded
+  expose fetchLimit
+  use arg fetchLimit
+
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose linger readTimeout writeTimeout
@@ -1779,7 +1810,11 @@ halted:
   if var("kept") == 0 then kept = .mutableBuffer~new
   if kept~length == 0 then return .array~of("OK", 0)
   r = self~nSend(kept~string, timeout)
-  loop while r[1] == "AGAIN"               -- see "HALT" in oosockets.cpp
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"   -- see "HALT" in oosockets.cpp
+    if r[1] == "REVOCATION" then do          -- see fetchRound: nothing went out
+      r = self~nSend(kept~string, self~fetchRound(r))
+      iterate
+    end
     kept = .mutableBuffer~new(kept~substr(r[2] + 1))   -- what went out is not kept
     r = self~nSend(kept~string, r[3])
   end
@@ -1799,7 +1834,11 @@ halted:
   use arg data, timeout
   total = 0
   r = self~nSend(data, timeout)
-  loop while r[1] == "AGAIN"
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
+    if r[1] == "REVOCATION" then do          -- see fetchRound: nothing went out
+      r = self~nSend(data, self~fetchRound(r))
+      iterate
+    end
     total += r[2]
     data = data~substr(r[2] + 1)
     r = self~nSend(data, r[3])
@@ -2671,6 +2710,7 @@ halted:
 ::class Certificate public
 
 ::method nSha256 class private external "LIBRARY oosockets tls_sha256"
+::method nShortLived private external "LIBRARY oosockets tls_short_lived"
 
 /** fingerprintOf(der) (class method): the SHA-256 of der, as 64
     hexadecimal digits. */
@@ -2726,6 +2766,17 @@ notOne:
 ::method names
   expose names
   return names~copy
+
+/** isShortLived: whether the certificate is a short-lived subscriber
+    certificate as the CA/Browser Forum's Baseline Requirements say (1.6.1,
+    6.3.2): not an authority's, issued on or after 2026-03-15 and valid for
+    at most 7 days (604,800 seconds, both ends counted), or issued on or
+    after 2024-03-15 and valid for at most 10 days. Such a certificate
+    needs no revocation information: with TLSOptions~onlineRevocation
+    "hard", one that names no source of it is accepted. */
+::method isShortLived
+  expose der
+  return self~nShortLived(der)
 
 /** The certificate as PEM: base64 between BEGIN and END CERTIFICATE lines. */
 ::method pem
@@ -3884,8 +3935,11 @@ halted:
   if r[1] == "OK" then version = v
 
 ::method accepted private
+  expose options
   use arg pointer
-  return .TLSSocket~new(pointer)
+  s = .TLSSocket~new(pointer)
+  s~fetchLimit = options~onlineRevocationTimeout   -- see TCPSocket~fetchRound
+  return s
 
 /** adopt(handle, options) (class method): a TLSServerSocket of a TCP
     socket that listens, that the program got from elsewhere (see
@@ -5175,6 +5229,7 @@ halted:
   signal on halt name halted
   use strict arg data
   self~checkOpen
+  self~handshakeMade                         -- and the checks after it (see fetchRound)
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   data = data~string
@@ -5215,6 +5270,7 @@ halted:
   signal on halt name halted
   use arg peek
   self~checkOpen
+  self~handshakeMade                         -- and the checks after it (see fetchRound)
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   self~enterRead(.false)                     -- see ReadGate
@@ -5402,23 +5458,50 @@ halted:
 -- if it has not yet (for peerCertificate, protocol and cipher), at most
 -- receiveTimeout; a failed handshake is a SYNTAX condition, as a send's.
 ::method handshakeMade private unguarded
-  expose closed receiveTimeout
+  expose closed receiveTimeout made
   signal on halt name halted
   if closed then return
+  if var("made") then return
   r = self~nPeerCertificates
-  if r[1] \== "PENDING" then return
+  if r[1] \== "PENDING" then do
+    if r[1] == "OK" then made = .true
+    return
+  end
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   r = self~nHandshake(timeout)
-  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
-    r = self~nHandshake(r[2])
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"   -- see "HALT" in oosockets.cpp
+    if r[1] == "AGAIN" then r = self~nHandshake(r[2])
+    else r = self~nHandshake(self~fetchRound(r))       -- see fetchRound
   end
   if r[1] == "TIMEOUT" then
     self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
   if r[1] \== "OK" then self~raiseError(r)
+  made = .true
   return
 halted:
   raise propagate
+
+-- An accepted client's handshake that answers "REVOCATION" waits for the
+-- checks after it (see "Checks after the handshake" in oosockets.cpp), as
+-- TCPSocket~fetchRound says; the seconds left of its timeout are returned.
+::method fetchRound private unguarded
+  expose fetching fetchLimit
+  signal on halt name halted
+  use arg r
+  if var("fetchLimit") == 0 then fetchLimit = 10
+  if var("fetching") == 0 then fetching = .RevocationFetching~new(fetchLimit)
+  else if fetching == .nil then fetching = .RevocationFetching~new(fetchLimit)
+  f = fetching~round(r[3], r[2])
+  self~nRevocationFetched(f[1], f[2])
+  return f[3]
+halted:
+  raise propagate
+
+-- DTLSServerSocket~accept: the server's TLSOptions~onlineRevocationTimeout.
+::method "fetchLimit=" package unguarded
+  expose fetchLimit
+  use arg fetchLimit
 
 ::method keepPeer private unguarded
   expose peerDers stapledDers closed
@@ -5650,7 +5733,7 @@ halted:
     returns its .DTLSSocket; its handshake ends on its first receive or
     send. With an acceptTimeout that expires, returns .nil. */
 ::method accept unguarded
-  expose port closed acceptTimeout
+  expose port closed acceptTimeout options
   signal on halt name halted
   if closed then
     raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
@@ -5667,7 +5750,11 @@ halted:
     self~leaveRead
   end
   select
-    when r[1] == "OK" then return .DTLSSocket~new(r[2])
+    when r[1] == "OK" then do
+      c = .DTLSSocket~new(r[2])
+      c~fetchLimit = options~onlineRevocationTimeout   -- see DTLSSocket~fetchRound
+      return c
+    end
     when r[1] == "TIMEOUT" then return .nil
     when closed then
       raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
@@ -7267,10 +7354,6 @@ halted:
   -- the public authorities' (Rony, 7/12/2026).
   if options~clientCertificate \== "none", options~trusted~items == 0 then
     raise syntax 88.938 array('TLSOptions~clientCertificate "'options~clientCertificate'"', "the system's trusted certificates", "TLSOptions~trust with the clients' certificates or their CA")
-  -- A server cannot ask the certificates' sources: OpenSSL can stop only a
-  -- client's handshake for it (SSL_set_retry_verify)
-  if options~onlineRevocation \== "none" then
-    raise syntax 88.938 array('TLSOptions~onlineRevocation "'options~onlineRevocation'"', who, "TLSOptions~revocationList with the clients' CA's lists")
   return options~settings
 
 -- The names a server sent with its request for a client's certificate (r:
@@ -7319,13 +7402,15 @@ halted:
 /* Online checking and missing intermediates: the fetching                    */
 /*============================================================================*/
 
-/* A client's handshake that answers "REVOCATION" (see "Online checking and
+/* A handshake that answers "REVOCATION" (see "Online checking and
    missing intermediates" in oosockets.cpp) waits for what it names to be
    fetched: OCSP responses, revocation lists, intermediate certificates.
    They are fetched here, over plain HTTP with a TCPSocket, the same on
    every system: http:// only, up to three redirects to http://, OCSP with
    GET when the request is short (RFC 6960 A.1: under 255 bytes in base64),
-   else POST. One RevocationFetching per handshake keeps the time:
+   else POST, and with POST too when GET gets an HTTP error. A server's
+   checks after its handshake answer "REVOCATION" in the same way (see
+   TCPSocket~fetchRound). One RevocationFetching per handshake keeps the time:
    TLSOptions~onlineRevocationTimeout for all of its fetching, and the
    handshake's own timeout. */
 
@@ -7340,8 +7425,8 @@ halted:
 /* round(jobs, left): fetches jobs (each an Array: kind, URL, OCSP request,
    key) with left seconds of the handshake's (-1, none). An Array: the
    results for the native layer (each kind, key, the data or .nil, why
-   not), whether the time is up, and the seconds left of the handshake's
-   (-1, none). */
+   not, and .false for a job the time did not allow to try), whether the
+   time is up, and the seconds left of the handshake's (-1, none). */
 ::method round
   expose limit started
   signal on halt name halted
@@ -7361,7 +7446,7 @@ halted:
     end
     if avail \== .nil, avail <= 0 then do
       timeUp = .true
-      results~append(.array~of(job[1], job[4], .nil, "timed out"))
+      results~append(.array~of(job[1], job[4], .nil, "timed out", .false))   -- not tried
       iterate
     end
     r = httpFetch(job[2], job[3], avail, job[1])
@@ -7389,6 +7474,7 @@ halted:
   limit = 1048576
   if kind == "CRL" then limit = 67108864
   method = "GET"
+  responder = url
   if kind == "OCSP" then do
     b64 = body~encodeBase64
     if b64~length < 255 then do
@@ -7397,6 +7483,20 @@ halted:
     end
     else method = "POST"
   end
+  r = httpFollow(url, method, body, kind, limit, seconds, started)
+  -- A responder that answers GET with an HTTP error is asked with POST
+  -- (Rony's (g), 13/12/2026: some take only POST; RFC 6960 A.1 has both).
+  if kind == "OCSP", method == "GET", r[1] == "ERROR", r~items > 2 then
+    r = httpFollow(responder, "POST", body, kind, limit, seconds, started)
+  return r
+halted:
+  raise propagate
+
+-- httpOnce, following up to three redirects to http://.
+::routine httpFollow
+  use arg url, method, body, kind, limit, seconds, started
+  signal on halt name halted
+  numeric digits 20
   do redirects = 0 to 3
     -- only what RFC 3986 allows: CR LF in a certificate's address would
     -- write a request of its own (Rony's F2, 13/12/2026)
@@ -7518,7 +7618,7 @@ halted:
     end
     if code >= 300, code < 400, code \== 304, headers~hasIndex("LOCATION") then
       return .array~of("REDIRECT", headers["LOCATION"])
-    if code \== 200 then return .array~of("ERROR", ("HTTP" code reason~strip)~strip)
+    if code \== 200 then return .array~of("ERROR", ("HTTP" code reason~strip)~strip, "HTTP")
     if headers~hasIndex("TRANSFER-ENCODING"), headers["TRANSFER-ENCODING"]~lower~pos("chunked") > 0 then do
       data = .mutableBuffer~new
       loop
