@@ -237,6 +237,9 @@ struct PeerCheck
     // peerDers, or shorter): stapledResponses.
     std::vector<std::string> built;
     std::vector<std::string> stapled;
+    // ... and the issuer each was checked with (DER, "" none): so that
+    // OCSPResponse~statusOf answers without one (Rony's (k), 14/12/2026).
+    std::vector<std::string> stapledIssuers;
     // Online checking and missing intermediates (step 3), for one handshake
     // (a client's): what is to be fetched before it can go on ("REVOCATION";
     // see "Online checking"), what has been fetched or tried (by key: "" if
@@ -4473,13 +4476,19 @@ static bool ocspCheckOne(const OcspWay &w, const OcspResp &r, const CertFacts &c
 // certificate it sent), against the chain as built (built: the peer's own
 // first, the anchor last). Each response is taken for the certificate it
 // names (not by its place: OpenSSL puts them one after the other). True if
-// the connection may go on; else false and why. byPresented: for each
+// the connection may go on; else false and why. issuers (if not nullptr):
+// the issuer each response of byPresented was checked with. byPresented: for each
 // certificate the peer presented (presented), its response, "" if none.
 static bool ocspCheck(const OcspWay &w, const std::vector<std::string> &presented,
                       const std::vector<std::string> &built, const std::vector<std::string> &responses,
-                      std::vector<std::string> &byPresented, TrustError &why, const RevocationSet *rs)
+                      std::vector<std::string> &byPresented, TrustError &why, const RevocationSet *rs,
+                      std::vector<std::string> *issuers = nullptr)
 {
     byPresented.assign(presented.size(), std::string());
+    if (issuers != nullptr)
+    {
+        issuers->assign(presented.size(), std::string());
+    }
     if (w.mode == 0 || built.empty())
     {
         return true;
@@ -4558,6 +4567,10 @@ static bool ocspCheck(const OcspWay &w, const std::vector<std::string> &presente
             if (presented[i] == built[j])
             {
                 byPresented[i] = responses[k];
+                if (issuers != nullptr)
+                {
+                    (*issuers)[i] = built[j + 1];
+                }
             }
         }
     }
@@ -4784,6 +4797,14 @@ static int fetchState(PeerCheck *s, const std::string &key, const std::string &u
     if (!uriClean(url))
     {
         note = uriShown(url) + ": not a valid address";
+        return SAID_NOTHING;
+    }
+    auto mine = s->tried.find(key);
+    if (mine != s->tried.end() && !mine->second.empty())
+    {
+        // failed in this very handshake: no "(N seconds ago)", which tells
+        // of a failure kept from an earlier one (Rony's (j), 14/12/2026)
+        note = uriShown(url) + ": " + mine->second;
         return SAID_NOTHING;
     }
     if (fetchedGet(key, f))
@@ -7240,9 +7261,10 @@ static bool schStapled(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, const std::vec
                        const std::vector<std::string> &responses)
 {
     std::vector<std::string> presented = { std::string((const char *)leaf->pbCertEncoded, leaf->cbCertEncoded) };
-    std::vector<std::string> byPresented;
-    bool ok = ocspCheck(c->ocsp, presented, built, responses, byPresented, s->trust, c->rev.get());
+    std::vector<std::string> byPresented, issuers;
+    bool ok = ocspCheck(c->ocsp, presented, built, responses, byPresented, s->trust, c->rev.get(), &issuers);
     s->stapled = byPresented;
+    s->stapledIssuers = issuers;
     return ok;
 }
 
@@ -9506,8 +9528,10 @@ static int ocspClientStatus(SSL *ssl, void *arg)
     sslPeerCertificates(ssl, presented);
     std::vector<std::string> byPresented;
     TrustError why;
-    bool ok = ocspCheck(way->ocsp, presented, s->built, responses, byPresented, why, way->rev.get());
+    std::vector<std::string> issuers;
+    bool ok = ocspCheck(way->ocsp, presented, s->built, responses, byPresented, why, way->rev.get(), &issuers);
     s->stapled = byPresented;
+    s->stapledIssuers = issuers;
     if (!ok)
     {
         s->trust = why;
@@ -10465,20 +10489,37 @@ RexxMethod1(RexxArrayObject, socket_accepted_issuers, CSELF, cself)
     return peerCertificatesResult(context, "OK", names);
 }
 
+// "OK", the responses stapled (DER), and the issuer each was checked with
+// (DER, "" none): nStapled's result.
+static RexxArrayObject stapledResult(RexxMethodContext *context, const std::vector<std::string> &ders,
+                                     const std::vector<std::string> &issuers)
+{
+    RexxArrayObject r = peerCertificatesResult(context, "OK", ders);
+    RexxArrayObject list = context->NewArray(issuers.size());
+    for (const std::string &d : issuers)
+    {
+        context->ArrayAppendString(list, d.data(), d.size());
+    }
+    context->ArrayPut(r, list, 3);
+    return r;
+}
+
 // nStapled: the OCSP responses the server stapled, for each certificate it
 // presented (as nPeerCertificates' order; "" where none), as DER: none
-// unless the client asked (TLSOptions~ocspStapling). Kept from the
-// handshake on, as the peer's certificates.
+// unless the client asked (TLSOptions~ocspStapling); third, the issuer
+// (DER) each was checked with. Kept from the handshake on, as the peer's
+// certificates.
 RexxMethod1(RexxArrayObject, socket_stapled, CSELF, cself)
 {
     Sock *s = (Sock *)cself;
-    std::vector<std::string> ders;
+    std::vector<std::string> ders, issuers;
     if (s != nullptr)
     {
         std::lock_guard<std::mutex> guard(s->mu);
         ders = s->stapled;
+        issuers = s->stapledIssuers;
     }
-    return peerCertificatesResult(context, "OK", ders);
+    return stapledResult(context, ders, issuers);
 }
 
 // OCSPResponse's nDigest(oid, data): data's digest with the hash whose OID
@@ -18915,13 +18956,14 @@ RexxMethod1(RexxArrayObject, dtls_peer_certificates, CSELF, cself)
 RexxMethod1(RexxArrayObject, dtls_stapled, CSELF, cself)
 {
     DtlsHandle *h = handleOf(cself);
-    std::vector<std::string> ders;
+    std::vector<std::string> ders, issuers;
     if (h != nullptr && h->conn != nullptr)
     {
         std::lock_guard<std::mutex> guard(h->ep->mu);
         ders = h->conn->stapled;
+        issuers = h->conn->stapledIssuers;
     }
-    return peerCertificatesResult(context, "OK", ders);
+    return stapledResult(context, ders, issuers);
 }
 
 // nAcceptedIssuers: as a TCPSocket's.
@@ -21100,8 +21142,22 @@ RexxRoutine0(RexxObjectPtr, oosockets_test_staple_refresh)
     return context->Nil();
 }
 
+// stapleTestUnchecked (oosockets.cls): whether a response given to staple
+// is taken unchecked (OOSOCKETS_TEST_STAPLE_UNCHECKED a positive number,
+// read as the other switches are, also on Windows, for the tests);
+// false in a build without the tests' switches (Rony's F1).
+RexxRoutine0(logical_t, oosockets_test_staple_unchecked)
+{
+#ifdef OOSOCKETS_TEST_SWITCHES
+    return testMs("OOSOCKETS_TEST_STAPLE_UNCHECKED") > 0;   // a positive number: on
+#else
+    return false;
+#endif
+}
+
 static RexxRoutineEntry oosockets_routines[] =
 {
+    REXX_TYPED_ROUTINE(oosockets_test_staple_unchecked, oosockets_test_staple_unchecked),
     REXX_TYPED_ROUTINE(oosockets_test_switches, oosockets_test_switches),
     REXX_TYPED_ROUTINE(oosockets_test_staple_refresh, oosockets_test_staple_refresh),
     REXX_LAST_ROUTINE()

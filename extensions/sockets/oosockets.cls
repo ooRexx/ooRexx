@@ -1185,7 +1185,7 @@ halted:
   if \tls then return .array~new
   chain = self~peerChain
   if chain == .nil then return .nil
-  stapledKept = stapledList(self~nStapled, chain~items)
+  stapledKept = stapledList(self~nStapled, chain)
   return stapledKept
 halted:
   raise propagate
@@ -2767,7 +2767,7 @@ halted:
     staple = .array~new                        -- an expired response is not stapled
     do st over id~staples
       if st~response == .nil then staple~append("")
-      else if st~response~expired(ocspMaxAge) then staple~append("")
+      else if st~response~expired(ocspMaxAge), \stapleTestUnchecked() then staple~append("")
       else staple~append(st~response~der)
     end
     fetch = 0
@@ -3385,14 +3385,23 @@ notOne:
   end
   return out
 
+-- The certificate a stapled response was checked for in the handshake, and
+-- the issuer it was checked with: statusOf uses that issuer for that
+-- certificate when given none.
+::method checkedWith package
+  expose checkedFor checkedIssuer
+  use arg checkedFor, checkedIssuer
+
 /** statusOf(certificate [, issuer]): what it says of certificate (a
     Certificate), one of responses' Directories (a copy); .nil if it says
     nothing of it. With issuer (the Certificate that signed it), only an
     answer for that issuer's certificate counts (its name and key, as the
     response's CertID hashes them); without, one for the certificate's
-    serial number and issuer's name (as the certificate names it). */
+    serial number and issuer's name (as the certificate names it), or, for
+    a response a server stapled, with the issuer the handshake checked it
+    with. */
 ::method statusOf
-  expose responses
+  expose responses checkedFor checkedIssuer
   use strict arg certificate, issuer = .nil
   if \certificate~isA(.Certificate) then
     raise syntax 88.914 array("certificate", "Certificate")
@@ -3400,6 +3409,8 @@ notOne:
     raise syntax 88.914 array("issuer", "Certificate")
   want = certificate~serial~strip("L", "0")
   field = certIssuerField(certificate~der)
+  if issuer == .nil, var("checkedFor"), checkedFor \== .nil, checkedFor~der == certificate~der then
+    issuer = checkedIssuer
   if issuer \== .nil then parts = certIdParts(issuer~der)
   do d over responses
     if d~serial~strip("L", "0") \== want then iterate
@@ -5708,13 +5719,13 @@ halted:
   raise propagate
 
 ::method stapledAll private unguarded
-  expose stapledKept stapledDers
+  expose stapledKept stapledDers stapledIssuers
   signal on halt name halted
   if symbol("stapledKept") == "VAR" then return stapledKept
   chain = self~peerChain
   self~keepPeer
-  if symbol("stapledDers") \== "VAR" then return stapledList(self~nStapled, chain~items)
-  stapledKept = stapledList(.array~of("OK", stapledDers), chain~items)
+  if symbol("stapledDers") \== "VAR" then return stapledList(self~nStapled, chain)
+  stapledKept = stapledList(.array~of("OK", stapledDers, stapledIssuers), chain)
   return stapledKept
 halted:
   raise propagate
@@ -5783,12 +5794,14 @@ halted:
   use arg fetchLimit
 
 ::method keepPeer private unguarded
-  expose peerDers stapledDers closed
+  expose peerDers stapledDers stapledIssuers closed
   if closed | peerDers \== .nil then return
   r = self~nPeerCertificates
   if r[1] == "OK" then do
     peerDers = r[2]
-    stapledDers = self~nStapled[2]
+    st = self~nStapled
+    stapledDers = st[2]
+    stapledIssuers = st[3]
   end
 
 ::method localAddress unguarded
@@ -7590,6 +7603,7 @@ halted:
 -- 13/12/2026), not expired.
 ::routine stapleProblem
   use arg r, for, maxAge
+  if stapleTestUnchecked() then return ""      -- the tests' (test builds only)
   if r~status \== "successful" then return "its status is" r~status
   c = for[1]
   if c \== .nil then do
@@ -7601,9 +7615,9 @@ halted:
 -- The responses r (a result of nStapled: DER, "" for none) as an Array of
 -- count items, OCSPResponse objects or .nil.
 ::routine stapledList
-  use arg r, count
+  use arg r, chain
   out = .array~new
-  do i = 1 to count
+  do i = 1 to chain~items
     d = ""
     if r[1] == "OK", i <= r[2]~items then d = r[2][i]
     if d == "" then out[i] = .nil
@@ -7611,6 +7625,10 @@ halted:
       x = .nil
       do
         x = .OCSPResponse~new(d)
+        -- the issuer it was checked with in the handshake, for statusOf
+        -- without one (Rony's (k), 14/12/2026)
+        if r~hasIndex(3), r[3] \== .nil, i <= r[3]~items, r[3][i] \== "" then
+          x~checkedWith(chain[i], .Certificate~new(r[3][i]))
       catch syntax
         nop
       end
@@ -7661,6 +7679,11 @@ halted:
 -- fetched again (the tests); .nil if not set, and in a build without the
 -- tests' switches (Rony's F1: it reads nothing then).
 ::routine stapleTestRefresh external "LIBRARY oosockets oosockets_test_staple_refresh"
+
+-- OOSOCKETS_TEST_STAPLE_UNCHECKED: a response given to staple is taken
+-- unchecked, so that a test can staple one that is not successful (Rony's
+-- (g), 14/12/2026); .false in a build without the tests' switches.
+::routine stapleTestUnchecked external "LIBRARY oosockets oosockets_test_staple_unchecked"
 
 -- The names a server sent with its request for a client's certificate (r:
 -- "OK" and an array of names, each as DER), as Certificate's subject is
