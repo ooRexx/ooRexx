@@ -806,12 +806,13 @@ RexxObjectPtr RexxEntry systemCommandHandler(RexxExitContext *context,
     // command to sysCommandNT().
     size_t maxBufferSize = strlen(sys_cmd_handler) + 1
                            + strlen(cl_opt)
-                           + strlen(&interncmd[j])
+                           + strlen(interncmd) // with its leading blanks: all are passed on
                            + 2   // Two possible extra quotes
                            + 1;  // Terminating null
 
     char  cmdstring[CMDBUFSIZE];    // Default static buffer.
     char *cmdstring_ptr = cmdstring;  // Will point to static buffer.
+    char *cmdbuf;                     // the buffer in use, static or allocated
 
     if ( maxBufferSize > CMDBUFSIZE )
     {
@@ -829,6 +830,7 @@ RexxObjectPtr RexxEntry systemCommandHandler(RexxExitContext *context,
         // using so that we can test the return from SearchPath()
         maxBufferSize = CMDBUFSIZE;
     }
+    cmdbuf = cmdstring_ptr;
 
     SystemInterpreter::exceptionConsole = false;
     SystemInterpreter::explicitConsole = false;
@@ -867,13 +869,15 @@ RexxObjectPtr RexxEntry systemCommandHandler(RexxExitContext *context,
         }
 
         LPSTR filepart;
-        uint32_t count = SearchPath(NULL, cmdstring_ptr, ".EXE", (uint32_t)(maxBufferSize - 1), cmdstring, &filepart);
-        bool fileFound = count != 0 && count <= maxBufferSize;
+        char foundFile[MAX_PATH];
+        uint32_t count = SearchPath(NULL, cmdstring_ptr, ".EXE", (uint32_t)sizeof(foundFile), foundFile, &filepart);
+        bool fileFound = count != 0 && count < sizeof(foundFile);
 
-        // Set pointer back again to cmd buffer (might have been increased)
-        cmdstring_ptr = cmdstring;
+        // Set pointer back again to the start of the cmd buffer (it may have
+        // been moved past a quote), which is not always the static one
+        cmdstring_ptr = cmdbuf;
 
-        if (fileFound && !stricmp(sys_cmd_handler, cmdstring_ptr))
+        if (fileFound && !stricmp(sys_cmd_handler, foundFile))
         {
             SystemInterpreter::exceptionConsole = true;
             SystemInterpreter::explicitConsole = true;
