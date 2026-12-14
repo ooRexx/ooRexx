@@ -209,6 +209,8 @@ if (EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
 endif ()
 if (CMAKE_SYSTEM_NAME STREQUAL "WASI")
    set (ORX_WASI TRUE)
+   # the WASI build's options, before the configuration checks
+   include(cmake/wasm-wasi.cmake)
 endif ()
 # Set the platform subdirectory name
 if (WIN32)
@@ -736,6 +738,10 @@ elseif (ORX_WASM AND DEFINED ORX_WASM_REXXAPI_SOURCES)
    # a WebAssembly build may give its own (a host without sockets has no
    # use for SysCSStream.cpp and may not compile it)
    set (platform_rexxapi_sources ${ORX_WASM_REXXAPI_SOURCES})
+elseif (ORX_WASI)
+   # WASI preview 1 has no sockets: the API server is used in-process
+   # (SysLoopbackConnection), unless the host has a daemon (orxWasmApiDaemon)
+   set (platform_rexxapi_sources)
 else ()
    set (platform_rexxapi_sources
             ${build_rexxapi_common_platform_dir}/SysCSStream.cpp)
@@ -1295,6 +1301,18 @@ add_custom_target(rexx_img ALL DEPENDS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img)
 if (EMSCRIPTEN)
   # the Emscripten build: sources, options, link flags
   include(cmake/wasm-emscripten.cmake)
+elseif (ORX_WASI)
+  # what WASI preview 1 lacks (SysWasiCompat.h), in librexx
+  target_sources(rexx PRIVATE ${build_common_dir}/platform/wasi/SysWasiCompat.cpp)
+  # .WasmSystem~toolchain and ~toolchainVersion (rxwasmsys.cpp): wasi-sdk and
+  # its major version, from the first line of its VERSION file ("34.0")
+  set (ORX_WASI_SDK_VERSION "")
+  if (EXISTS ${WASI_SDK_PREFIX}/VERSION)
+    file (STRINGS ${WASI_SDK_PREFIX}/VERSION ORX_WASI_SDK_VERSION LIMIT_COUNT 1)
+    string (REGEX REPLACE "^([0-9]+).*" "\\1" ORX_WASI_SDK_VERSION "${ORX_WASI_SDK_VERSION}")
+  endif ()
+  set_property(SOURCE ${build_extensions_dir}/platform/wasm/rxwasmsys/rxwasmsys.cpp APPEND PROPERTY
+               COMPILE_DEFINITIONS ORX_WASM_TOOLCHAIN="wasi-sdk" ORX_WASM_TOOLCHAIN_VERSION="${ORX_WASI_SDK_VERSION}")
 endif ()
 install(PROGRAMS ${ORX_IMAGE_OUTPUT_LOCATION}/rexx.img COMPONENT Core DESTINATION ${INSTALL_LIB_DIR} PERMISSIONS OWNER_EXECUTE GROUP_EXECUTE WORLD_EXECUTE OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ)
 
