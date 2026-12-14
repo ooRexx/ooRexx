@@ -1321,6 +1321,8 @@ elseif (ORX_WASI)
     target_sources(rexx PRIVATE ${build_rexxapi_common_dir}/platform/java/SysJavaConnection.cpp)
     target_include_directories(rexx PRIVATE ${build_rexxapi_server_dir}
                                ${build_rexxapi_common_dir}/platform/java)
+    # the embedded mode (rexx --orx-wasm-embedded), in rexx's own command
+    target_sources(rexx_exe PRIVATE ${build_utilities_dir}/rexx/platform/java/RexxEmbeddedJava.cpp)
     # SysWasiSockets.h, for rxsock
     target_include_directories(rexx PRIVATE ${build_common_dir}/platform/java)
     # every name libc is given goes through SysFileCallsJava.cpp (a Windows host's

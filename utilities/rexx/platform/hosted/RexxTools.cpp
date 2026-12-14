@@ -24,6 +24,11 @@ extern char **environ;
 // the host's RexxAPI daemon, run as a process of its own: rexx --orx-wasm-rxapi
 // (SysHostApiDaemon.hpp); a weak symbol, NULL where the host has no daemon
 int orxWasmRxapiMain() __attribute__((weak));
+// the host's embedded mode, where a program of the host's creates and uses
+// interpreter instances in this process: rexx --orx-wasm-embedded (the JVM's,
+// utilities/rexx/platform/java/RexxEmbeddedJava.cpp); a weak symbol, NULL where
+// the host has none
+int orxWasmEmbeddedMain() __attribute__((weak));
 // more tools a particular build links in (the test builds: the test suite's
 // rexxinstance and detach_root_terminate, testbinaries/platform/hosted/
 // TestToolsHosted.cpp); a weak symbol, NULL in the builds that have none.
@@ -64,6 +69,11 @@ bool orxWasmTool(int argc, char **argv, int *rc)
         if (strcmp(tool, "rxapi") == 0 && orxWasmRxapiMain != NULL)
         {
             *rc = orxWasmRxapiMain();
+            return true;
+        }
+        if (strcmp(tool, "embedded") == 0 && orxWasmEmbeddedMain != NULL)
+        {
+            *rc = orxWasmEmbeddedMain();
             return true;
         }
         if (orxWasmExtraTool != NULL && orxWasmExtraTool(tool, argc - 1, argv + 1, rc))

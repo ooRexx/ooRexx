@@ -185,7 +185,7 @@ void orxWasiStartSignals(void)
 
 /* The C stack of the threads the interpreter creates (activities: START,
    REPLY, early reply of a method) and of the threads that run Rexx for Java
-   (orx_wasi_embed.cpp's workers). Natively a new activity gets the stack size
+   (RexxEmbeddedJava.cpp's workers). Natively a new activity gets the stack size
    of the thread that creates it, 8 MB natively, which Linux only
    reserves; under WASI pthread_create takes it with malloc from the linear
    memory, and Chicory backs every page of it with Java heap as soon as the
