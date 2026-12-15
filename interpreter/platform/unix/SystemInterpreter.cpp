@@ -1,7 +1,7 @@
 /*----------------------------------------------------------------------------*/
 /*                                                                            */
 /* Copyright (c) 1995, 2004 IBM Corporation. All rights reserved.             */
-/* Copyright (c) 2005-2019 Rexx Language Association. All rights reserved.    */
+/* Copyright (c) 2005-2026 Rexx Language Association. All rights reserved.    */
 /*                                                                            */
 /* This program and the accompanying materials are made available under       */
 /* the terms of the Common Public License v1.0 which accompanies this         */
@@ -136,14 +136,29 @@ void SystemInterpreter::startInterpreter()
 /* from outside (calling C-routine). The SIGSEGV signal is not set any more, so */
 /* that we now get a coredump instead of a hang up                              */
 
-    sigaction(SIGINT, NULL, &old_action);
-    sigaction(SIGTERM, NULL, &old_action);
     sigaction(SIGHUP, NULL, &old_action);
-    if (old_action.sa_handler == NULL)           /* not set by ext. exit handler*/
+    if (old_action.sa_handler == SIG_DFL)        /* not set by ext. exit handler*/
     {
         sigaction(SIGINT, &new_action, NULL);  /* exitClear on SIGINT signal    */
         sigaction(SIGTERM, &new_action, NULL); /* exitClear on SIGTERM signal   */
         sigaction(SIGHUP, &new_action, NULL);  /* exitClear on SIGHUP signal    */
+    }
+    else if (old_action.sa_handler == SIG_IGN)
+    {
+        // Started with SIGHUP ignored (nohup, for example): it stays so, but
+        // SIGINT and SIGTERM must still raise HALT, not end the process.
+        // Only where nobody set them: an ignored signal stays ignored, and
+        // the handlers of a host stay its own.
+        sigaction(SIGINT, NULL, &old_action);
+        if (old_action.sa_handler == SIG_DFL)
+        {
+            sigaction(SIGINT, &new_action, NULL);
+        }
+        sigaction(SIGTERM, NULL, &old_action);
+        if (old_action.sa_handler == SIG_DFL)
+        {
+            sigaction(SIGTERM, &new_action, NULL);
+        }
     }
 
     // Set SIGPIPE to ignore so that ADDRESS WITH pipes or rxsock sockets
