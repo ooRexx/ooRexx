@@ -187,73 +187,74 @@
 
 #define  ERROR_NOMEM      "2"          /* Insufficient memory        */
 
-/******************************************************************************/
-/* Defines used by SysGetKey                                                  */
-/******************************************************************************/
-
-#define stty(a,b)         (void)tcsetattr(a,TCSANOW,b) /* simple set attr.    */
-#define gtty(a,b)         (void)tcgetattr(a,b)         /* simple get attr.    */
-#define discard_input(a)  tcflush(a,TCIFLUSH)          /* simple flush        */
-#define restore_tty(a)    stty(ttyfd,a)                /* new settings STDIN  */
-
-
-/* original terminal settings                                                 */
-struct termios in_orig;                /* original settings (important!!)     */
-
-
 /*********************************************************************/
 /****************  REXXUTIL Supporting Functions  ********************/
 /****************  REXXUTIL Supporting Functions  ********************/
 /****************  REXXUTIL Supporting Functions  ********************/
 /*********************************************************************/
 
-void restore_terminal(int signal)
+/******************************************************************************/
+/* getkey: support for SysGetKey                                              */
+/******************************************************************************/
+
+// the terminal settings to restore, also from the signal handler
+static struct termios originalTerminal;
+// set by the signal handler: the process was stopped (Ctrl-Z) and continued
+static volatile sig_atomic_t getkeySignaled;
+
+// The signals that end or stop the process while the terminal does not have
+// its own settings.
+static const int getkeySignals[] = { SIGINT, SIGTERM, SIGQUIT, SIGHUP, SIGTSTP,
+                                     SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGPIPE };
+static const size_t getkeySignalCount = sizeof(getkeySignals) / sizeof(getkeySignals[0]);
+
+
+/**
+ * Handler, while getkey() waits, for the signals that nobody else handles:
+ * restore the terminal and let the signal do what it does by default.
+ *
+ * @param sig    The signal number.
+ */
+static void getkeySignalHandler(int sig)
 {
-    stty(STDIN_FILENO, &in_orig);          /* restore the terminal settings        */
-    raise(signal);                         /* propagate signal                     */
+    int savedErrno = errno;
+    getkeySignaled = 1;
+    tcsetattr(STDIN_FILENO, TCSANOW, &originalTerminal);
+
+    // the default action must be back before raise(), or the signal would
+    // come here again, for ever. All signals are blocked in this handler, so
+    // the process ends (or stops) when the handler returns.
+    struct sigaction defaultAction;
+    defaultAction.sa_handler = SIG_DFL;
+    sigfillset(&defaultAction.sa_mask);
+    defaultAction.sa_flags = 0;
+    sigaction(sig, &defaultAction, NULL);
+    raise(sig);
+    errno = savedErrno;
 }
 
-/******************************************************************************/
-/* getkey                                                                     */
-/******************************************************************************/
-/* echo == false => no echo                                                   */
-/* echo == true  => echo                                                      */
-/******************************************************************************/
-int getkey(char *ret, bool echo)
+
+/**
+ * Read a key from the terminal, without waiting for Enter.
+ *
+ * A signal that has a handler (the interpreter's own for SIGINT, SIGTERM and
+ * SIGHUP, which raise HALT, or that of a program that embeds the
+ * interpreter) is left to that handler, and ends the wait.
+ *
+ * @param ret    Receives the key as an ASCII-Z string; the null string if
+ *               standard input is not a terminal, or if no key was read.
+ * @param echo   True if the key should be echoed.
+ */
+static void getkey(char *ret, bool echo)
 {
-    /* restore original TTY settings on exit */
+    ret[0] = '\0';
 
-    int ttyfd = STDIN_FILENO;              /* standard tty filedescriptor        */
-    /* Set the cleanup handler for unconditional process termination              */
-    struct sigaction new_action;
-
-
-    /* Set up the structure to specify the new action                             */
-    new_action.sa_handler = restore_terminal;
-    sigfillset(&new_action.sa_mask);
-    new_action.sa_flags = SA_RESTART;
-
-    /* Termination signals                                                        */
-    sigaction(SIGINT, &new_action, NULL);  /* exitClear on SIGINT signal          */
-    sigaction(SIGTERM, &new_action, NULL); /* exitClear on SIGTERM signal         */
-    sigaction(SIGQUIT, &new_action, NULL); /* exitClear on SIGQUIT signal         */
-    sigaction(SIGHUP, &new_action, NULL);  /* exitClear on SIGHUP signal          */
-    sigaction(SIGTSTP, &new_action, NULL); /* exitClear on SIGTSTP signal         */
-    sigaction(SIGTTIN, &new_action, NULL); /* exitClear on SIGTTIN signal         */
-    sigaction(SIGTTOU, &new_action, NULL); /* exitClear on SIGTTOU signal         */
-    /* Error signals                                                              */
-    sigaction(SIGSEGV, &new_action, NULL); /* exitClear on SIGSEGV signal         */
-    sigaction(SIGFPE, &new_action, NULL);  /* exitClear on SIGFPE signal          */
-    sigaction(SIGILL, &new_action, NULL);  /* exitClear on SIGILL signal          */
-    sigaction(SIGBUS, &new_action, NULL);  /* exitClear on SIGBUS signal          */
-    sigaction(SIGPIPE, &new_action, NULL); /* exitClear on broken pipe            */
-
-
-    if (!isatty(ttyfd))                 /* connected to a terminal ?          */
+    // connected to a terminal?
+    if (!isatty(STDIN_FILENO))
     {
-        ret[0] = '\0';
-        return 0;
+        return;
     }
+
 #if defined(ORX_WASM)
     // the C library may not be able to set the terminal: the host reads the key
     if (orxWasmReadKey != NULL)
@@ -263,39 +264,77 @@ int getkey(char *ret, bool echo)
         {
             ret[0] = key < 0 ? '\0' : (char)key;
             ret[1] = '\0';
-            return 0;
+            return;
         }
     }
 #endif
-    ttyfd = STDIN_FILENO;                 /* STDIN_FILENO is out default fd     */
 
-    /* open tty                           */
-    ttyfd = open("/dev/tty", O_RDONLY);   /* get filedescriptor (fd) for tty    */
+    // a host without terminal control (WASI) reads the key as it comes
+    bool hasSettings = tcgetattr(STDIN_FILENO, &originalTerminal) == 0;
 
-    struct termios in_raw;                /* global for save reset after SIGNAL */
+    struct termios rawTerminal = originalTerminal;
+    rawTerminal.c_lflag &= ~ICANON;       // no canonical mode
+    if (!echo)
+    {
+        rawTerminal.c_lflag &= ~ECHO;
+    }
+    rawTerminal.c_cc[VMIN] = 1;           // read 1 byte before returning
+    rawTerminal.c_cc[VTIME] = 0;          // no timeout
 
-    gtty(ttyfd, &in_orig);                /* determine existing tty settings */
+    struct sigaction newAction;
+    newAction.sa_handler = getkeySignalHandler;
+    sigfillset(&newAction.sa_mask);
+    newAction.sa_flags = 0;               // no SA_RESTART: see the loop below
 
-    /* restore original TTY settings on exit */
+    int key;
+    do
+    {
+        getkeySignaled = 0;
 
-    /* change STDIN settings to raw */
-    gtty(ttyfd, &in_raw);                 /* save old settings                  */
+        // handle only the signals that would end or stop the process
+        bool handled[getkeySignalCount];
+        for (size_t i = 0; i < getkeySignalCount; i++)
+        {
+            struct sigaction oldAction;
+            handled[i] = hasSettings && sigaction(getkeySignals[i], NULL, &oldAction) == 0 &&
+                         oldAction.sa_handler == SIG_DFL &&
+                         sigaction(getkeySignals[i], &newAction, NULL) == 0;
+        }
 
-    in_raw.c_lflag &= ~ICANON;            /* no canonical mode                  */
-    if (!echo)                            /* no echo flag set                   */
-        in_raw.c_lflag &= ~ECHO;            /* no echo                            */
-    in_raw.c_cc[VMIN] = 1;                /* read 1 byte before returning       */
-    in_raw.c_cc[VTIME] = 0;               /* return immediatly (no timeout)     */
-    stty(ttyfd, &in_raw);                 /* execute settings now!              */
+        if (hasSettings)
+        {
+            tcsetattr(STDIN_FILENO, TCSANOW, &rawTerminal);
+        }
+        key = getchar();
+        if (key == EOF)
+        {
+            clearerr(stdin);              // an interrupted read is not an error
+        }
+        if (hasSettings)
+        {
+            tcsetattr(STDIN_FILENO, TCSANOW, &originalTerminal);
+        }
 
+        // and give them back
+        struct sigaction defaultAction;
+        defaultAction.sa_handler = SIG_DFL;
+        sigfillset(&defaultAction.sa_mask);
+        defaultAction.sa_flags = 0;
+        for (size_t i = 0; i < getkeySignalCount; i++)
+        {
+            if (handled[i])
+            {
+                sigaction(getkeySignals[i], &defaultAction, NULL);
+            }
+        }
+        // stopped and continued: go on waiting
+    } while (key == EOF && getkeySignaled);
 
-    ret[0] = getchar();                   /* read the char                      */
-
-    ret[1] = '\0';                        /* terminate string                   */
-
-    restore_tty(&in_orig);                /* for standard I/O behavior          */
-    close(ttyfd);                         /* close the terminal                 */
-    return 0;                             /* everything is fine                 */
+    if (key != EOF)
+    {
+        ret[0] = (char)key;
+        ret[1] = '\0';
+    }
 }
 
 // below are Windows-specific implementations of TreeFinder methods.
