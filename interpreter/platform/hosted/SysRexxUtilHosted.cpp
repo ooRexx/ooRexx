@@ -14,6 +14,8 @@
  */
 
 #include "SysRexxUtilHosted.hpp"
+#include "SysFileSystemHosted.hpp"
+#include "FileNameBuffer.hpp"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -70,7 +72,13 @@ class Catalog
  */
 CatalogResult Catalog::read(const char *name)
 {
-    int fd = open(name, O_RDONLY);
+    FileNameBuffer file;
+    file = name;
+    if (hostFileNames() != NULL)
+    {
+        hostFileNames()->forPlatform(file);
+    }
+    int fd = open((const char *)file, O_RDONLY);
     if (fd < 0)
     {
         return CATALOG_NOT_FOUND;
@@ -164,7 +172,12 @@ CatalogResult Catalog::glibcMessage(uint32_t set, uint32_t number, char **text)
 {
     uint32_t planeSize;
     uint32_t planes;
-    if (!word(4, planeSize) || !word(8, planes) || planeSize == 0 || planes == 0)
+    if (!word(4, planeSize) || !word(8, planes))
+    {
+        // less than a header: catopen() does not open it
+        return CATALOG_NOT_FOUND;
+    }
+    if (planeSize == 0 || planes == 0)
     {
         return CATALOG_INVALID;
     }
@@ -175,8 +188,22 @@ CatalogResult Catalog::glibcMessage(uint32_t set, uint32_t number, char **text)
         return CATALOG_INVALID;
     }
     uint64_t texts = 12 + entries * 24;
+    // as native ooRexx (isUsableCatalog()): there are texts, the last one has
+    // its end, and no offset points after the end of the file
+    if (texts == size || data[size - 1] != '\0')
+    {
+        return CATALOG_INVALID;
+    }
     // either table will do, read in its own order: the first one
     bigEndian = false;
+    for (uint64_t i = 0; i < entries; i++)
+    {
+        uint32_t offset;
+        if (!word(12 + i * 12 + 8, offset) || offset >= size - texts)
+        {
+            return CATALOG_INVALID;
+        }
+    }
     // the sets are stored with one more than their number
     set++;
     uint64_t index = ((uint64_t)(uint32_t)(set * number) % planeSize);
@@ -294,9 +321,31 @@ static std::string catalogName(const char *pattern, size_t length, const char *n
 }
 
 
+/**
+ * Is this the name of a file, and not one to look for along NLSPATH?  It is
+ * if it has a directory delimiter, the host's too, or a drive.
+ */
+static bool isCatalogPath(const char *name)
+{
+    HostFileNames *names = hostFileNames();
+    if (names != NULL && names->rootLength(name) != 0)
+    {
+        return true;
+    }
+    for (const char *p = name; *p != '\0'; p++)
+    {
+        if (*p == '/' || (names != NULL && names->isDelimiter(*p)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+
 CatalogResult readCatalogMessage(const char *name, int set, int number, char **message)
 {
-    if (strchr(name, '/') != NULL)
+    if (isCatalogPath(name))
     {
         Catalog catalog;
         CatalogResult result = catalog.read(name);
@@ -304,9 +353,10 @@ CatalogResult readCatalogMessage(const char *name, int set, int number, char **m
     }
 
     const char *path = getenv("NLSPATH");
+    const char separator = hostFileNames() == NULL ? ':' : *hostFileNames()->listSeparator();
     while (path != NULL && *path != '\0')
     {
-        const char *end = strchr(path, ':');
+        const char *end = strchr(path, separator);
         size_t length = end == NULL ? strlen(path) : (size_t)(end - path);
         // an empty entry is the name itself
         std::string file = length == 0 ? std::string(name) : catalogName(path, length, name);
