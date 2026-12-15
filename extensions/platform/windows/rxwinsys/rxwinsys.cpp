@@ -1287,11 +1287,16 @@ BOOL DeletePMGroup(const char *lpszGroup)
 {
     char buf[512];
 
-    if (lpszGroup && lstrlen(lpszGroup))
+    if (lpszGroup == NULL || *lpszGroup == '\0')
     {
-        wsprintf(buf,
-                 "[DeleteGroup(%s)]",
-                 lpszGroup);
+        return FALSE;
+    }
+
+    // The name is not limited: a longer command than buf can hold is an error.
+    int n = snprintf(buf, sizeof(buf), "[DeleteGroup(%s)]", lpszGroup);
+    if (n < 0 || n >= (int)sizeof(buf))
+    {
+        return FALSE;
     }
 
     return ProgmanCmd(buf);
@@ -1301,12 +1306,16 @@ BOOL ShowPMGroup(const char *lpszGroup, WORD wCmd)
 {
     char buf[512];
 
-    if (lpszGroup && lstrlen(lpszGroup))
+    if (lpszGroup == NULL || *lpszGroup == '\0')
     {
-        wsprintf(buf,
-                 "[ShowGroup(%s,%u)]",
-                 lpszGroup,
-                 wCmd);
+        return FALSE;
+    }
+
+    // The name is not limited: a longer command than buf can hold is an error.
+    int n = snprintf(buf, sizeof(buf), "[ShowGroup(%s,%u)]", lpszGroup, wCmd);
+    if (n < 0 || n >= (int)sizeof(buf))
+    {
+        return FALSE;
     }
 
     return ProgmanCmd(buf);
@@ -1361,11 +1370,16 @@ BOOL DeletePMItem(const char *lpszItem)
 {
     char buf[512];
 
-    if (lpszItem && lstrlen(lpszItem))
+    if (lpszItem == NULL || *lpszItem == '\0')
     {
-        wsprintf(buf,
-                 "[DeleteItem(%s)]",
-                 lpszItem);
+        return FALSE;
+    }
+
+    // The name is not limited: a longer command than buf can hold is an error.
+    int n = snprintf(buf, sizeof(buf), "[DeleteItem(%s)]", lpszItem);
+    if (n < 0 || n >= (int)sizeof(buf))
+    {
+        return FALSE;
     }
 
     return ProgmanCmd(buf);
@@ -1613,12 +1627,21 @@ BOOL AddPMDesktopIcon(const char *lpszName,
                 if ( bRc)
                 {
                     //.lnk must be added to identify the file as a shortcut
-                    sprintf( szShortCutName, "%s\\%s.lnk", szDesktopDir, lpszName);
+                    int n = snprintf(szShortCutName, sizeof(szShortCutName), "%s\\%s.lnk", szDesktopDir, lpszName);
+                    if (n < 0 || n >= (int)sizeof(szShortCutName))
+                    {
+                        bRc = FALSE;
+                    }
                 }
             }
             else   /* empty specifier so it's a link */
             {
-                sprintf( szShortCutName, "%s.lnk", lpszName); /* lpszName contains a full qualified filename */
+                /* lpszName contains a full qualified filename */
+                int n = snprintf(szShortCutName, sizeof(szShortCutName), "%s.lnk", lpszName);
+                if (n < 0 || n >= (int)sizeof(szShortCutName))
+                {
+                    bRc = FALSE;
+                }
             }
 
             // Continueonly, if bRC is TRUE
@@ -1634,12 +1657,8 @@ BOOL AddPMDesktopIcon(const char *lpszName,
                 {
                     bRc = FALSE;
                 }
-                ppf->Release();
             }
-            else
-            {
-                bRc = FALSE;
-            }
+            ppf->Release();
         }
         else
         {
@@ -1693,7 +1712,11 @@ INT DelPMDesktopIcon( const char *lpszName, const char *lpszLocation)
     }
 
     //.lnk must be added to identify the file as a shortcut
-    sprintf( szShortCutName, "%s\\%s.lnk", szDesktopDir, lpszName);
+    int n = snprintf(szShortCutName, sizeof(szShortCutName), "%s\\%s.lnk", szDesktopDir, lpszName);
+    if (n < 0 || n >= (int)sizeof(szShortCutName))
+    {
+        return ERROR_FILENAME_EXCED_RANGE;
+    }
 
     if (!DeleteFile(szShortCutName))
     {
