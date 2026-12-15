@@ -1964,12 +1964,20 @@ void getEventDescription(PEVENTLOGRECORD pEvLogRecord , const char *pchSource, c
 
     HINSTANCE hInstance = NULL;        // handle for message files
     LPVOID    lpMsgBuf = NULL;         // buffer to format the string
-    char      *pSubstitutions[100];    // array of substitution strings
     char      chMessageFile[MAX_PATH]; // name of message file
     char      *pchPercent;             // pointer to "%%" within a substitution string
 
-    // Initialize the array of substitution strings.
-    memset(pSubstitutions, 0, sizeof(pSubstitutions));
+    // The array of substitution strings. A record can have any number of them
+    // (NumStrings is a WORD), so it is allocated. FormatMessage() takes inserts
+    // %1 to %99 from it, so it has at least 99 entries, and the ones the record
+    // does not have are NULL, as are the entries after them.
+    size_t countSubstitutions = (pEvLogRecord->NumStrings > 99 ? pEvLogRecord->NumStrings : 99) + 1;
+    char **pSubstitutions = (char **)LocalAlloc(LPTR, countSubstitutions * sizeof(char *));
+    if ( pSubstitutions == NULL )
+    {
+        *ppMessage = (char *)LocalAlloc(LPTR, 1);
+        return;
+    }
 
     // Point to first substitution string in the event log record.
     pchString = (char*)pEvLogRecord + pEvLogRecord->StringOffset;
@@ -2078,6 +2086,7 @@ void getEventDescription(PEVENTLOGRECORD pEvLogRecord , const char *pchSource, c
     {
         LocalFree(pSubstitutions[i]);
     }
+    LocalFree(pSubstitutions);
 }
 
 /**
