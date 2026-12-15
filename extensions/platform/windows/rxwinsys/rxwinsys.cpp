@@ -2806,14 +2806,42 @@ RexxMethod3(uint32_t, WSEventLog_clear, OPTIONAL_CSTRING, server, OPTIONAL_CSTRI
     char *pDupeName = NULL;
     if ( backupFile != NULL )
     {
-        pDupeName = (char *)LocalAlloc(LPTR, MAX_PATH);
-        if ( ! pDupeName )
+        // The name must fit in MAX_PATH, the extension included, or the log
+        // would be cleared without a backup (or with a different name).
+        if ( strlen(backupFile) >= MAX_PATH )
         {
-            outOfMemoryException(context);
-            return 0;
+            rc = ERROR_FILENAME_EXCED_RANGE;
         }
-        strcpy(pDupeName, backupFile);
-        PathAddExtension(pDupeName, ".evt");
+        else
+        {
+            pDupeName = (char *)LocalAlloc(LPTR, MAX_PATH);
+            if ( ! pDupeName )
+            {
+                if ( didOpen )
+                {
+                    CloseEventLog(hEventLog);
+                }
+                outOfMemoryException(context);
+                return 0;
+            }
+            strcpy(pDupeName, backupFile);
+            PathAddExtension(pDupeName, ".evt");
+            if ( *PathFindExtension(pDupeName) == '\0' )
+            {
+                // No room for the extension.
+                rc = ERROR_FILENAME_EXCED_RANGE;
+            }
+        }
+
+        if ( rc != 0 )
+        {
+            LocalFree(pDupeName);
+            if ( didOpen )
+            {
+                CloseEventLog(hEventLog);
+            }
+            return rc;
+        }
     }
 
     if ( ClearEventLog(hEventLog, pDupeName) == 0 )
