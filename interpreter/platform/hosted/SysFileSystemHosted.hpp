@@ -65,6 +65,15 @@ class HostFileNames
     virtual int systemError(int e, const char *name) = 0;
     // SysFileSystem::deleteDirectory()
     virtual int removeDirectory(const char *name) = 0;
+    // what the host's system does with a file that is to be deleted, moved or
+    // copied, when the platform's code would do something else: an errno, 0
+    // for done (nothing to do), or -1 to go on
+    virtual int checkDelete(const char *name) { return -1; }
+    virtual int checkMove(const char *from, const char *to) { return -1; }
+    virtual int checkCopy(const char *from, const char *to) { return -1; }
+    // whether a symbolic link exists, and is no file, whatever it names (a
+    // Unix system answers for what it names)
+    virtual bool linksAreEntries() { return false; }
     // SysFileSystem::isCaseSensitive()
     virtual bool isCaseSensitive(const char *name) = 0;
     // SysFileSystem::getRoots()

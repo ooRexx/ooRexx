@@ -119,6 +119,11 @@ EM_JS(int, wasmFileAttributes, (const char *name), {
         {
             read([file], known.files);
         }
+        if (!(key in known.files))
+        {
+            // a symbolic link whose target does not exist: the link's own
+            read([file, '/L'], known.files);
+        }
         return key in known.files ? known.files[key] : -1;
     }
     catch (e)

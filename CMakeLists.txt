@@ -1013,6 +1013,8 @@ if (ORX_WASM)
    list (APPEND common_sources ${hosted_common_sources})
    list (APPEND platform_sources ${build_interpreter_dir}/platform/hosted/SysFileSystemHosted.cpp
             ${build_interpreter_dir}/platform/hosted/SysFileSystemWindowsHost.cpp
+            ${build_interpreter_dir}/platform/hosted/SysRexxUtilHosted.cpp
+            ${build_interpreter_dir}/platform/hosted/SysRexxUtilWindowsHost.cpp
             ${build_interpreter_dir}/platform/hosted/SystemCommandsHosted.cpp
             ${build_interpreter_dir}/platform/hosted/SystemCommandsWindowsHost.cpp
             ${build_interpreter_dir}/platform/hosted/SystemInterpreterHosted.cpp)

@@ -164,6 +164,7 @@
 #include "RexxUtilCommon.hpp"
 #if defined(ORX_WASM)
 #include "SysFileSystemHosted.hpp"     // a host whose file names are its own
+#include "SysRexxUtilHosted.hpp"       // a host whose system is its own
 #include "SysWasmHost.hpp"             // ORX_WASM_ATTRIBUTE_*
 #endif
 #include "Utilities.hpp"
@@ -253,6 +254,19 @@ int getkey(char *ret, bool echo)
         ret[0] = '\0';
         return 0;
     }
+#if defined(ORX_WASM)
+    // the C library may not be able to set the terminal: the host reads the key
+    if (orxWasmReadKey != NULL)
+    {
+        int key = orxWasmReadKey(echo ? 1 : 0);
+        if (key > -2)
+        {
+            ret[0] = key < 0 ? '\0' : (char)key;
+            ret[1] = '\0';
+            return 0;
+        }
+    }
+#endif
     ttyfd = STDIN_FILENO;                 /* STDIN_FILENO is out default fd     */
 
     /* open tty                           */
@@ -767,6 +781,12 @@ void TreeFinder::fixupFilePath()
 **********************************************************************/
 RexxRoutine0(int, SysCls)
 {
+#if defined(ORX_WASM)
+    if (hostRexxUtil() != NULL)
+    {
+        return hostRexxUtil()->clearScreen();
+    }
+#endif
     return system("clear");
 }
 
@@ -1377,8 +1397,32 @@ RexxRoutine1(int, SysCloseMutexSem, uintptr_t, vhandle)
 *            >0   errno from setpriority() failure                       *
 *                                                                        *
 *************************************************************************/
+#if defined(ORX_WASM)
+// the arguments are the host's, if its system is its own (a Windows host: the
+// class and the level of SysSetPriority() on Windows)
+RexxRoutine2(int, SysSetPriority, OPTIONAL_RexxObjectPtr, cls, RexxObjectPtr, prioArg)
+{
+    if (hostRexxUtil() != NULL)
+    {
+        return hostRexxUtil()->setPriority(context, cls, prioArg);
+    }
+    int32_t prio = 0;
+    int32_t ignored;
+    for (int position = 1; position <= 2; position++)
+    {
+        RexxObjectPtr arg = position == 1 ? cls : prioArg;
+        if (arg != NULLOBJECT && !context->Int32(arg, position == 1 ? &ignored : &prio))
+        {
+            context->RaiseException(Rexx_Error_Invalid_argument_range,
+                context->ArrayOfFour(context->WholeNumber(position), context->Int32ToObject(INT32_MIN),
+                                     context->Int32ToObject(INT32_MAX), arg));
+            return 0;
+        }
+    }
+#else
 RexxRoutine2(int, SysSetPriority, OPTIONAL_int32_t, cls, int32_t, prio)
 {
+#endif
     // priority is the negated prio argument
     return setpriority(PRIO_PROCESS, 0, -prio) == 0 ? 0 : HOST_ERRNO(errno);
 }
@@ -1496,7 +1540,27 @@ char* getErrorMessage(const char *repository, int setnum, int msgnum)
         }
         return strdup(msg);
     }
-#if defined( HAVE_CATOPEN )
+#if defined(ORX_WASM)
+    // the C libraries of WebAssembly do not read message catalogs
+    char *text = NULL;
+    switch (readCatalogMessage(repository, setnum, msgnum, &text))
+    {
+        case CATALOG_MESSAGE:
+            // an empty message is as none
+            if (text != NULL && *text != '\0')
+            {
+                return text;
+            }
+            free(text);
+            return strdup("Error: Message not found");
+        case CATALOG_NO_MESSAGE:
+            return strdup("Error: Message not found");
+        case CATALOG_INVALID:
+            return strdup("Error: Invalid message catalog");
+        default:
+            return strdup("Error: Message catalog not found");
+    }
+#elif defined( HAVE_CATOPEN )
 
     // if name doesn't contain a '/' catopen() will search along NLSPATH
     // NLSPATH may contain both %N, which is replaced by the specified
@@ -1637,10 +1701,13 @@ RexxRoutine1(RexxStringObject, SysGetKey, OPTIONAL_CSTRING, echoArg)
 * Return:    Process_ID   ( to parent child''s ID / to child the ID 0 )  *
 *************************************************************************/
 
+// (not in a WebAssembly build: a module cannot be copied as it runs)
+#if !defined(ORX_WASM)
 RexxRoutine0(int, SysFork)
 {
     return fork();
 }
+#endif
 
 /*************************************************************************
 * Function:  SysWait                                                     *
@@ -1652,12 +1719,15 @@ RexxRoutine0(int, SysFork)
 * Return:    exit code of child                                          *
 *************************************************************************/
 
+// (not in a WebAssembly build, which has no child processes to wait for)
+#if !defined(ORX_WASM)
 RexxRoutine0(int, SysWait)
 {
     int iStatus;
     wait(&iStatus);
     return iStatus;
 }
+#endif
 
 /*************************************************************************
 * Function:  SysCreatePipe                                               *
@@ -1736,6 +1806,23 @@ RexxRoutine2(RexxObjectPtr, SysGetFileDateTime, CSTRING, file, OPTIONAL_CSTRING,
 
     RoutineQualifiedName qualifiedName(context, file);
 
+#if defined(ORX_WASM)
+    // a host whose files also have a creation time
+    if (hostRexxUtil() != NULL && timesel != NULL && (timesel[0] == 'c' || timesel[0] == 'C') &&
+        strchr(hostRexxUtil()->timeSelectors(), 'C') != NULL)
+    {
+        long long created;
+        if (orxWasmFileCreationTime(qualifiedName, &created) != 1)
+        {
+            return context->WholeNumber(-1);
+        }
+        time_t creation = (time_t)created;
+        newtime = localtime(&creation);
+        char creationTime[100];
+        strftime(creationTime, sizeof(creationTime), "%Y-%m-%d %H:%M:%S", newtime);
+        return context->NewStringFromAsciiz(creationTime);
+    }
+#endif
     if (timesel != NULL &&
         timesel[0] != 'a' && timesel[0] != 'A' &&
         timesel[0] != 'w' && timesel[0] != 'W')
@@ -1829,6 +1916,13 @@ RexxRoutine3(int, SysSetFileDateTime, CSTRING, filename, OPTIONAL_CSTRING, newda
                 return -1;
             }
         }
+#if defined(ORX_WASM)
+        // a host that does not take a date that does not exist
+        if (hostRexxUtil() != NULL && !hostRexxUtil()->validTime(newtime))
+        {
+            return -1;
+        }
+#endif
         // mktime() should determine whether DST is in effect at the
         // specified time.
         newtime->tm_isdst = -1;
@@ -1877,11 +1971,37 @@ RexxRoutine1(RexxObjectPtr, SysQueryProcess, OPTIONAL_CSTRING, selector)
     }
     else if (!strcasecmp(selector, "PGID"))
     {
+#if defined(ORX_WASM)
+        // what the host does not tell is not answered
+        pid_t group = getpgid(getppid());
+        if (group == -1)
+        {
+            context->InvalidRoutine();
+            return NULLOBJECT;
+        }
+        return context->Int32ToObject(group);
+#else
         return context->Int32ToObject(getpgid(getppid()));
+#endif
     }
     else if (!strcasecmp(selector, "PPRIO"))
     {
+#if defined(ORX_WASM)
+        errno = 0;                     // -1 is a priority too
+        int priority = getpriority(PRIO_PROCESS, 0);
+        if (errno != 0)
+        {
+            context->InvalidRoutine();
+            return NULLOBJECT;
+        }
+        if (hostRexxUtil() != NULL)
+        {
+            return context->String(hostRexxUtil()->priorityName(priority));
+        }
+        return context->Int32ToObject(priority);
+#else
         return context->Int32ToObject(getpriority(PRIO_PROCESS, 0));
+#endif
     }
 
     struct rusage struResUse;
@@ -1890,6 +2010,13 @@ RexxRoutine1(RexxObjectPtr, SysQueryProcess, OPTIONAL_CSTRING, selector)
     /* Get process usage data and keep calls together at the end of      */
     /* the function SysQueryProcess.                                     */
     iRc = getrusage(RUSAGE_SELF, &struResUse);
+#if defined(ORX_WASM)
+    if (iRc != 0)
+    {
+        context->InvalidRoutine();
+        return NULLOBJECT;
+    }
+#endif
     if (iRc)
     {
         char buffer[100];
@@ -2007,6 +2134,15 @@ RexxRoutine1(RexxObjectPtr, SysQueryProcess, OPTIONAL_CSTRING, selector)
 
 RexxRoutine1(RexxStringObject, SysGetErrorText, int32_t, errnum)
 {
+#if defined(ORX_WASM)
+    // a host whose error codes are its own: the functions return those
+    if (hostRexxUtil() != NULL)
+    {
+        char text[1024];
+        return hostRexxUtil()->errorText(errnum, text, sizeof(text)) ?
+               context->NewStringFromAsciiz(text) : context->NullString();
+    }
+#endif
     const char *errmsg = strerror(HOST_ERRNO_REVERSE(errnum));
     if (errmsg == NULL)
     {

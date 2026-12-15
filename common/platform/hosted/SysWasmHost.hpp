@@ -199,11 +199,31 @@ int orxWasmOutputMark(int which, int value) __attribute__((weak));
  *                     and "~" (Emscripten's build asks Node itself)
  */
 int orxWasmHostInfo(const char *key, char *buf, int size) __attribute__((weak));
+/**
+ * A host whose system has error codes of its own (Windows): the text for one,
+ * without an end of line, into buf (empty: it has none, or it does not fit).
+ * 1, or 0 if the host cannot tell (NULL: never).  SysGetErrorText().
+ */
+int orxWasmErrorText(int code, char *buf, int size) __attribute__((weak));
+/**
+ * A host whose files have a creation time (Windows): that of an existing
+ * file, in seconds since the epoch.  1, or 0 if the host cannot tell (NULL:
+ * files have none).  SysGetFileDateTime().
+ */
+int orxWasmFileCreationTime(const char *name, long long *seconds) __attribute__((weak));
+/**
+ * The next key pressed at the terminal of the standard input, without waiting
+ * for the end of the line, for a C library that cannot set the terminal:
+ * one byte of it (0 to 255; what follows is the next key), -1 at the end of
+ * the input, or -2 to do as the C library does (NULL: always).  SysGetKey().
+ */
+int orxWasmReadKey(int echo) __attribute__((weak));
 }
 
 // A host whose file names, command shell or RexxAPI daemon are its own says
 // so through objects: HostFileNames (SysFileSystemHosted.hpp), HostShell
-// (SystemCommandsHosted.hpp), HostApiDaemon (SysHostApiDaemon.hpp).
+// (SystemCommandsHosted.hpp), HostApiDaemon (SysHostApiDaemon.hpp); one whose
+// system is its own, HostRexxUtil (SysRexxUtilHosted.hpp).
 
 // The interpreter gives the host (SystemInterpreter.cpp):
 //   int orxWasmSignal(int sig): what a native signal handler does for SIGINT,

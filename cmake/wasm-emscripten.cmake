@@ -14,6 +14,7 @@ target_sources(rexx PRIVATE ${build_common_dir}/platform/emscripten/SysProcessEm
 target_sources(rexx PRIVATE ${build_interpreter_dir}/platform/emscripten/TimeSupportEmscripten.cpp
          ${build_interpreter_dir}/platform/emscripten/NativeStackEmscripten.cpp
          ${build_interpreter_dir}/platform/node/SysFileSystemNode.cpp
+         ${build_interpreter_dir}/platform/node/SysRexxUtilNode.cpp
          ${build_interpreter_dir}/platform/node/SystemCommandsNode.cpp
          ${build_rexxapi_common_dir}/platform/node/SysNodeConnection.cpp)
 

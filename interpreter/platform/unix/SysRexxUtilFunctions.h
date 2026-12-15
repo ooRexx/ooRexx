@@ -14,8 +14,10 @@
     INTERNAL_ROUTINE(SysWaitEventSem,        SysWaitEventSem)
 #endif
     INTERNAL_ROUTINE(SysSetPriority,         SysSetPriority)
+#if !defined(ORX_WASM)
     INTERNAL_ROUTINE(SysFork,                SysFork)
     INTERNAL_ROUTINE(SysWait,                SysWait)
+#endif
     INTERNAL_ROUTINE(SysCreatePipe,          SysCreatePipe)
     INTERNAL_ROUTINE(SysCls,                 SysCls)
     INTERNAL_ROUTINE(SysGetKey,              SysGetKey)

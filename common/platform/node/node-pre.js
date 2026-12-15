@@ -73,6 +73,9 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
   // the names in upper case (Path -> PATH), as the interpreter's Unix code
   // asks for them; Windows treats them case-insensitively anyway
   for (var k in process.env) ENV[k] = process.env[k];
+  // the files and directories the interpreter makes have the modes that the
+  // process's umask leaves; the C library would take 022 away too
+  if (process.platform !== 'win32' && typeof SYSCALLS === 'object') SYSCALLS.currentUmask = process.umask();
   // Windows: the names in upper case (Path -> PATH), as the interpreter's Unix
   // code asks for them (SystemInterpreter::getEnvironmentVariable() upper-cases
   // too); Windows treats them case-insensitively anyway.  Emscripten builds

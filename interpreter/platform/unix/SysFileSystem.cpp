@@ -785,6 +785,17 @@ bool SysFileSystem::normalizePathName(const char *name, FileNameBuffer &resolved
  */
 int SysFileSystem::deleteFile(const char *name)
 {
+#if defined(ORX_WASM)
+    // a host whose file names are its own may have its own rules
+    if (hostFileNames() != NULL)
+    {
+        int result = hostFileNames()->checkDelete(name);
+        if (result >= 0)
+        {
+            return result;
+        }
+    }
+#endif
     // only delete files if we have write permision
     if (!canWrite(name))
     {
@@ -899,6 +910,13 @@ bool SysFileSystem::isFile(const char *name)
 {
     struct stat64 finfo;                 /* return buf for the finfo   */
 
+#if defined(ORX_WASM)
+    // a host where a symbolic link is not the file it names
+    if (hostFileNames() != NULL && hostFileNames()->linksAreEntries() && isLink(name))
+    {
+        return false;
+    }
+#endif
     int rc = stat64(name, &finfo);       /* read the info about it     */
     return rc == 0 && (S_ISREG(finfo.st_mode) || S_ISBLK(finfo.st_mode));
 }
@@ -915,6 +933,13 @@ bool SysFileSystem::exists(const char *name)
 {
     struct stat64 finfo;                 /* return buf for the finfo   */
 
+#if defined(ORX_WASM)
+    // a host where a symbolic link exists whether what it names does or not
+    if (hostFileNames() != NULL && hostFileNames()->linksAreEntries() && isLink(name))
+    {
+        return true;
+    }
+#endif
     int rc = stat64(name, &finfo);       /* read the info about it     */
     return rc == 0;
 }
@@ -1834,6 +1859,17 @@ int SysFileSystem::copyFile(const char *fromFile, const char *toFile)
 {
     // this is a direct copy operation. We preserve the timestamps, but not
     // the mode.
+#if defined(ORX_WASM)
+    // a host whose file names are its own may have its own rules
+    if (hostFileNames() != NULL)
+    {
+        int result = hostFileNames()->checkCopy(fromFile, toFile);
+        if (result >= 0)
+        {
+            return result;
+        }
+    }
+#endif
     return copyFileDereferenceSymbolicLinks(fromFile, toFile, true, false);
 }
 
@@ -1848,6 +1884,17 @@ int SysFileSystem::copyFile(const char *fromFile, const char *toFile)
  */
 int SysFileSystem::moveFile(const char *fromFile, const char *toFile)
 {
+#if defined(ORX_WASM)
+    // a host whose file names are its own may have its own rules
+    if (hostFileNames() != NULL)
+    {
+        int result = hostFileNames()->checkMove(fromFile, toFile);
+        if (result >= 0)
+        {
+            return result;
+        }
+    }
+#endif
     // rename does not return an error if both files resolve to the same file
     // but we want to return an error in this case, to follow the behavior of mv
     if (samePaths(fromFile, toFile))
@@ -2081,6 +2128,32 @@ void SysFileIterator::next(FileNameBuffer &buffer, SysFileIterator::FileAttribut
 }
 
 
+#if defined(ORX_WASM)
+/**
+ * stat64() for an entry of a directory.  On a host where a symbolic link is
+ * an entry of its own, its time is the link's and its size 0, and it is a
+ * directory if it names one, otherwise a file.
+ */
+static void getFileData(const char *name, struct stat64 *data)
+{
+    if (hostFileNames() != NULL && hostFileNames()->linksAreEntries())
+    {
+        struct stat64 link;
+        if (lstat64(name, &link) == 0 && S_ISLNK(link.st_mode))
+        {
+            link.st_mode = (link.st_mode & ~S_IFMT) | (SysFileSystem::isDirectory(name) ? S_IFDIR : S_IFREG);
+            link.st_size = 0;
+            *data = link;
+            return;
+        }
+    }
+    stat64(name, data);
+}
+#else
+#define getFileData stat64
+#endif
+
+
 /**
  * Scan forward through the directory to find the next matching entry.
  *
@@ -2114,7 +2187,7 @@ void SysFileIterator::findNextEntry()
         snprintf(fullName, bufferLength, "%s/%s", directory, entry->d_name);
 
         // save the attribute information for this file
-        stat64(fullName, &findFileData);
+        getFileData(fullName, &findFileData);
         return;
     }
 
@@ -2187,7 +2260,7 @@ void SysFileIterator::findNextEntry()
     snprintf(fullName, bufferLength, "%s/%s", directory, entry->d_name);
 
     // save the attribute information for this file
-    stat64(fullName, &findFileData);
+    getFileData(fullName, &findFileData);
     return;
 }
 

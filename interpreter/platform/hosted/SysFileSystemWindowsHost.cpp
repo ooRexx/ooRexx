@@ -54,6 +54,10 @@ class WindowsFileNames : public HostFileNames
     void forgetAttributes() override;
     int systemError(int e, const char *name) override;
     int removeDirectory(const char *name) override;
+    int checkDelete(const char *name) override;
+    int checkMove(const char *from, const char *to) override;
+    int checkCopy(const char *from, const char *to) override;
+    bool linksAreEntries() override { return true; }
     bool isCaseSensitive(const char *name) override;
     int roots(FileNameBuffer &roots) override;
     bool temporaryPath(FileNameBuffer &temporary) override;
@@ -363,13 +367,85 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
 }
 
 
+// removeDirectory() of something that is not a directory, which has an error
+// code of its own on Windows: more than any errno
+#define NOT_A_DIRECTORY 100267
+
 /**
  * remove() tries unlink() first, which fails here with EPERM (not EISDIR)
  * for a directory, and stops.
  */
 int WindowsFileNames::removeDirectory(const char *name)
 {
-    return rmdir(name) == 0 ? 0 : errno;
+    if (rmdir(name) == 0)
+    {
+        return 0;
+    }
+    int error = errno;
+    return SysFileSystem::exists(name) && !SysFileSystem::isDirectory(name) ? NOT_A_DIRECTORY : error;
+}
+
+
+/**
+ * Windows does not delete a directory as a file, nor a link to one (a
+ * junction, a symbolic link), which unlink() would delete.
+ */
+int WindowsFileNames::checkDelete(const char *name)
+{
+    return SysFileSystem::isDirectory(name) ? EPERM : -1;
+}
+
+
+// whether two names are the same file
+static bool sameFile(const char *name1, const char *name2)
+{
+    if (orxWasmSameFile != NULL)
+    {
+        int same = orxWasmSameFile(name1, name2);
+        if (same >= 0)
+        {
+            return same == 1;
+        }
+    }
+    return strcasecmp(name1, name2) == 0;
+}
+
+
+/**
+ * MoveFile(): a file that does not exist is that error, also when the target
+ * exists; a file to itself is done (a name in another case stays as it is
+ * stored: the names are qualified as they are stored); and a target that
+ * exists, a directory too, is not replaced.
+ */
+int WindowsFileNames::checkMove(const char *from, const char *to)
+{
+    if (!SysFileSystem::exists(from))
+    {
+        return ENOENT;
+    }
+    if (strcmp(from, to) == 0)
+    {
+        return 0;
+    }
+    return SysFileSystem::exists(to) ? EEXIST : -1;
+}
+
+
+/**
+ * CopyFile(): a directory is not copied, nor replaced, and a file that is
+ * copied to itself is in use.
+ */
+int WindowsFileNames::checkCopy(const char *from, const char *to)
+{
+    if (!SysFileSystem::exists(from))
+    {
+        return ENOENT;
+    }
+    if (SysFileSystem::isDirectory(from) || SysFileSystem::isDirectory(to))
+    {
+        return EISDIR;
+    }
+    return SysFileSystem::exists(to) && sameFile(from, to) ? EBUSY : -1;
 }
 
 
@@ -649,6 +725,7 @@ void WindowsFileNames::forgetAttributes()
  * GetLastError()).  A name that does not exist is ERROR_FILE_NOT_FOUND (2),
  * or ERROR_PATH_NOT_FOUND (3) when its directory does not exist either; the
  * platform's code may say EACCES for it (deleteFile() asks canWrite() first).
+ * A name with a character that no name has is ERROR_INVALID_NAME (123).
  * An errno with no code of its own here is given as HOST_ERRNO() gives it.
  *
  * @param e      The errno of the operation (not 0).
@@ -656,6 +733,11 @@ void WindowsFileNames::forgetAttributes()
  */
 int WindowsFileNames::systemError(int e, const char *name)
 {
+    // (\\?\ starts a name that goes as it is)
+    if (strpbrk(strncmp(name, "\\\\?\\", 4) == 0 ? name + 4 : name, "<>\"|?*") != NULL)
+    {
+        return 123;             // ERROR_INVALID_NAME
+    }
     if ((e == ENOENT || e == EACCES || e == ENOTDIR) && !SysFileSystem::exists(name))
     {
         FileNameBuffer directory;
@@ -688,6 +770,8 @@ int WindowsFileNames::systemError(int e, const char *name)
             return 183;         // ERROR_ALREADY_EXISTS
         case ENAMETOOLONG:
             return 206;         // ERROR_FILENAME_EXCED_RANGE
+        case NOT_A_DIRECTORY:
+            return 267;         // ERROR_DIRECTORY
         default:
             return SysProcess::hostErrno(e);
     }
