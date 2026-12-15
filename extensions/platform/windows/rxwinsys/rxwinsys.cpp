@@ -2173,7 +2173,8 @@ size_t getEventBinaryData(PEVENTLOGRECORD pEvLogRecord, char **ppBinData )
 
         for ( DWORD i = 0; i < pEvLogRecord->DataLength; i++ )
         {
-            _snprintf(pTemp, sizeof(pTemp), "%02x", *pRecData);
+            // unsigned: a char >= 0x80 would be "ffffff80", cut to "ff"
+            _snprintf(pTemp, sizeof(pTemp), "%02x", (unsigned char)*pRecData);
             memcpy(p, pTemp, 2);
             p += 2;
             pRecData++;
