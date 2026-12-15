@@ -81,6 +81,10 @@ RXJ_IMPORT(file_set_attributes)
 int rxj_file_set_attributes(const char *path, int attributes);
 RXJ_IMPORT(file_stored_name)
 int rxj_file_stored_name(const char *path, char *buf, int size);
+RXJ_IMPORT(file_case_sensitive)
+int rxj_file_case_sensitive(const char *path);
+RXJ_IMPORT(file_same)
+int rxj_file_same(const char *path1, const char *path2);
 RXJ_IMPORT(file_symlink)
 int rxj_file_symlink(const char *target, const char *link);
 RXJ_IMPORT(file_set_times)
@@ -916,6 +920,35 @@ int orxWasmStoredName(const char *name, char *buf, int size)
     }
     const char *path = rxj_path(name, p, sizeof(p));
     return path != NULL && rxj_file_stored_name(path, buf, size) == 0 ? 1 : 0;
+}
+
+/* SysWasmHost.hpp's orxWasmCaseSensitive(), for a Windows host: whether the directory
+   of a name (or the nearest one above it that exists) tells names apart by case; 1, 0,
+   or -1 when the launcher cannot tell, and always elsewhere */
+int orxWasmCaseSensitive(const char *name)
+{
+    char p[PATH_MAX];
+    if (!orx_wasi_windows())
+    {
+        return -1;
+    }
+    const char *path = rxj_path(name, p, sizeof(p));
+    return path == NULL ? -1 : rxj_file_case_sensitive(path);
+}
+
+/* SysWasmHost.hpp's orxWasmSameFile(), for a Windows host: whether two names are the
+   same existing file (the volume and the file's identifier); 1, 0 (or one does not
+   exist), or -1 when the launcher cannot tell, and always elsewhere */
+int orxWasmSameFile(const char *name1, const char *name2)
+{
+    char p1[PATH_MAX], p2[PATH_MAX];
+    if (!orx_wasi_windows())
+    {
+        return -1;
+    }
+    const char *path1 = rxj_path(name1, p1, sizeof(p1));
+    const char *path2 = rxj_path(name2, p2, sizeof(p2));
+    return path1 == NULL || path2 == NULL ? -1 : rxj_file_same(path1, path2);
 }
 
 int orx_wasi_symlink(const char *target, const char *link)
