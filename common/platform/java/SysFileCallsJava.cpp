@@ -87,6 +87,12 @@ RXJ_IMPORT(file_same)
 int rxj_file_same(const char *path1, const char *path2);
 RXJ_IMPORT(file_symlink)
 int rxj_file_symlink(const char *target, const char *link);
+RXJ_IMPORT(file_creation_time)
+int rxj_file_creation_time(const char *path, int64_t *seconds);
+RXJ_IMPORT(process_umask)
+int rxj_process_umask(int launcher);
+RXJ_IMPORT(stream_terminal)
+int rxj_stream_terminal(int fd);
 RXJ_IMPORT(file_set_times)
 int rxj_file_set_times(const char *path, int flags, int64_t atime, int64_t mtime);
 
@@ -446,6 +452,34 @@ static int rxj_dev_descriptor(int handle, int access, int file)
     return -1;
 }
 
+/* The permissions of what the program creates. WASI takes none: the launcher creates a
+   file with 0666 and a directory with 0777, less its own umask. That is not enough if
+   the program asks for other ones (SysMkDir's mode), has changed its umask, or runs in
+   a warm JVM, whose umask is not the program's: they are set then, once created. */
+static bool rxj_usual_mode(mode_t mode, mode_t usual)
+{
+    static int launcher = -2;
+    if (orx_wasi_windows())
+    {
+        return true;                   /* no permissions there */
+    }
+    if (launcher == -2)
+    {
+        launcher = rxj_process_umask(1);
+    }
+    /* not told: it is taken for the program's */
+    mode_t mask = orx_wasi_current_umask();
+    mode_t its = launcher == -1 ? mask : (mode_t)launcher;
+    return (mode & 0777 & ~mask) == (usual & ~its);
+}
+
+static void rxj_set_new_mode(const char *path, mode_t mode)
+{
+    int e = errno;
+    orx_wasi_chmod(path, mode & 0777 & ~orx_wasi_current_umask());
+    errno = e;
+}
+
 /* WASI has no file type for a FIFO, a socket or a device: Endive's fstat gives
    them UNKNOWN (st_mode 0; tests/probe/fifo), so SysFile took a FIFO for a file
    of size 0, not for a transient stream (CHARS and LINES gave 0: bug #2223's
@@ -488,7 +522,13 @@ int __wrap_open(const char *path, int flags, ...)
     size_t length = rxj_device(path, &last);
     if (length == 0)
     {
-        return rxj_open(path, flags, mode);
+        bool creates = (flags & O_CREAT) != 0 && !rxj_usual_mode(mode, 0666) && orx_wasi_access(path, F_OK) != 0;
+        int fd = rxj_open(path, flags, mode);
+        if (fd >= 0 && creates)
+        {
+            rxj_set_new_mode(path, mode);
+        }
+        return fd;
     }
     char name[8];
     memcpy(name, last, length);
@@ -740,6 +780,18 @@ int orx_wasi_chmod(const char *p, mode_t mode)
     return path == NULL ? -1 : rxj_result(rxj_file_chmod(path, (int)(mode & 07777)));
 }
 
+/* A Windows host does not remove, or rename, a file that is open without sharing that
+   (a stream's: file_open), with an error of the system's that WASI has no name for and
+   gives as EIO; it is a sharing violation, EBUSY here (HostFileNames::systemError()) */
+static int rxj_in_use(int rc, const char *path)
+{
+    if (rc != 0 && errno == EIO && orx_wasi_windows())
+    {
+        errno = orx_wasi_access(path, F_OK) == 0 ? EBUSY : EIO;
+    }
+    return rc;
+}
+
 int orx_wasi_rename(const char *from, const char *to)
 {
     // Endive's own path_rename since endive#276 (Chicory 1.7.5's asked Files.move for
@@ -750,7 +802,7 @@ int orx_wasi_rename(const char *from, const char *to)
         errno = ENOENT;
         return -1;
     }
-    return rename(from, to);
+    return rxj_in_use(rename(from, to), from);
 }
 
 /* flags: 1 set the access time, 2 set the modification time */
@@ -879,6 +931,70 @@ int orxWasmFileHidden(const char *name)
     }
     const char *path = rxj_path(name, buf, sizeof(buf));
     return path == NULL ? -1 : rxj_file_hidden(path);
+}
+
+/* SysWasmHost.hpp's orxWasmFileCreationTime(), for a Windows host */
+int orxWasmFileCreationTime(const char *name, long long *seconds)
+{
+    char buf[PATH_MAX];
+    int64_t time;
+    if (!orx_wasi_windows())
+    {
+        return 0;
+    }
+    const char *path = rxj_path(name, buf, sizeof(buf));
+    if (path == NULL || rxj_file_creation_time(path, &time) != 1)
+    {
+        return 0;
+    }
+    *seconds = (long long)time;
+    return 1;
+}
+
+/* mkdir() with its mode, which WASI does not take */
+int orx_wasi_mkdir(const char *path, mode_t mode)
+{
+    if (mkdir(path, mode) != 0)
+    {
+        return -1;
+    }
+    if (!rxj_usual_mode(mode, 0777))
+    {
+        rxj_set_new_mode(path, mode);
+    }
+    return 0;
+}
+
+int orx_wasi_unlink(const char *path)
+{
+    return rxj_in_use(unlink(path), path);
+}
+
+/* Windows does not remove the current directory of a process either. The JVM's is not
+   the program's, so the system does not know it */
+int orx_wasi_rmdir(const char *path)
+{
+    char current[PATH_MAX + 2], name[PATH_MAX + 2];
+    struct stat st;
+    if (orx_wasi_windows() && orx_wasi_lstat(path, &st) == 0 && S_ISDIR(st.st_mode) &&
+        orx_wasi_getcwd(current, sizeof(current)) != NULL &&
+        orx_wasi_realpath(path, name) != NULL && strcasecmp(current, name) == 0)
+    {
+        errno = EBUSY;
+        return -1;
+    }
+    return rxj_in_use(rmdir(path), path);
+}
+
+/* isatty(): the launcher tells for the standard streams (1, 0), or not (-1) */
+int orx_wasi_isatty(int fd)
+{
+    int terminal = fd >= 0 && fd <= 2 ? rxj_stream_terminal(fd) : -1;
+    if (terminal == 0)
+    {
+        errno = ENOTTY;
+    }
+    return terminal >= 0 ? terminal : isatty(fd);
 }
 
 /* SysWasmHost.hpp's orxWasmFileAttributes(), for a Windows host: the file's

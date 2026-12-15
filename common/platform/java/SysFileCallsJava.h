@@ -37,6 +37,10 @@ int orx_wasi_utimes(const char *, const struct timeval [2]);
 int orx_wasi_utime(const char *, const struct utimbuf *);
 int orx_wasi_chdir(const char *);
 int orx_wasi_symlink(const char *, const char *);
+int orx_wasi_isatty(int);
+int orx_wasi_mkdir(const char *, mode_t);
+int orx_wasi_rmdir(const char *);
+int orx_wasi_unlink(const char *);
 char *orx_wasi_getcwd(char *, size_t);
 char *orx_wasi_realpath(const char *__restrict, char *__restrict);
 #ifdef __cplusplus
@@ -55,6 +59,13 @@ char *orx_wasi_realpath(const char *__restrict, char *__restrict);
 #define utime(p, t)   orx_wasi_utime(p, t)
 #define chdir(p)      orx_wasi_chdir(p)
 #define symlink(t, l) orx_wasi_symlink(t, l)
+/* WASI takes the streams of the JVM for terminals, whatever they are */
+#define isatty(f)     orx_wasi_isatty(f)
+/* nor has it modes for what it creates */
+#define mkdir(p, m)   orx_wasi_mkdir(p, m)
+/* on a Windows host, what is in use cannot be removed */
+#define rmdir(p)      orx_wasi_rmdir(p)
+#define unlink(p)     orx_wasi_unlink(p)
 /* on a Windows host, the interpreter's names (C:\dir), not WASI's (/c/dir) */
 #define getcwd(b, s)  orx_wasi_getcwd(b, s)
 #define realpath(p, r) orx_wasi_realpath(p, r)

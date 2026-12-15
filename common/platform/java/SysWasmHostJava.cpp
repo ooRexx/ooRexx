@@ -20,8 +20,12 @@
  * The contract (arguments, flags, return values) is SysWasmHost.hpp's.
  */
 
+#include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <pthread.h>
 #include <stdlib.h>
 
@@ -43,6 +47,20 @@ RXJ_IMPORT(library_directory)
 int rxj_library_directory(char *buf, int size);
 RXJ_IMPORT(process_id)
 int rxj_process_id(int parent);
+RXJ_IMPORT(process_group)
+int rxj_process_group(int pid);
+RXJ_IMPORT(process_priority)
+int rxj_process_priority(void);
+RXJ_IMPORT(process_set_priority)
+int rxj_process_set_priority(int nice);
+RXJ_IMPORT(process_usage)
+int rxj_process_usage(int64_t *usage);
+RXJ_IMPORT(process_umask)
+int rxj_process_umask(int launcher);
+RXJ_IMPORT(read_key)
+int rxj_read_key(int echo);
+RXJ_IMPORT(error_text)
+int rxj_error_text(int code, char *buf, int size);
 RXJ_IMPORT(api_available)
 int rxj_api_available(void);
 RXJ_IMPORT(api_connect)
@@ -120,6 +138,100 @@ pid_t getpid(void)
 pid_t getppid(void)
 {
     return (pid_t)rxj_process_id(1);
+}
+
+/* RexxUtil's questions about the process (SysQueryProcess(), SysSetPriority()):
+   those of the process that runs the program, the JVM.  What the launcher cannot
+   tell is an error, never a value (common/platform/wasi/SysWasiCompat.cpp). */
+pid_t getpgid(pid_t pid)
+{
+    int group = rxj_process_group((int)(pid == 0 ? getpid() : pid));
+    if (group < 0)
+    {
+        errno = ENOTSUP;
+    }
+    return (pid_t)group;
+}
+
+/* any other process, group or user is not told */
+static bool rxj_this_process(int which, unsigned int who)
+{
+    if (which == PRIO_PROCESS && (who == 0 || who == (unsigned int)getpid()))
+    {
+        return true;
+    }
+    errno = ENOTSUP;
+    return false;
+}
+
+/* a nice value, -20 to 20, or 100: it cannot tell */
+int getpriority(int which, unsigned int who)
+{
+    if (!rxj_this_process(which, who))
+    {
+        return -1;
+    }
+    int nice = rxj_process_priority();
+    if (nice == 100)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return nice;
+}
+
+/* the launcher's answer: 0, set; 1, not permitted; 2, not allowed to raise it;
+   any other, it cannot */
+int setpriority(int which, unsigned int who, int priority)
+{
+    if (!rxj_this_process(which, who))
+    {
+        return -1;
+    }
+    int rc = rxj_process_set_priority(priority);
+    if (rc == 0)
+    {
+        return 0;
+    }
+    errno = rc == 1 ? EPERM : rc == 2 ? EACCES : ENOTSUP;
+    return -1;
+}
+
+/* the user and system CPU times, in microseconds, the peak of the resident memory
+   in the units of the host's getrusage(), the swaps and the signals */
+int orx_wasi_getrusage(int who, struct orx_wasi_rusage *usage)
+{
+    int64_t told[5];
+    if (who != RUSAGE_SELF || rxj_process_usage(told) != 1)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    memset(usage, 0, sizeof(*usage));
+    usage->ru_utime.tv_sec = (time_t)(told[0] / 1000000);
+    usage->ru_utime.tv_usec = (suseconds_t)(told[0] % 1000000);
+    usage->ru_stime.tv_sec = (time_t)(told[1] / 1000000);
+    usage->ru_stime.tv_usec = (suseconds_t)(told[1] % 1000000);
+    usage->ru_maxrss = (long)told[2];
+    usage->ru_nswap = (long)told[3];
+    usage->ru_nsignals = (long)told[4];
+    return 0;
+}
+
+int orx_wasi_process_umask(void)
+{
+    return rxj_process_umask(0);
+}
+
+/* SysGetKey() and SysGetErrorText() (SysWasmHost.hpp) */
+int orxWasmReadKey(int echo)
+{
+    return rxj_read_key(echo);
+}
+
+int orxWasmErrorText(int code, char *buf, int size)
+{
+    return rxj_error_text(code, buf, size);
 }
 
 /* The shared Rexx API server's connections (rexxapi/common/platform/java/

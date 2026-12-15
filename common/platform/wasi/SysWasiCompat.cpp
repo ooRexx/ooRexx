@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <netdb.h>
@@ -33,9 +34,32 @@ pid_t fork(void) { errno = ENOSYS; return -1; }
 /* no shell in WASI preview 1 */
 int system(const char *command) { if (command == NULL) return 0; errno = ENOSYS; return -1; }
 
-/* umask: remembered only, WASI applies no permission bits at creation */
-static mode_t orx_wasi_umask = 022;
-mode_t umask(mode_t m) { mode_t old = orx_wasi_umask; orx_wasi_umask = m & 0777; return old; }
+/* nor process groups, priorities or usage: what nobody tells is an error */
+__attribute__((weak)) pid_t getpgid(pid_t) { errno = ENOSYS; return -1; }
+__attribute__((weak)) int getpriority(int, unsigned int) { errno = ENOSYS; return -1; }
+__attribute__((weak)) int setpriority(int, unsigned int, int) { errno = ENOSYS; return -1; }
+__attribute__((weak)) int orx_wasi_getrusage(int, struct orx_wasi_rusage *) { errno = ENOSYS; return -1; }
+
+/* umask: remembered only, WASI applies no permission bits at creation (a host
+   that does asks orx_wasi_current_umask()).  It starts as the process's, if the
+   host tells it (-1: it does not) */
+__attribute__((weak)) int orx_wasi_process_umask(void) { return -1; }
+static int orx_wasi_umask = -1;
+mode_t orx_wasi_current_umask(void)
+{
+    if (orx_wasi_umask == -1)
+    {
+        int told = orx_wasi_process_umask();
+        orx_wasi_umask = told == -1 ? 022 : told;
+    }
+    return (mode_t)orx_wasi_umask;
+}
+mode_t umask(mode_t m)
+{
+    mode_t old = orx_wasi_current_umask();
+    orx_wasi_umask = (int)(m & 0777);
+    return old;
+}
 
 /* WASI starts every program in "/": start it where the host says it was run,
    PWD if it is absolute.  A host whose names are not WASI's defines its own. */

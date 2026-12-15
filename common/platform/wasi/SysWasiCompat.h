@@ -26,13 +26,14 @@ static inline gid_t getegid(void) { return 0; }
 /* SysWasiCompat.cpp: 1, unless the host gives the real one (a strong
    definition); the shared Rexx API server keys sessions by process id */
 pid_t getppid(void);
-/* no process tree, no priorities, no fork in WASI preview 1 */
-static inline pid_t getpgid(pid_t p) { (void)p; return 1; }
+/* no process tree, no priorities, no fork in WASI preview 1.  SysWasiCompat.cpp:
+   they fail with ENOSYS, unless the host tells (strong definitions) */
+pid_t getpgid(pid_t p);
 #define PRIO_PROCESS 0
 #define PRIO_PGRP 1
 #define PRIO_USER 2
-static inline int getpriority(int w, unsigned int who) { (void)w; (void)who; return 0; }
-static inline int setpriority(int w, unsigned int who, int p) { (void)w; (void)who; (void)p; return -1; }
+int getpriority(int which, unsigned int who);
+int setpriority(int which, unsigned int who, int priority);
 pid_t fork(void);
 /* no sessions, users or groups to change, signals to send, owners or roots
    in WASI preview 1 (rxunixsys calls them): they fail as unsupported */
@@ -52,9 +53,10 @@ static inline int chown(const char *f, uid_t u, gid_t g) { (void)f; (void)u; (vo
 static inline int lchown(const char *f, uid_t u, gid_t g) { (void)f; (void)u; (void)g; errno = ENOSYS; return -1; }
 static inline int chroot(const char *d) { (void)d; errno = ENOSYS; return -1; }
 /* SysWasiCompat.cpp: umask only remembered (no permission bits are applied at
-   creation); tzset and tzname for UTC, wasi-libc's only zone, unless the host
+   creation, but by a host), from the process's if the host tells it; tzset and tzname for UTC, wasi-libc's only zone, unless the host
    gives local time (strong definitions, with localtime and mktime) */
 mode_t umask(mode_t m);
+mode_t orx_wasi_current_umask(void);
 void tzset(void);
 extern char *tzname[2];
 #ifdef __cplusplus

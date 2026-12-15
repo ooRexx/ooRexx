@@ -17,6 +17,7 @@
    The objects are platform/hosted's own (windowsHostFileNames(), windowsHostShell()); how their
    names reach WASI is in SysFileCallsJava.cpp. */
 #include "SysFileSystemHosted.hpp"
+#include "SysRexxUtilHosted.hpp"
 #include "SystemCommandsHosted.hpp"
 
 extern "C" int orx_wasi_windows(void);
@@ -29,6 +30,11 @@ HostFileNames *orxWasmFileNames()
 HostShell *orxWasmShell()
 {
     return orx_wasi_windows() ? windowsHostShell() : NULL;
+}
+
+HostRexxUtil *orxWasmRexxUtil()
+{
+    return orx_wasi_windows() ? windowsHostRexxUtil() : NULL;
 }
 
 extern "C" int orxWasmEnvironmentCaseless()
