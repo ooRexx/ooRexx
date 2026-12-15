@@ -61,12 +61,13 @@
 /*   - an InputStream that is not a Stream, or a Monitor: what CHARIN gives   */
 /*     until CHARS is 0;                                                      */
 /*   - a Stem: its items stem.1 to stem.n, n = stem.0, each one as if it were */
-/*     an argument (missing ones are skipped);                                */
+/*     an argument (all must be set: an incomplete stem is an error);         */
 /*   - an OrderedCollection, or an object with a MAKEARRAY method that is not */
 /*     a Collection (a RexxQueue, which it empties): its items, in order,     */
 /*     each one as if it were an argument (empty positions of an Array are    */
 /*     skipped).                                                              */
-/* The same as ADDRESS WITH INPUT USING, but by characters, not by lines.     */
+/* The same sources as ADDRESS WITH INPUT USING, but by characters, not by    */
+/* lines, and the default value of a stem is never used.                      */
 /*                                                                            */
 /* Adding an algorithm: a private subclass of .Checksum, its name in          */
 /* checksumAlgorithms, and a WHEN in checksumInitial, checksumUpdate and      */
@@ -237,8 +238,9 @@
 ::routine checksumClasses private
   return "a String, a MutableBuffer, a File, an InputStream, a Monitor, a Stem, an OrderedCollection or an object with a MAKEARRAY method"
 
-/* the items of a stem, from 1 to stem.0, as ADDRESS WITH INPUT USING takes
-   them (missing ones are skipped) */
+/* the items of a stem, from 1 to stem.0.  An item that is not set is an
+   error, also when the stem has a default value, as in SysStemSort: the
+   checksum of an incomplete stem would look like a good one */
 ::routine checksumStemItems private
   use arg stem
   if \stem~hasIndex(0) then
@@ -250,7 +252,8 @@
     raise syntax 26.904 array(stem~string, count)
   items = .array~new(count)
   do i = 1 to count
-    if stem~hasIndex(i) then items[i] = stem[i]
+    if \stem~hasIndex(i) then raise syntax 40.924 array(i)
+    items[i] = stem[i]
   end
   return items
 
