@@ -193,6 +193,10 @@ int orxWasmOutputMark(int which, int value) __attribute__((weak));
  *   "runtime"         what runs the module (V8, SpiderMonkey, Endive...)
  *   "runtimeversion"  its version
  *   "hostversion"     the version of the host that PARSE SOURCE names
+ *   "user"            the user the process runs as, "name\nhome\nshell": a
+ *                     build whose C library has no passwd database (WASI)
+ *                     gives it to getpwuid() and getpwnam(), for USERID()
+ *                     and "~" (Emscripten's build asks Node itself)
  */
 int orxWasmHostInfo(const char *key, char *buf, int size) __attribute__((weak));
 }

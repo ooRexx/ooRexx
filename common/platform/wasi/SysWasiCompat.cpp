@@ -21,6 +21,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <netdb.h>
+#include <pwd.h>
+#include "SysWasmHost.hpp"
 
 extern "C"
 {
@@ -95,6 +97,56 @@ struct servent *getservbyname(const char *name, const char *proto) { return name
 struct servent *getservbyport(int port, const char *proto)
 {
     return orx_wasi_service(NULL, ((port & 0xff) << 8) | ((port >> 8) & 0xff), proto);
+}
+
+/* The one user of getpwuid() and getpwnam(), as Emscripten's build does it
+   (SysProcessEmscripten.cpp): the host's, "name\nhome\nshell", else USER and
+   HOME, else "wasi" */
+static struct passwd *orx_wasi_user(void)
+{
+    static char text[1024];
+    static struct passwd entry;
+    if (orxWasmHostInfo == NULL || orxWasmHostInfo("user", text, sizeof(text)) != 1 ||
+        strchr(text, '\n') == NULL || strchr(strchr(text, '\n') + 1, '\n') == NULL)
+    {
+        const char *user = getenv("USER");
+        const char *home = getenv("HOME");
+        snprintf(text, sizeof(text), "%s\n%s\n/bin/sh", user != NULL && user[0] != '\0' ? user : "wasi",
+                 home != NULL ? home : "/");
+    }
+    char *dir = strchr(text, '\n');
+    *dir++ = '\0';
+    char *shell = strchr(dir, '\n');
+    *shell++ = '\0';
+    entry.pw_name = text;
+    entry.pw_passwd = const_cast<char *>("x");
+    entry.pw_uid = geteuid();
+    entry.pw_gid = getegid();
+    entry.pw_gecos = text;
+    entry.pw_dir = dir;
+    entry.pw_shell = shell;
+    return &entry;
+}
+
+struct passwd *getpwuid(uid_t uid)
+{
+    if (uid != geteuid())
+    {
+        errno = ENOENT;
+        return NULL;
+    }
+    return orx_wasi_user();
+}
+
+struct passwd *getpwnam(const char *name)
+{
+    struct passwd *entry = orx_wasi_user();
+    if (name == NULL || strcmp(name, entry->pw_name) != 0)
+    {
+        errno = ENOENT;
+        return NULL;
+    }
+    return entry;
 }
 
 } // extern "C"
