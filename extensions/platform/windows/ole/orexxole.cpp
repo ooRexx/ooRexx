@@ -2043,8 +2043,12 @@ bool Rexx2Variant(RexxThreadContext *context, RexxObjectPtr _RxObject, VARIANT *
     {
         // if called from OLEObject_Unknown: may contain an array as argument which might
         // be set to VT_EMPTY there which causes an error when doing a SafeArrayCreate;
-        // therefore if DestVt is set to VT_EMPTY we use VT_VARIANT instead
-        bool bRes=ArrayClass2SafeArray(context, RxObject, pVariant, (DestVt==VT_EMPTY ? VT_VARIANT : DestVt ) );
+        // therefore if DestVt is set to VT_EMPTY we use VT_VARIANT instead.
+        // The same for VT_PTR (the type of a VARIANT* parameter in the type
+        // library) and VT_SAFEARRAY (a SAFEARRAY parameter, whose element
+        // type is not kept): SafeArrayCreate() fails with them too.
+        VARTYPE ArrayVt = (DestVt == VT_EMPTY || DestVt == VT_PTR || DestVt == VT_SAFEARRAY) ? VT_VARIANT : DestVt;
+        bool bRes=ArrayClass2SafeArray(context, RxObject, pVariant, ArrayVt);
         return bRes;
     }
 
