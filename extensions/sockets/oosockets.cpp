@@ -4053,6 +4053,7 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
 /*----------------------------------------------------------------------------*/
 
 static const char *OCSP_NONE    = "the server sent no OCSP response";
+static const char *DTLS_STAPLING_OPENSSL = "DTLS with OCSP stapling needs OpenSSL";
 static const char *OCSP_INVALID = "OCSP response is not valid";
 
 // One response of an OCSP response's list (SingleResponse, RFC 6960 4.2.1).
@@ -4704,11 +4705,15 @@ static std::string derTlv(unsigned char tag, const std::string &v)
 
 // The OCSP request for certificate c, issued by issuer (RFC 6960 4.1.1): one
 // CertID with SHA-1, as CAs' responders expect; no nonce, so that it may be
-// asked with GET and kept. "" without the means to hash.
+// asked with GET and kept. The name hash is over c's own issuer field, as
+// 4.1.1 says, not over the issuer's subject: the two differ when their
+// encodings do, and a responder answers with the CertID it was asked, which
+// OpenSSL 3.6 and later staple only if it is the field's (Rony's S4,
+// 15/12/2026). "" without the means to hash.
 static std::string ocspRequest(const CertFacts &c, const CertFacts &issuer)
 {
     std::string nameHash, keyHash;
-    if (!digestOf("2B0E03021A", issuer.subject, nameHash) || !digestOf("2B0E03021A", issuer.keyBits, keyHash)
+    if (!digestOf("2B0E03021A", c.tbsIssuer, nameHash) || !digestOf("2B0E03021A", issuer.keyBits, keyHash)
         || c.serialDer.empty())
     {
         return "";
@@ -7265,6 +7270,14 @@ static bool schStapled(PeerCheck *s, Sch *c, PCCERT_CONTEXT leaf, const std::vec
     bool ok = ocspCheck(c->ocsp, presented, built, responses, byPresented, s->trust, c->rev.get(), &issuers);
     s->stapled = byPresented;
     s->stapledIssuers = issuers;
+    if (!ok && c->datagram && s->trust.name == "OCSP_NONE")
+    {
+        // a must-staple certificate with "request" ("require" fails before
+        // the handshake): the server did staple one, Windows' own DTLS client
+        // is not given it (Rony, 15/12/2026)
+        s->trust.text = std::string(DTLS_STAPLING_OPENSSL) + ": Windows' own DTLS client is given no stapled response, "
+                        "and " + nameText(certFacts(presented[0]).subject) + " requires one (must-staple)";
+    }
     return ok;
 }
 
@@ -10142,20 +10155,22 @@ RexxMethod3(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, passwor
     return statusResult(context, "OK", context->NewString(der.data(), der.size()));
 }
 
-// TLSOptions~nOcspFor(data, password, place, trusted): about the place-th
-// certificate of the chain in data (a certificate's file, as nCheckIdentity
-// takes it; 1 its own), issued by the next one, found in the file or among
-// trusted (DER strings), for an OCSP response a server staples (the check
-// of one given, Rony's (d), 13/12/2026). An
-// Array: a status, why, the certificate (DER), its issuer's (DER, "" if
-// neither the file nor trusted has it), its OCSP responders (http:// only,
-// an Array), the request (DER, as online checking makes it: ocspRequest;
-// "" without the issuer). Status "OK"; "NOSOURCE" when it names no http://
-// responder; "NOISSUER" without the issuer; else "ERROR" (with why only).
-// OpenSSL reads the file, on every system: a server that staples is
-// OpenSSL's.
-RexxMethod4(RexxArrayObject, tls_ocsp_for, RexxStringObject, bytes, CSTRING, password, size_t, place,
-            RexxArrayObject, trusted)
+// TLSOptions~nOcspFor(data, password, place, trusted [, fetched]): about the
+// place-th certificate of the chain in data (a certificate's file, as
+// nCheckIdentity takes it; 1 its own), issued by the next one, found in the
+// file or among trusted (DER strings), or in fetched (what its caIssuers
+// addresses answered: a certificate, DER, or a certs-only "PKCS #7"; one
+// found there must have signed it: Rony's (d), 15/12/2026), for an OCSP
+// response a server staples (the check of one given, Rony's (d),
+// 13/12/2026). An Array: a status, why, the certificate (DER), its issuer's
+// (DER, "" if none has it), its OCSP responders (http:// only, an Array),
+// the request (DER, as online checking makes it: ocspRequest; "" without
+// the issuer), its caIssuers addresses (http:// only, an Array). Status
+// "OK"; "NOSOURCE" when it names no http:// responder; "NOISSUER" without
+// the issuer; else "ERROR" (with why only). OpenSSL reads the file, on
+// every system: a server that staples is OpenSSL's.
+RexxMethod5(RexxArrayObject, tls_ocsp_for, RexxStringObject, bytes, CSTRING, password, size_t, place,
+            RexxArrayObject, trusted, OPTIONAL_RexxArrayObject, fetched)
 {
     if (!opensslHere())
     {
@@ -10192,6 +10207,17 @@ RexxMethod4(RexxArrayObject, tls_ocsp_for, RexxStringObject, bytes, CSTRING, pas
     {
         pool.push_back(certFacts(d));
     }
+    size_t firstFetched = pool.size();         // from here on: fetched, to be checked
+    if (fetched != NULLOBJECT)
+    {
+        for (const std::string &data : stringsOf(context, fetched))
+        {
+            for (const std::string &d : fetchedCertificates(data))
+            {
+                pool.push_back(certFacts(d));
+            }
+        }
+    }
     // the chain from the file's first certificate, each followed by its issuer
     std::vector<size_t> chain{0};
     while (chain.size() < place + 1)
@@ -10205,7 +10231,8 @@ RexxMethod4(RexxArrayObject, tls_ocsp_for, RexxStringObject, bytes, CSTRING, pas
         for (size_t i = 0; i < pool.size() && next == pool.size(); i++)
         {
             if (pool[i].ok && pool[i].subjectKey == last.issuerKey
-                && std::find(chain.begin(), chain.end(), i) == chain.end())
+                && std::find(chain.begin(), chain.end(), i) == chain.end()
+                && (i < firstFetched || signedBy(last.der, false, pool[i].der)))
             {
                 next = i;
             }
@@ -10259,14 +10286,71 @@ RexxMethod4(RexxArrayObject, tls_ocsp_for, RexxStringObject, bytes, CSTRING, pas
     {
         context->ArrayAppendString(list, u.c_str(), u.size());
     }
-    RexxArrayObject r = context->NewArray(6);
+    RexxArrayObject cas = context->NewArray(c.caIssuerUris.size());
+    for (const std::string &u : c.caIssuerUris)
+    {
+        if (httpUri(u))
+        {
+            context->ArrayAppendString(cas, u.c_str(), u.size());
+        }
+    }
+    RexxArrayObject r = context->NewArray(7);
     context->ArrayAppendString(r, status.c_str(), status.size());
     context->ArrayAppendString(r, text.c_str(), text.size());
     context->ArrayAppend(r, context->NewString(c.der.data(), c.der.size()));
     context->ArrayAppend(r, context->NewString(issuer.data(), issuer.size()));
     context->ArrayAppend(r, list);
     context->ArrayAppend(r, context->NewString(req.data(), req.size()));
+    context->ArrayAppend(r, cas);
     return r;
+}
+
+// TLSOptions~nStapleCheck(response, cert, issuer, lists, maxAge): a response
+// a server fetched for itself (certificate's "fetch"), checked as a client
+// checks one stapled (ocspCheckOne): successful, for cert, signed by issuer
+// or by a current responder issuer made for OCSP, whose own certificate is
+// checked against lists (TLSOptions~settings' shape: [1] trusted, [8] the
+// lists, [9] their files' certificates), current (five minutes' leeway;
+// maxAge without nextUpdate). Before it is stapled, so that a forged one,
+// which anyone on the plain HTTP path can send, replaces nothing (Rony's
+// S1, 15/12/2026). An Array: "OK" and what it says ("good", "revoked",
+// "unknown": a revoked one is stapled as it is), or "ERROR" and why.
+RexxMethod5(RexxArrayObject, tls_staple_check, RexxStringObject, response, RexxStringObject, cert,
+            RexxStringObject, issuer, RexxArrayObject, lists, int64_t, maxAge)
+{
+    std::string der(context->StringData(response), context->StringLength(response));
+    CertFacts c = certFacts(std::string(context->StringData(cert), context->StringLength(cert)));
+    CertFacts i = certFacts(std::string(context->StringData(issuer), context->StringLength(issuer)));
+    if (!c.ok || !i.ok)
+    {
+        return errorArray(context, "its certificate or its issuer's cannot be read", "", 0);
+    }
+    OcspResp r;
+    std::string why;
+    if (!ocspRead(der, r, why))
+    {
+        return errorArray(context, why, "", 0);
+    }
+    OcspWay w;
+    w.mode = 1;
+    w.maxAge = maxAge;
+    std::shared_ptr<RevocationSet> rs = revocationSettings(context, lists);
+    int status = 2;
+    TrustError e;
+    bool ok = ocspCheckOne(w, r, c, i, 1, revocationNow(), status, e, nullptr, rs.get());
+    if (!ok && e.name != "CERT_REVOKED")
+    {
+        // the client's text without its prefix ("OCSP response is not valid: ")
+        std::string text = e.text;
+        std::string prefix = std::string(OCSP_INVALID) + ": ";
+        if (text.compare(0, prefix.size(), prefix) == 0)
+        {
+            text.erase(0, prefix.size());
+        }
+        return errorArray(context, text, e.name, 0);
+    }
+    const char *says = ok ? (status == 0 ? "good" : "unknown") : "revoked";
+    return statusResult(context, "OK", context->String(says));
 }
 
 // nStartTLSServer(settings, timeout): the server's handshake on a
@@ -18256,6 +18340,19 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         return errorArray(context, "DTLS with a client's certificate needs OpenSSL's DTLS client (OOSOCKETS_TLS is schannel)",
                           "OPENSSL", 0);
     }
+    if (bySchannel && t.ocsp.mode == 2)
+    {
+        // Schannel's DTLS client asks for a stapled response but is never
+        // given one (measured, 14/12/2026): "require" would always fail, so
+        // it fails at once (Rony, 15/12/2026).
+        std::string why;
+        if (!osslLoad(why))
+        {
+            return errorArray(context, std::string(DTLS_STAPLING_OPENSSL) + ": " + why, "OPENSSL", 0);
+        }
+        return errorArray(context, std::string(DTLS_STAPLING_OPENSSL) + "'s DTLS client (OOSOCKETS_TLS is schannel)",
+                          "OPENSSL", 0);
+    }
 #endif
     int minProto = bySchannel ? DTLS1_2_VERSION : dtlsMinVersion(minVersion);
     if (minProto == DTLS1_3_VERSION && !dtls13Here())
@@ -21078,6 +21175,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(crl_free,        crl_free),
     REXX_METHOD(tls_check_identity, tls_check_identity),
     REXX_METHOD(tls_ocsp_for,    tls_ocsp_for),
+    REXX_METHOD(tls_staple_check, tls_staple_check),
     REXX_METHOD(tls_load_certificates, tls_load_certificates),
     REXX_METHOD(udp_open,        udp_open),
     REXX_METHOD(udp_connect,     udp_connect),
