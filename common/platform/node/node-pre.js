@@ -203,6 +203,34 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
     if (stream.node && FS.isLink(stream.node.mode)) stream.node.mode = FS.stat(path).mode;
     return stream;
   };
+  // access() on Unix: the host answers.  Emscripten only looks at the mode
+  // that lstat() gives, so any permission bit, whoever it is for, was a yes
+  // for everybody (.File~canWrite of /etc/passwd), and of a symbolic link it
+  // asked for the link, whose mode has them all, not for what it names.
+  // (On Windows the mode comes from the read-only attribute, and stays)
+  if (process.platform !== 'win32')
+  {
+    var linkLookupPath = FS.lookupPath;
+    FS.lookupPath = function(path, opts) {
+      var lookup = linkLookupPath(path, opts);
+      // FS.stat() follows the link: ENOENT if it is broken
+      if (opts && opts.follow && FS.isLink(lookup.node.mode)) lookup.node.mode = FS.stat(path).mode;
+      return lookup;
+    };
+    var modePermissions = FS.nodePermissions;
+    FS.nodePermissions = function(node, perms) {
+      if (typeof node.path !== 'string') return modePermissions(node, perms);
+      var mode = 0;
+      if (perms.includes('r')) mode |= fs.constants.R_OK;
+      if (perms.includes('w')) mode |= fs.constants.W_OK;
+      if (perms.includes('x')) mode |= fs.constants.X_OK;
+      try { fs.accessSync(node.path, mode); return 0; }
+      catch (e) {
+        if (e.code === 'EACCES' || !(e.code in ERRNO_CODES)) return 2;   // EACCES
+        throw new FS.ErrnoError(ERRNO_CODES[e.code]);                    // EROFS, ELOOP...
+      }
+    };
+  }
   // LINES()/CHARS() on STDIN: SysFile::hasData() asks ioctl(FIONREAD), which
   // Emscripten answers 0 (success) without writing the count, so the caller
   // saw whatever its variable held (LINES() was always 1).  Answer it for the
