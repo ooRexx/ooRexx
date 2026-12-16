@@ -80,6 +80,7 @@ bool checkTimeOut(const struct timespec *ts, long &nextInterval)
     // if target time seconds are greater, we have not timed out
     if (ts->tv_sec > currentTime.tv_sec)
     {
+        nextInterval = TIMESLICE;
         return false;
     }
     // if the seconds are the same, we calculate the delta
@@ -270,7 +271,7 @@ void SysSemaphore::createTimeOut(uint32_t t, timespec &ts)
     long deltaNanoSeconds = ((long)(t % 1000)) * 1000000l;
 
     ts.tv_nsec += deltaNanoSeconds;           // add fractions of seconds
-    if (ts.tv_nsec > 1000000000l)             // did nanoseconds overflow?
+    if (ts.tv_nsec >= 1000000000l)            // did nanoseconds overflow?
     {
         ts.tv_nsec -= 1000000000l;            // correct microsecond overflow ..
         ts.tv_sec += 1;                       // .. by adding a second
