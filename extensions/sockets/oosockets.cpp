@@ -544,7 +544,23 @@ static void rememberPeer(Sock *s)
 // and is told where a datagram was sent to (measured: platforms.yml,
 // test_only_the_ipv6_groups_joined). (OOSOCKETS_MCAST_SPLIT: to compile
 // all of this elsewhere, for a check.)
-#if defined(__NetBSD__) || defined(OOSOCKETS_MCAST_SPLIT)
+//
+// macOS, FreeBSD, DragonFly and Solaris/illumos split too (Rony's B,
+// 15/12/2026): a socket of IPv6 that takes IPv4 is told where an IPv4
+// datagram was sent to, but ignores the source an answer gives with
+// IPV6_PKTINFO and a mapped address whenever its routes would choose
+// another, and answers from that one: from 127.0.0.1 to a client on
+// 127.0.0.1 that sent to 127.0.0.2 (measured: probe 3, branch
+// macos-every-address-probe, on GitHub's Macs; UDPSocket's
+// test_every_address_replies_from_there_to_a_client_elsewhere on FreeBSD
+// 14, Solaris 11.4 and OpenIndiana). So a UDPSocket, a MulticastSocket and
+// a DTLSServerSocket on every address are two sockets there too, and an
+// IPv4 answer chooses its source on IPv4's own socket (IP_PKTINFO, or
+// IP_SENDSRCADDR), which holds. Linux answers from the address given
+// (measured: the same test); Windows cannot be asked (see the tests'
+// everyAddressPairs).
+#if defined(__NetBSD__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__sun) \
+    || defined(OOSOCKETS_MCAST_SPLIT)
   #define MCAST_SPLIT 1
 #endif
 #if defined(MCAST_SPLIT) || defined(__FreeBSD__)
@@ -4053,7 +4069,9 @@ static bool revocationCheck(const RevocationSet &rs, const std::vector<std::stri
 /*----------------------------------------------------------------------------*/
 
 static const char *OCSP_NONE    = "the server sent no OCSP response";
-static const char *DTLS_STAPLING_OPENSSL = "DTLS with OCSP stapling needs OpenSSL";
+#ifdef _WIN32
+static const char *DTLS_STAPLING_OPENSSL = "DTLS with OCSP stapling needs OpenSSL";   // Schannel's DTLS client
+#endif
 static const char *OCSP_INVALID = "OCSP response is not valid";
 
 // One response of an OCSP response's list (SingleResponse, RFC 6960 4.2.1).
@@ -13730,9 +13748,11 @@ static int openDatagram(const char *port, bool shared, bool v6only, sock_t &out)
 }
 
 #ifdef MCAST_SPLIT
-// NetBSD (MCAST_SPLIT): a socket of IPv6 that takes IPv4 is not told where
-// an IPv4 datagram was sent to, so a DTLSServerSocket on every address is
-// two sockets, IPv6's and IPv4's, on one port (P26): fds. Without IPv6, one.
+// Where a socket of IPv6 that takes IPv4 is not told where an IPv4 datagram
+// was sent to (NetBSD), or answers it from another address (macOS, FreeBSD,
+// DragonFly, Solaris/illumos: MCAST_SPLIT), a DTLSServerSocket on every
+// address is two sockets, IPv6's and IPv4's, on one port (P26): fds.
+// Without IPv6, one.
 static int openDatagramPair(const char *port, std::vector<sock_t> &fds)
 {
     for (int attempt = 0;; attempt++)
@@ -14604,7 +14624,7 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         struct sockaddr none;
         memset(&none, 0, sizeof(none));
         none.sa_family = AF_UNSPEC;
-  #ifdef __NetBSD__
+  #if defined(__NetBSD__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__)
         none.sa_len = sizeof(none);
   #endif
         connect(v4 ? s->fd : s->helper, &none, sizeof(none));
