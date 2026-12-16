@@ -796,10 +796,11 @@ int SysFileSystem::deleteFile(const char *name)
         }
     }
 #endif
-    // only delete files if we have write permision
-    if (!canWrite(name))
+    // only delete files if we have write permission.  A symbolic link is
+    // deleted itself, whatever it names, and whether that exists or not.
+    if (!isLink(name) && !canWrite(name))
     {
-        return EACCES;
+        return errno;
     }
     return unlink(name) == 0 ? 0 : errno;
 }
