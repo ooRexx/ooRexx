@@ -2012,7 +2012,7 @@ RexxRoutine1(RexxObjectPtr, SysQueryProcess, OPTIONAL_CSTRING, selector)
     {
 #if defined(ORX_WASM)
         // what the host does not tell is not answered
-        pid_t group = getpgid(getppid());
+        pid_t group = getpgid(0);
         if (group == -1)
         {
             context->InvalidRoutine();
@@ -2020,7 +2020,7 @@ RexxRoutine1(RexxObjectPtr, SysQueryProcess, OPTIONAL_CSTRING, selector)
         }
         return context->Int32ToObject(group);
 #else
-        return context->Int32ToObject(getpgid(getppid()));
+        return context->Int32ToObject(getpgid(0));
 #endif
     }
     else if (!strcasecmp(selector, "PPRIO"))
