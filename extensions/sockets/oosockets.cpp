@@ -227,6 +227,9 @@ struct PeerCheck
     // presented in it, each as DER, its own first: for peerCertificate,
     // also once the connection has failed or is closed.
     bool peerKept = false;
+    // A DTLS server's: its client's cookie has not come back yet (see "the
+    // cookie of DTLS 1.3"): nothing is refused that can be refused later.
+    bool cookieDue = false;
     std::vector<std::string> peerDers;
     // ... and, for a client, the names of the authorities the server named
     // when it asked for a certificate, each as DER (acceptedIssuers).
@@ -9856,7 +9859,7 @@ static int ctxExtraIndex()
 // ALPN, a server's: the first of its protocols the client offers; none in
 // common fails the handshake with no_application_protocol (RFC 7301 3.2).
 // Called only when the client offered some.
-static int alpnSelect(SSL *, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+static int alpnSelect(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
                       unsigned int inlen, void *arg)
 {
     CtxExtra *x = (CtxExtra *)arg;
@@ -9876,6 +9879,13 @@ static int alpnSelect(SSL *, const unsigned char **out, unsigned char *outlen, c
             return SSL_TLSEXT_ERR_OK;
         }
     }
+    // DTLS 1.3's first ClientHello: refused when it comes back with the
+    // cookie, so that accept returns the client, as DTLS 1.2's.
+    PeerCheck *check = (PeerCheck *)SSL_get_app_data(ssl);
+    if (check != nullptr && check->cookieDue)
+    {
+        return SSL_TLSEXT_ERR_NOACK;
+    }
     return SSL_TLSEXT_ERR_ALERT_FATAL;
 }
 
@@ -9894,6 +9904,9 @@ static int sniSelect(SSL *ssl, int *, void *arg)
     return SSL_TLSEXT_ERR_OK;
 }
 
+static int cookieMake(SSL *ssl, unsigned char *cookie, unsigned int *len);
+static int cookieCheck(SSL *ssl, const unsigned char *cookie, unsigned int len);
+
 // A server's TLS context for one of its certificates (id); and, if it asks
 // its clients for a certificate (t.clientCert), whose it takes (setTrust);
 // and the protocols it speaks (ALPN). nullptr and why if it cannot be.
@@ -9903,6 +9916,14 @@ static SSL_CTX *serverContextFor(RexxMethodContext *context, const TlsSettings &
     SSL_CTX *ctx = SSL_CTX_new(method);
     SSL_CTX_set_min_proto_version(ctx, minProto);
     setMaxVersion(ctx, minProto, t);
+    if ((minProto & 0xFF00) == 0xFE00)           // DTLS
+    {
+        // In every certificate's context: DTLS 1.3's cookie is made and
+        // checked after sniSelect has chosen one.
+        SSL_CTX_set_options(ctx, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_RENEGOTIATION);
+        SSL_CTX_set_cookie_generate_cb(ctx, cookieMake);
+        SSL_CTX_set_cookie_verify_cb(ctx, cookieCheck);
+    }
 #ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
     SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
 #endif
@@ -16720,13 +16741,15 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
 /*----------------------------------------------------------------------------*/
 /* DTLS: TLS over UDP                                                         */
 /*                                                                            */
-/* OpenSSL does DTLS 1.2, as it does TLS, and trust is decided as for TLS.    */
+/* OpenSSL does DTLS 1.2, and 1.3 where it has it (4.1 on), as it does TLS,   */
+/* and trust is decided as for TLS.                                           */
 /* One UDP socket (an "endpoint") carries the client's single connection, or  */
 /* all of a server's: the server tells its clients apart by their address     */
 /* and port, in user space, so that the same code works on the three systems  */
 /* (none of them is relied on to hand each connected socket only its own      */
-/* datagrams). A server first answers a client with a cookie                  */
-/* (DTLSv1_listen, stateless), so that a forged address costs it nothing.     */
+/* datagrams). A server first answers a client with a cookie, so that a       */
+/* forged address costs it nothing (DTLS 1.2: DTLSv1_listen, stateless) or    */
+/* little (DTLS 1.3: see "the cookie of DTLS 1.3").                           */
 /*                                                                            */
 /* Every SSL of an endpoint is used under the endpoint's lock. Whoever waits  */
 /* (receive, accept, a handshake) reads the socket for everybody: one waiter  */
@@ -16736,6 +16759,11 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
 /* a condition variable. No wait is longer than SLICE_MS (HALT: see           */
 /* waitSlice).                                                                */
 /*----------------------------------------------------------------------------*/
+
+// DTLS 1.3's number (OpenSSL 4.1's DTLS1_3_VERSION; OpenSSL 3's headers have none).
+#ifndef DTLS1_3_VERSION
+  #define DTLS1_3_VERSION 0xfefc
+#endif
 
 struct DtlsEndpoint;
 
@@ -16758,6 +16786,9 @@ struct DtlsConn : PeerCheck
     Dest src;                            // server on every address: where its client sent to (P26)
     bool restarted = false;              // PEER_CLOSED: the peer began anew
     bool fetching = false;               // the client's handshake waits for PeerCheck::fetch
+    Clock::time_point since;             // server, in DtlsEndpoint::waiting: from when,
+    std::string random;                  // its ClientHello's random,
+    bool answered = false;               // and whether something has been sent to it
 #ifdef _WIN32
     Sch *sch = nullptr;                  // the client's DTLS by Schannel, instead of ssl
 #endif
@@ -16782,6 +16813,9 @@ struct DtlsEndpoint
     SSL_CTX *ctx = nullptr;
     std::map<std::string, DtlsConn *> conns;   // server: by peer
     std::deque<DtlsConn *> ready;              // server: past the cookie, not accepted
+    std::map<std::string, DtlsConn *> waiting; // server: DTLS 1.3's, the cookie not back yet
+    bool dtls13 = false;                       // server: it speaks DTLS 1.3,
+    bool only13 = false;                       // and nothing else (a client of 1.2 is told)
     DtlsConn *client = nullptr;                // client: its connection
     unsigned char secret[32];                  // server: for the cookies
     ~DtlsEndpoint();
@@ -16870,6 +16904,10 @@ DtlsEndpoint::~DtlsEndpoint()
     {
         freeConn(c);
     }
+    for (auto &kv : waiting)
+    {
+        freeConn(kv.second);
+    }
     if (client != nullptr && !client->accepted)
     {
         freeConn(client);
@@ -16886,8 +16924,16 @@ DtlsEndpoint::~DtlsEndpoint()
 static const long DTLS_MTU = 1200;
 // A DTLS record carries at most this many bytes (SSL3_RT_MAX_PLAIN_LENGTH).
 static const size_t DTLS_MAX_DATA = 16384;
+// In DTLS 1.3, one byte less: OpenSSL 4.1.1 counts the content type that goes
+// inside such a record as data, and a peer that gets a full one ends the
+// connection with record_overflow (measured: probes/dtls13).
+static const size_t DTLS13_MAX_DATA = DTLS_MAX_DATA - 1;
 // A server keeps at most this many handshakes in progress.
 static const size_t DTLS_MAX_PENDING = 64;
+// And at most this many clients of DTLS 1.3 whose cookie has not come back
+// (some 100 KB each: measured, OpenSSL 4.1.1), each for this long at most.
+static const size_t DTLS_MAX_WAITING = 256;
+static const int DTLS_WAITING_MS = 10000;
 
 /* ---- the BIO: a connection's datagrams --------------------------------------- */
 
@@ -16908,6 +16954,7 @@ static int dtlsBioWrite(BIO *b, const char *data, int len)
                  : (long)send(fd, data, len, 0);
         if (n >= 0)
         {
+            c->answered = true;
             return len;
         }
         int e = lastError();
@@ -17053,7 +17100,12 @@ static int cookieCheck(SSL *ssl, const unsigned char *cookie, unsigned int len)
     {
         return 0;
     }
-    return CRYPTO_memcmp(cookie, want, len) == 0 ? 1 : 0;
+    if (CRYPTO_memcmp(cookie, want, len) != 0)
+    {
+        return 0;
+    }
+    ((PeerCheck *)SSL_get_app_data(ssl))->cookieDue = false;
+    return 1;
 }
 
 /* ---- what arrives ------------------------------------------------------------ */
@@ -17783,6 +17835,16 @@ static bool isClientHello(const char *d, size_t n)
     return n > 13 && (unsigned char)d[0] == 22 && d[3] == 0 && d[4] == 0 && d[13] == 1;
 }
 
+static bool tooManyPending(DtlsEndpoint *ep)
+{
+    size_t pending = 0;
+    for (auto &kv : ep->conns)
+    {
+        pending += kv.second->state == DtlsConn::HANDSHAKING ? 1 : 0;
+    }
+    return pending >= DTLS_MAX_PENDING || ep->ready.size() >= DTLS_MAX_PENDING;
+}
+
 // A server's new client: its first datagram goes to DTLSv1_listen, which
 // answers with a cookie, or (when the datagram carries the right cookie)
 // accepts it. The connection, or nullptr.
@@ -17793,12 +17855,7 @@ static DtlsConn *listenFor(DtlsEndpoint *ep, const char *d, size_t n, const stru
     {
         return nullptr;
     }
-    size_t pending = 0;
-    for (auto &kv : ep->conns)
-    {
-        pending += kv.second->state == DtlsConn::HANDSHAKING ? 1 : 0;
-    }
-    if (pending >= DTLS_MAX_PENDING || ep->ready.size() >= DTLS_MAX_PENDING)
+    if (tooManyPending(ep))
     {
         return nullptr;
     }
@@ -17819,6 +17876,200 @@ static DtlsConn *listenFor(DtlsEndpoint *ep, const char *d, size_t n, const stru
     }
     c->wire.clear();
     return c;
+}
+
+/* ---- the cookie of DTLS 1.3 (server) ------------------------------------------ */
+/* DTLSv1_listen cannot do DTLS 1.3 (OpenSSL 4.1's manual). Its cookie goes in a   */
+/* HelloRetryRequest, which SSL_do_handshake sends by itself with                 */
+/* SSL_OP_COOKIE_EXCHANGE, calling cookieMake and cookieCheck; but the same SSL    */
+/* must get both ClientHellos. (SSL_stateless does not take the second one over    */
+/* DTLS, and a usual ClientHello, with a post-quantum key share, comes in two      */
+/* datagrams: somebody must keep the first. SSL_new_listener, which reads the      */
+/* socket itself, keeps an SSL for each client too. Measured: probes/dtls13.)      */
+/* So such a client waits in DtlsEndpoint::waiting until its cookie comes back,    */
+/* and only then is it a connection, as DTLSv1_listen's. Until then it is sent     */
+/* nothing but the answer to what it sends (no timer of ours), the table has a     */
+/* limit, and the oldest leaves it for a new one: forged addresses cannot keep     */
+/* the others out by filling it.                                                   */
+
+// Whether a ClientHello may be of a client of DTLS 1.3: its supported_versions
+// says so, or not all of it is in this datagram. One that is whole and does
+// not offer DTLS 1.3 is DTLSv1_listen's.
+static bool maybeDtls13(const char *data, size_t n)
+{
+    const unsigned char *d = (const unsigned char *)data;
+    auto u16 = [&](size_t at) { return ((size_t)d[at] << 8) | d[at + 1]; };
+    auto u24 = [&](size_t at) { return ((size_t)d[at] << 16) | ((size_t)d[at + 1] << 8) | d[at + 2]; };
+    if (n < 25)
+    {
+        return false;
+    }
+    size_t length = u24(14), offset = u24(19), here = u24(22);
+    if (offset != 0 || here != length)
+    {
+        return offset + here <= length;      // a fragment
+    }
+    size_t end = 25 + length;
+    size_t at = 25 + 2 + 32;                 // the version, the random
+    if (end > n)
+    {
+        return false;
+    }
+    if (at + 1 > end || (at += 1 + d[at]) + 1 > end ||          // the session id
+        (at += 1 + d[at]) + 2 > end ||                          // DTLS 1.2's cookie
+        (at += 2 + u16(at)) + 1 > end ||                        // the cipher suites
+        (at += 1 + d[at]) + 2 > end)                            // the compression methods
+    {
+        return false;
+    }
+    size_t last = at + 2 + u16(at);
+    at += 2;
+    if (last > end)
+    {
+        return false;
+    }
+    while (at + 4 <= last)
+    {
+        size_t type = u16(at), size = u16(at + 2);
+        at += 4;
+        if (at + size > last)
+        {
+            return false;
+        }
+        if (type == 43)                      // supported_versions
+        {
+            for (size_t v = at + 1; v + 2 <= at + size; v += 2)
+            {
+                if (u16(v) == DTLS1_3_VERSION)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        at += size;
+    }
+    return false;
+}
+
+// The random of a ClientHello (the same in the one without the cookie and in
+// the one with it), or "" if this is not its beginning.
+static std::string helloRandom(const char *d, size_t n)
+{
+    static const size_t at = 25 + 2;
+    if (!isClientHello(d, n) || n < at + 32 || d[19] != 0 || d[20] != 0 || d[21] != 0)
+    {
+        return "";
+    }
+    return std::string(d + at, 32);
+}
+
+// The clients that have waited too long leave the table.
+static void dropWaiting(DtlsEndpoint *ep)
+{
+    Clock::time_point before = Clock::now() - std::chrono::milliseconds(DTLS_WAITING_MS);
+    for (auto it = ep->waiting.begin(); it != ep->waiting.end();)
+    {
+        if (it->second->since < before)
+        {
+            freeConn(it->second);
+            it = ep->waiting.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+// A datagram of a client that may speak DTLS 1.3 and has no connection (or
+// begins anew). The connection, once its cookie is back, its handshake going
+// on (or failed: accept returns it all the same); else nullptr.
+static DtlsConn *cookieFor(DtlsEndpoint *ep, const char *d, size_t n, const struct sockaddr_storage &from,
+                           socklen_type fromLen, const std::string &key, size_t at, const Dest &dest)
+{
+    if (tooManyPending(ep))
+    {
+        return nullptr;
+    }
+    DtlsConn *c;
+    std::string random = helloRandom(d, n);
+    auto it = ep->waiting.find(key);
+    bool first = !random.empty() && d[17] == 0 && d[18] == 0;     // message_seq 0: without the cookie
+    if (it != ep->waiting.end() && !random.empty() &&
+        ((!it->second->random.empty() && it->second->random != random) || (first && it->second->answered)))
+    {
+        // Another ClientHello: another client on that port, or the same one,
+        // restarted. Or the same one again, our answer lost: OpenSSL would
+        // send it again only once its own timer (1 s) has expired, and the
+        // client's may be a little earlier; so, from the beginning (a cookie
+        // sent before is still good: all it takes is in it).
+        freeConn(it->second);
+        ep->waiting.erase(it);
+        it = ep->waiting.end();
+    }
+    if (it != ep->waiting.end())
+    {
+        c = it->second;
+    }
+    else
+    {
+        dropWaiting(ep);
+        if (ep->waiting.size() >= DTLS_MAX_WAITING)
+        {
+            auto oldest = ep->waiting.begin();
+            for (auto w = ep->waiting.begin(); w != ep->waiting.end(); ++w)
+            {
+                if (w->second->since < oldest->second->since)
+                {
+                    oldest = w;
+                }
+            }
+            freeConn(oldest->second);
+            ep->waiting.erase(oldest);
+        }
+        c = newConn(ep, from, fromLen);
+        c->key = key;
+        c->at = at;
+        c->src = dest;
+        c->since = Clock::now();
+        c->cookieDue = true;
+        SSL_set_accept_state(c->ssl);
+        ep->waiting[key] = c;
+    }
+    if (c->random.empty())
+    {
+        c->random = random;
+    }
+    c->wire.push_back(std::string(d, n));
+    driveConn(ep, c);
+    if (!c->cookieDue)
+    {
+        ep->waiting.erase(key);
+        return c;
+    }
+    if (c->state != DtlsConn::HANDSHAKING)
+    {
+        ep->waiting.erase(key);              // not a client: nobody is told
+        freeConn(c);
+    }
+    return nullptr;
+}
+
+// A datagram that begins a connection, or goes on beginning one.
+static DtlsConn *beginFor(DtlsEndpoint *ep, const char *d, size_t n, const struct sockaddr_storage &from,
+                          socklen_type fromLen, const std::string &key, size_t at, const Dest &dest)
+{
+    if (ep->dtls13 && (ep->waiting.count(key) != 0 || (isClientHello(d, n) && (ep->only13 || maybeDtls13(d, n)))))
+    {
+        return cookieFor(ep, d, n, from, fromLen, key, at, dest);
+    }
+    DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at, dest);
+    if (fresh != nullptr)
+    {
+        driveConn(ep, fresh);
+    }
+    return fresh;
 }
 
 // at: the endpoint's socket the datagram came to. A server on a name tells
@@ -17856,7 +18107,7 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
         {
             // The peer begins anew (it was restarted, say): once it has the
             // cookie, the old connection is over.
-            DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at, dest);
+            DtlsConn *fresh = beginFor(ep, d, n, from, fromLen, key, at, dest);
             if (fresh == nullptr)
             {
                 return;
@@ -17874,9 +18125,11 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
             {
                 dropConn(ep, c);         // superseded before anyone saw it
             }
-            ep->conns[key] = fresh;
+            if (fresh->state != DtlsConn::FAILED)
+            {
+                ep->conns[key] = fresh;
+            }
             ep->ready.push_back(fresh);
-            driveConn(ep, fresh);
             return;
         }
         if (c->state <= DtlsConn::OPEN)
@@ -17886,12 +18139,14 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
         }
         return;
     }
-    DtlsConn *fresh = listenFor(ep, d, n, from, fromLen, key, at, dest);
+    DtlsConn *fresh = beginFor(ep, d, n, from, fromLen, key, at, dest);
     if (fresh != nullptr)
     {
-        ep->conns[key] = fresh;
+        if (fresh->state != DtlsConn::FAILED)
+        {
+            ep->conns[key] = fresh;
+        }
         ep->ready.push_back(fresh);      // accept returns it now; the handshake goes on
-        driveConn(ep, fresh);
     }
 }
 
@@ -17974,6 +18229,7 @@ static int dtlsTimers(DtlsEndpoint *ep)
     std::vector<DtlsConn *> all;
     if (ep->server)
     {
+        dropWaiting(ep);
         for (auto &kv : ep->conns)
         {
             all.push_back(kv.second);
@@ -18140,17 +18396,12 @@ static int dtlsWait(DtlsEndpoint *ep, std::unique_lock<std::mutex> &lk, bool has
 
 /* ---- results ----------------------------------------------------------------- */
 
-// DTLS 1.3's number (OpenSSL 4's DTLS1_3_VERSION; OpenSSL 3's headers have none).
-#ifndef DTLS1_3_VERSION
-  #define DTLS1_3_VERSION 0xfefc
-#endif
-
 static int dtlsMinVersion(const char *v)
 {
     return strcmp(v, "1.3") == 0 ? DTLS1_3_VERSION : DTLS1_2_VERSION;
 }
 
-// Whether the OpenSSL taken has DTLS 1.3 (OpenSSL 4 has, 3.x not): asked at
+// Whether the OpenSSL taken has DTLS 1.3 (OpenSSL 4.1 has, 4.0 and 3.x not): asked at
 // run time, as the version taken is (Rony, 6/12/2026: allowed wherever the
 // library has it; a program can find out with .TLSOptions~openSSLVersion).
 static bool dtls13Here()
@@ -18616,11 +18867,10 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         return opensslMissing(context);
     }
     int minProto = dtlsMinVersion(minVersion);
-    if (minProto == DTLS1_3_VERSION)
+    bool has13 = dtls13Here();
+    if (minProto == DTLS1_3_VERSION && !has13)
     {
-        // DTLSv1_listen, which sends the cookie, cannot do DTLS 1.3 (OpenSSL
-        // 4's manual): a DTLS 1.3 server is P24, for after ooRexx 5.3.0.
-        return errorArray(context, "DTLS 1.3 is not supported by DTLSServerSocket yet", "", 0);
+        return dtlsUnsupported(context);
     }
     // An address that is a name is looked up first, a slice at a time:
     // "LOOKUP", and the method is called again (see "Lookups");
@@ -18643,9 +18893,6 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     {
         return errorArray(context, why, "", 0);
     }
-    SSL_CTX_set_options(ctx, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_RENEGOTIATION);
-    SSL_CTX_set_cookie_generate_cb(ctx, cookieMake);
-    SSL_CTX_set_cookie_verify_cb(ctx, cookieCheck);
     if (address[0] != '\0' && looked->rc != 0)
     {
         SSL_CTX_free(ctx);
@@ -18699,6 +18946,8 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
     h->ep->fd = fds[0];
     h->ep->more.assign(fds.begin() + 1, fds.end());
     h->ep->server = true;
+    h->ep->dtls13 = has13 && t.maxVersion != "1.2";
+    h->ep->only13 = minProto == DTLS1_3_VERSION;
     h->ep->ctx = ctx;
     RAND_bytes(h->ep->secret, sizeof(h->ep->secret));
     context->SetObjectVariable("CSELF", context->NewPointer(h));
@@ -18720,19 +18969,24 @@ RexxMethod2(RexxArrayObject, dtls_server_renew, CSELF, cself, RexxArrayObject, s
     {
         return opensslMissing(context);
     }
+    int minProto = dtlsMinVersion(t.minVersion.c_str());
+    bool has13 = dtls13Here();
+    if (minProto == DTLS1_3_VERSION && !has13)
+    {
+        return dtlsUnsupported(context);
+    }
     std::string why;
-    SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), dtlsMinVersion(t.minVersion.c_str()), why);
+    SSL_CTX *ctx = serverContext(context, t, DTLS_server_method(), minProto, why);
     if (ctx == nullptr)
     {
         return errorArray(context, why, "", 0);
     }
-    SSL_CTX_set_options(ctx, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_RENEGOTIATION);
-    SSL_CTX_set_cookie_generate_cb(ctx, cookieMake);
-    SSL_CTX_set_cookie_verify_cb(ctx, cookieCheck);
     DtlsEndpoint *ep = h->ep.get();
     std::lock_guard<std::mutex> guard(ep->mu);
     SSL_CTX *old = ep->ctx;
     ep->ctx = ctx;                     // the connections made hold their own reference
+    ep->dtls13 = has13 && t.maxVersion != "1.2";
+    ep->only13 = minProto == DTLS1_3_VERSION;
     if (old != nullptr)
     {
         SSL_CTX_free(old);
@@ -18870,6 +19124,14 @@ RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
         return statusResult(context, "OK");
     }
 #endif
+    if (size > DTLS13_MAX_DATA && strcmp(SSL_get_version(c->ssl), "DTLSv1.3") == 0)
+    {
+#ifdef _WIN32
+        return errorResult(context, WSAEMSGSIZE);
+#else
+        return errorResult(context, EMSGSIZE);
+#endif
+    }
     ERR_clear_error();
     c->ioError = 0;
     size_t sent = 0;

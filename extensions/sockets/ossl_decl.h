@@ -279,7 +279,7 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define TLS1_3_VERSION                               0x304
 #define DTLS1_2_VERSION                              0xfefd
 // DTLS1_3_VERSION: not here, since OpenSSL 3's headers, which this file is
-// checked against, have none; OpenSSL 4 has DTLS 1.3, and oosockets.cpp
+// checked against, have none; OpenSSL 4.1 has DTLS 1.3, and oosockets.cpp
 // asks the OpenSSL taken at run time (dtls13Here).
 
 #define EVP_MAX_MD_SIZE                              64

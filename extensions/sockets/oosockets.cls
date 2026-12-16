@@ -5440,7 +5440,7 @@ halted:
 /*============================================================================*/
 
 /* new(host, port [, options [, connectTimeout]]): a UDP socket that
-   sends to host and port only, and makes the DTLS handshake (DTLS 1.2).
+   sends to host and port only, and makes the DTLS handshake (DTLS 1.3 or 1.2).
    As for TLSSocket, the server's certificate must be good for host: the
    system decides, unless options (a TLSOptions) trust certificates
    explicitly. connectTimeout, in seconds, bounds the handshake (DTLS sends
@@ -5453,7 +5453,7 @@ halted:
    s~close                                  -- tells the server (close_notify)
 
    Like a UDPSocket, not a stream: each send is one datagram (up to 16,384
-   bytes), which arrives whole or not at all, and in any order. Every error
+   bytes, 16,383 with DTLS 1.3), which arrives whole or not at all, and in any order. Every error
    is a SYNTAX condition, 48.4: "TLS error: certificate has expired
    (localhost, port 4433)", "TLS error: the peer closed the connection
    (localhost, port 4433)" once the server has closed it.          */
@@ -5714,7 +5714,7 @@ halted:
 ::method secure unguarded
   return .true
 
-/** The protocol in use ("DTLSv1.2"). On a client a DTLSServerSocket
+/** The protocol in use ("DTLSv1.3", "DTLSv1.2"). On a client a DTLSServerSocket
     accepted, waits for its handshake to end, as peerCertificate does (at
     most receiveTimeout; a failed handshake is a SYNTAX condition, 48.4). */
 ::method protocol unguarded
