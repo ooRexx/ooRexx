@@ -24,6 +24,7 @@
 #include "FileNameBuffer.hpp"
 #include "SysProcess.hpp"
 #include "SysWasmHost.hpp"
+#include <sys/stat.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -373,7 +374,8 @@ bool WindowsFileNames::canonicalize(FileNameBuffer &name)
 
 /**
  * remove() tries unlink() first, which fails here with EPERM (not EISDIR)
- * for a directory, and stops.
+ * for a directory, and stops.  RemoveDirectory() removes a symbolic link to a
+ * directory (the link only), which rmdir() does not.
  */
 int WindowsFileNames::removeDirectory(const char *name)
 {
@@ -382,17 +384,31 @@ int WindowsFileNames::removeDirectory(const char *name)
         return 0;
     }
     int error = errno;
-    return SysFileSystem::exists(name) && !SysFileSystem::isDirectory(name) ? NOT_A_DIRECTORY : error;
+    if (SysFileSystem::isDirectory(name))
+    {
+        return SysFileSystem::isLink(name) && unlink(name) == 0 ? 0 : error;
+    }
+    return SysFileSystem::exists(name) ? NOT_A_DIRECTORY : error;
 }
 
 
 /**
  * Windows does not delete a directory as a file, nor a link to one (a
- * junction, a symbolic link), which unlink() would delete.
+ * junction, a symbolic link), which unlink() would delete.  Any other link is
+ * deleted whatever it names: deleteFile() would ask whether that can be
+ * written, which fails for a broken link.
  */
 int WindowsFileNames::checkDelete(const char *name)
 {
-    return SysFileSystem::isDirectory(name) ? EPERM : -1;
+    if (SysFileSystem::isDirectory(name))
+    {
+        return EPERM;
+    }
+    if (SysFileSystem::isLink(name))
+    {
+        return unlink(name) == 0 ? 0 : errno;
+    }
+    return -1;
 }
 
 
@@ -753,7 +769,11 @@ int WindowsFileNames::systemError(int e, const char *name)
     }
     switch (e)
     {
-        case ENOENT:            // the target's directory (copy, move)
+        case ENOENT:            // the target's directory (copy, move), or
+        {                       // the source is a broken link (access() does
+            struct stat target; // not follow it under Node)
+            return SysFileSystem::isLink(name) && stat(name, &target) != 0 ? 2 : 3;
+        }
         case ENOTDIR:
             return 3;           // ERROR_PATH_NOT_FOUND
         case EACCES:

@@ -490,10 +490,12 @@ static void rxj_set_new_mode(const char *path, mode_t mode)
 static mode_t rxj_types[RXJ_TYPES_MAX];
 static int rxj_stat(const char *p, struct stat *st, int follow);
 
+static int rxj_in_use(int rc, const char *path);
 int __real_open(const char *path, int flags, ...);
 static int rxj_open(const char *path, int flags, mode_t mode)
 {
     int fd = __real_open(path, flags, mode);
+    int error = errno;
     if (fd >= 0 && fd < RXJ_TYPES_MAX)
     {
         int e = errno;
@@ -505,7 +507,17 @@ static int rxj_open(const char *path, int flags, mode_t mode)
         }
         errno = e;
     }
-    return fd;
+    if (fd < 0 && errno == EIO && orx_wasi_windows() && (flags & O_ACCMODE) != O_RDONLY &&
+        orx_wasi_access(path, F_OK) == 0 && orx_wasi_access(path, W_OK) != 0)
+    {
+        errno = EACCES;                /* a read-only file, not one in use */
+        return fd;
+    }
+    if (fd < 0)
+    {
+        errno = error;
+    }
+    return rxj_in_use(fd, path);
 }
 
 int __wrap_open(const char *path, int flags, ...)
@@ -780,12 +792,12 @@ int orx_wasi_chmod(const char *p, mode_t mode)
     return path == NULL ? -1 : rxj_result(rxj_file_chmod(path, (int)(mode & 07777)));
 }
 
-/* A Windows host does not remove, or rename, a file that is open without sharing that
+/* A Windows host does not remove, rename or open a file that is open without sharing that
    (a stream's: file_open), with an error of the system's that WASI has no name for and
    gives as EIO; it is a sharing violation, EBUSY here (HostFileNames::systemError()) */
 static int rxj_in_use(int rc, const char *path)
 {
-    if (rc != 0 && errno == EIO && orx_wasi_windows())
+    if (rc < 0 && errno == EIO && orx_wasi_windows())
     {
         errno = orx_wasi_access(path, F_OK) == 0 ? EBUSY : EIO;
     }
