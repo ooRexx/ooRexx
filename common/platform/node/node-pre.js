@@ -193,6 +193,16 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
       return file;
     };
   }
+  // A directory opened by the name of a symbolic link, or of a junction:
+  // Emscripten takes the type of what it opens from lstat(), which says that
+  // it is a link, and then readdir() finds nothing in it (ENOTDIR).  On Unix
+  // a separator at the end of the name avoids it, on Windows it does not
+  var openLink = FS.open;
+  FS.open = function(path, flags, mode) {
+    var stream = openLink(path, flags, mode);
+    if (stream.node && FS.isLink(stream.node.mode)) stream.node.mode = FS.stat(path).mode;
+    return stream;
+  };
   // LINES()/CHARS() on STDIN: SysFile::hasData() asks ioctl(FIONREAD), which
   // Emscripten answers 0 (success) without writing the count, so the caller
   // saw whatever its variable held (LINES() was always 1).  Answer it for the
