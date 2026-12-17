@@ -71,6 +71,10 @@ class HostFileNames
     virtual int checkDelete(const char *name) { return -1; }
     virtual int checkMove(const char *from, const char *to) { return -1; }
     virtual int checkCopy(const char *from, const char *to) { return -1; }
+    // SysFileSystem::canRead() and canWrite(): 1, 0, or -1 for the platform's
+    // own answer (access())
+    virtual int canRead(const char *name) { return -1; }
+    virtual int canWrite(const char *name) { return -1; }
     // whether a symbolic link exists, and is no file, whatever it names (a
     // Unix system answers for what it names)
     virtual bool linksAreEntries() { return false; }

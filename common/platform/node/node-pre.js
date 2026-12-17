@@ -207,7 +207,8 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
   // that lstat() gives, so any permission bit, whoever it is for, was a yes
   // for everybody (.File~canWrite of /etc/passwd), and of a symbolic link it
   // asked for the link, whose mode has them all, not for what it names.
-  // (On Windows the mode comes from the read-only attribute, and stays)
+  // (On Windows the mode comes from the read-only attribute, and stays: the
+  // interpreter opens the file instead, SysFileSystemWindowsHost.cpp)
   if (process.platform !== 'win32')
   {
     var linkLookupPath = FS.lookupPath;

@@ -863,6 +863,17 @@ bool SysFileSystem::isReadOnly(const char *name)
  */
 bool SysFileSystem::canRead(const char *name)
 {
+#if defined(ORX_WASM)
+    // a host whose file names are its own may have its own rules
+    if (hostFileNames() != NULL)
+    {
+        int result = hostFileNames()->canRead(name);
+        if (result >= 0)
+        {
+            return result == 1;
+        }
+    }
+#endif
     return access(name, R_OK) == 0;
 }
 
@@ -893,6 +904,17 @@ bool SysFileSystem::isWriteOnly(const char *name)
  */
 bool SysFileSystem::canWrite(const char *name)
 {
+#if defined(ORX_WASM)
+    // a host whose file names are its own may have its own rules
+    if (hostFileNames() != NULL)
+    {
+        int result = hostFileNames()->canWrite(name);
+        if (result >= 0)
+        {
+            return result == 1;
+        }
+    }
+#endif
     return access(name, W_OK) == 0;
 }
 

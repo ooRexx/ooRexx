@@ -23,11 +23,13 @@
 #include "SystemInterpreter.hpp"
 #include "FileNameBuffer.hpp"
 #include "SysProcess.hpp"
+#include "SysFile.hpp"
 #include "SysWasmHost.hpp"
 #include <sys/stat.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -58,6 +60,8 @@ class WindowsFileNames : public HostFileNames
     int checkDelete(const char *name) override;
     int checkMove(const char *from, const char *to) override;
     int checkCopy(const char *from, const char *to) override;
+    int canRead(const char *name) override;
+    int canWrite(const char *name) override;
     bool linksAreEntries() override { return true; }
     bool isCaseSensitive(const char *name) override;
     int roots(FileNameBuffer &roots) override;
@@ -393,10 +397,61 @@ int WindowsFileNames::removeDirectory(const char *name)
 
 
 /**
+ * Whether the host opens a file, with a sharing mode: 1 it does, 0 it does
+ * not, -1 if it has no sharing modes for this name (orxWasmOpen()).
+ */
+static int opens(const char *name, int flags, int share)
+{
+    int fd = orxWasmOpen != NULL ? orxWasmOpen(name, flags, 0, share) : -2;
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    return fd >= 0 ? 1 : fd == -2 ? -1 : 0;
+}
+
+
+/**
+ * Windows is asked by opening the file, as native ooRexx on Windows does: so
+ * a link is what it names, and permissions and who has the file open count.
+ * access() has the read-only attribute only, and that of a link itself.  A
+ * directory is read by listing it.
+ */
+int WindowsFileNames::canRead(const char *name)
+{
+    if (SysFileSystem::isDirectory(name))
+    {
+        DIR *directory = opendir(name);
+        if (directory == NULL)
+        {
+            return 0;
+        }
+        closedir(directory);
+        return 1;
+    }
+    return opens(name, O_RDONLY, RX_SH_DENYWR);
+}
+
+
+/**
+ * The same for writing, but a directory, whose read-only attribute is the
+ * answer, natively too: the platform's.  Native ooRexx shares the file for
+ * writing only, which fails if anybody has it open to read it, as every
+ * stream does; a host may have no such mode, so here it is not shared.
+ */
+int WindowsFileNames::canWrite(const char *name)
+{
+    return SysFileSystem::isDirectory(name) ? -1 : opens(name, O_WRONLY, RX_SH_DENYRW);
+}
+
+
+/**
  * Windows does not delete a directory as a file, nor a link to one (a
  * junction, a symbolic link), which unlink() would delete.  Any other link is
- * deleted whatever it names: deleteFile() would ask whether that can be
- * written, which fails for a broken link.
+ * deleted whatever it names.  A file is not deleted if it is read-only (only
+ * the attribute counts: a file that cannot be written for lack of permission
+ * can be deleted), nor while it is open, which a host may do (libuv opens
+ * files so that they can be deleted): it is open if it opens shared only.
  */
 int WindowsFileNames::checkDelete(const char *name)
 {
@@ -408,7 +463,15 @@ int WindowsFileNames::checkDelete(const char *name)
     {
         return unlink(name) == 0 ? 0 : errno;
     }
-    return -1;
+    if (access(name, W_OK) != 0)
+    {
+        return errno;
+    }
+    if (opens(name, O_RDONLY, RX_SH_DENYRW) == 0 && opens(name, O_RDONLY, RX_SH_DENYNO) == 1)
+    {
+        return EBUSY;
+    }
+    return unlink(name) == 0 ? 0 : errno;
 }
 
 
@@ -740,7 +803,7 @@ void WindowsFileNames::forgetAttributes()
  * error code of Windows for what errno says (native ooRexx on Windows returns
  * GetLastError()).  A name that does not exist is ERROR_FILE_NOT_FOUND (2),
  * or ERROR_PATH_NOT_FOUND (3) when its directory does not exist either; the
- * platform's code may say EACCES for it (deleteFile() asks canWrite() first).
+ * platform's code may say EACCES for it.
  * A name with a character that no name has is ERROR_INVALID_NAME (123).
  * An errno with no code of its own here is given as HOST_ERRNO() gives it.
  *
