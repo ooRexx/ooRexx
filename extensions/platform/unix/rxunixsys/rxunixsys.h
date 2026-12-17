@@ -92,7 +92,7 @@
 #define ListXattr listxattr
 #endif
 
-#if defined(OPSYS_NETBSD) || defined(OPSYS_FREEBSD) || defined(OPSYS_OPENBSD)
+#if defined(OPSYS_NETBSD) || defined(OPSYS_FREEBSD) || defined(OPSYS_OPENBSD) || defined(OPSYS_DRAGONFLY)
 #define stat64 stat
 #endif
 

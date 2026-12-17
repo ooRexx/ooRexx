@@ -286,7 +286,7 @@ RexxRoutine0(RexxObjectPtr,
 RexxRoutine0(RexxObjectPtr,
              SysSetpgrp)
 {
-#if defined(OPENBSD) || defined(OPSYS_NETBSD) || defined(OPSYS_FREEBSD)
+#if defined(OPENBSD) || defined(OPSYS_NETBSD) || defined(OPSYS_FREEBSD) || defined(OPSYS_DRAGONFLY)
     return context->WholeNumberToObject((wholenumber_t)setpgrp(0, 0));
 #else
     return context->WholeNumberToObject((wholenumber_t)setpgrp());
