@@ -371,6 +371,8 @@ InputRedirector *CommandIOConfiguration::createInputSource(RexxActivation *conte
                 {
                     reportException(Error_Execution_address_input_source, inputObject);
                 }
+                // the array we got can be sparse: take only its items
+                array = array->makeArray();
             }
             return new ArrayInputSource(array);
         }
