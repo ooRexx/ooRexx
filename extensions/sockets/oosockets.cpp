@@ -406,6 +406,10 @@ struct Sock : PeerCheck
     // the name's first address, these to the others (see "UDPSocket on a
     // name"). A socket's index is 0 for fd and k for listeners[k - 1].
     std::vector<sock_t> listeners;
+    // TCPServerSocket on every address where no socket takes IPv6 and IPv4
+    // (OpenBSD, DragonFly: server_listen): fd is IPv6's, listeners[0] IPv4's;
+    // a program sees one, but in handles.
+    bool everyPair = false;
     // where accept (one at a time) or receive (several may) looks first
     std::atomic<size_t> nextListener{0};
     // UDP on a name: once connected, the index of the socket the peer is
@@ -562,8 +566,13 @@ static void rememberPeer(Sock *s)
 // IP_SENDSRCADDR), which holds. Linux answers from the address given
 // (measured: the same test); Windows cannot be asked (see the tests'
 // everyAddressPairs).
+//
+// OpenBSD and DragonFly have no socket of both at all: IPV6_V6ONLY is always
+// 1 there (measured on OpenBSD 8.0; DragonFly 6.4's in6_pcb.c refuses a
+// mapped address). A TCPServerSocket on every address is two sockets there
+// too (server_listen, which asks the system).
 #if defined(__NetBSD__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__sun) \
-    || defined(OOSOCKETS_MCAST_SPLIT)
+    || defined(__OpenBSD__) || defined(OOSOCKETS_MCAST_SPLIT)
   #define MCAST_SPLIT 1
 #endif
 #if defined(MCAST_SPLIT) || defined(__FreeBSD__)
@@ -12985,7 +12994,10 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
         // on (P15: a name's), its localAddress first.
         RexxArrayObject all = context->NewArray(1 + s->listeners.size());
         std::vector<sock_t> fds(1, s->fd);
-        fds.insert(fds.end(), s->listeners.begin(), s->listeners.end());
+        if (!s->everyPair)                   // "::" alone, as where one socket takes both
+        {
+            fds.insert(fds.end(), s->listeners.begin(), s->listeners.end());
+        }
         for (sock_t fd : fds)
         {
             struct sockaddr_storage a;
@@ -13324,7 +13336,7 @@ static int bindOnEvery(const std::vector<Found> &found, int portNumber, int back
 }
 
 static RexxArrayObject listenOnEvery(RexxMethodContext *context, const std::vector<Found> &found, int portNumber,
-                                     int backlog)
+                                     int backlog, bool everyPair = false)
 {
     std::vector<sock_t> fds;
     int err = bindOnEvery(found, portNumber, backlog, false, fds);
@@ -13338,12 +13350,28 @@ static RexxArrayObject listenOnEvery(RexxMethodContext *context, const std::vect
     }
     Sock *s = new Sock(fds[0]);
     s->listeners.assign(fds.begin() + 1, fds.end());
+    s->everyPair = everyPair && fds.size() > 1;
     setCself(context, s);
     return statusResult(context, "OK");
 }
 
+// Whether a socket of IPv6 takes IPv4 too, once asked to (IPV6_V6ONLY 0):
+// OpenBSD and DragonFly have none that does.
+static bool takesIPv4(sock_t fd)
+{
+#ifdef OOSOCKETS_MCAST_SPLIT
+    (void)fd;
+    return false;
+#else
+    int only6 = 0;
+    socklen_type len = sizeof(only6);
+    return getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&only6, &len) != 0 || only6 == 0;
+#endif
+}
+
 // nListen(port, address, backlog): address "" means every address, IPv6
-// and IPv4 on one socket (IPv4 only where there is no IPv6).
+// and IPv4 on one socket (IPv4 only where there is no IPv6), or on two, on
+// one port, where no socket takes both.
 RexxMethod4(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int, backlog, double, left)
 {
     if (backlog <= 0)
@@ -13364,6 +13392,28 @@ RexxMethod4(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
             sa.sin6_family = AF_INET6;
             sa.sin6_addr = in6addr_any;
             sa.sin6_port = htons((unsigned short)portNumber);
+            if (!takesIPv4(fd))
+            {
+                closesock(fd);
+                std::vector<Found> both(2);
+                both[0].family = AF_INET6;
+                both[0].len = sizeof(sa);
+                memcpy(&both[0].addr, &sa, sizeof(sa));
+                struct sockaddr_in any4;
+                memset(&any4, 0, sizeof(any4));
+                any4.sin_family = AF_INET;
+                any4.sin_addr.s_addr = htonl(INADDR_ANY);
+                any4.sin_port = sa.sin6_port;
+                both[1].family = AF_INET;
+                both[1].len = sizeof(any4);
+                memcpy(&both[1].addr, &any4, sizeof(any4));
+                for (Found &f : both)
+                {
+                    f.socktype = SOCK_STREAM;
+                    f.protocol = IPPROTO_TCP;
+                }
+                return listenOnEvery(context, both, portNumber, backlog, true);
+            }
             int err = bindAndListen(fd, (struct sockaddr *)&sa, sizeof(sa), backlog);
             if (err == 0)
             {
@@ -14645,7 +14695,7 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         struct sockaddr none;
         memset(&none, 0, sizeof(none));
         none.sa_family = AF_UNSPEC;
-  #if defined(__NetBSD__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__)
+  #if defined(__NetBSD__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
         none.sa_len = sizeof(none);
   #endif
         connect(v4 ? s->fd : s->helper, &none, sizeof(none));
@@ -14939,8 +14989,8 @@ RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
 }
 
 // What limits a Unix datagram (P16's (e), probes/unix-dgram-size/README.md):
-// the sender's SO_SNDBUF on Linux, macOS, NetBSD and OpenBSD, and on the
-// last three the receiver's SO_RCVBUF too (a datagram bigger than it is
+// the sender's SO_SNDBUF on Linux, DragonFly, macOS, NetBSD and OpenBSD, and
+// on the last three the receiver's SO_RCVBUF too (a datagram bigger than it is
 // ENOBUFS, as a full queue is: the sender cannot tell them apart). So there
 // a UnixDatagramSocket makes its receive buffer as large as the system takes
 // (Rony, 12/12/2026), and a send that the system finds too long
@@ -15073,7 +15123,7 @@ static bool unixWidenSend(sock_t fd, size_t size)
 // tells it with the datagram: Linux (SO_PASSCRED, SCM_CREDENTIALS: the
 // sender's real user id), FreeBSD (LOCAL_CREDS_PERSISTENT, SCM_CREDS2),
 // NetBSD (LOCAL_CREDS, SCM_CREDS), Solaris and illumos (SO_RECVUCRED,
-// SCM_UCRED). The real user id everywhere (Rony, 12/12/2026): the only one
+// SCM_UCRED), DragonFly (SO_PASSCRED, SCM_CREDS). The real user id everywhere (Rony, 12/12/2026): the only one
 // Linux tells with a datagram; the BSDs and Solaris tell both. A
 // connection's peer is its effective user id. macOS, OpenBSD and Windows
 // have no way: DGRAM_SENDER undefined.
@@ -15085,6 +15135,8 @@ static bool unixWidenSend(sock_t fd, size_t size)
   #define DGRAM_SENDER 1
 #elif defined(__sun) && defined(SO_RECVUCRED) && defined(SCM_UCRED)
   #define DGRAM_SENDER 1
+#elif defined(__DragonFly__) && defined(SO_PASSCRED) && defined(SCM_CREDS)
+  #define DGRAM_SENDER 1
 #endif
 
 // Asks the system to tell each datagram's sender on a UnixDatagramSocket's
@@ -15093,7 +15145,7 @@ static bool askForSenders(sock_t fd)
 {
 #ifdef DGRAM_SENDER
     int on = 1;
-  #if defined(__linux__)
+  #if defined(__linux__) || defined(__DragonFly__)
     return setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0;
   #elif defined(__FreeBSD__)
     return setsockopt(fd, 0, LOCAL_CREDS_PERSISTENT, &on, sizeof(on)) == 0;
@@ -15168,6 +15220,15 @@ static long receiveWithSender(sock_t fd, std::vector<char> &buf, int flags, stru
             dest.senderPid = u.sc_pid > 0 ? (long long)u.sc_pid : -1;
             dest.senderHasUid = true;
             dest.senderUid = (unsigned long long)u.sc_uid;   // the real id
+        }
+  #elif defined(__DragonFly__)
+        if (c->cmsg_type == SCM_CREDS && c->cmsg_len >= CMSG_LEN(sizeof(struct cmsgcred)))
+        {
+            struct cmsgcred u;
+            memcpy(&u, CMSG_DATA(c), sizeof(u));
+            dest.senderPid = u.cmcred_pid > 0 ? (long long)u.cmcred_pid : -1;
+            dest.senderHasUid = true;
+            dest.senderUid = (unsigned long long)u.cmcred_uid;   // the real id
         }
   #else
         if (c->cmsg_type == SCM_UCRED)
@@ -16568,6 +16629,37 @@ static int handleKind(sock_t fd, HandleKind &k)
     memset(&peer, 0, sizeof(peer));
     socklen_type peerLen = sizeof(peer);
     k.connected = !k.listening && getpeername(fd, (struct sockaddr *)&peer, &peerLen) == 0;
+#ifdef __DragonFly__
+    // DragonFly 6.4 has no SO_ACCEPTCONN to read (ENOPROTOOPT: measured,
+    // probes/bsd/listening.c). A connect that cannot be says it: EOPNOTSUPP
+    // for a socket that listens, before anything else is looked at; another
+    // error, and the socket left as it was, for one that does not (TCP's
+    // refuses a group's address, AF_UNIX "/", which is no socket).
+    if (type == SOCK_STREAM && !k.listening && !k.connected)
+    {
+        struct sockaddr_storage no;
+        memset(&no, 0, sizeof(no));
+        socklen_type noLen;
+        if (k.family == AF_UNIX)
+        {
+            struct sockaddr_un *u = (struct sockaddr_un *)&no;
+            u->sun_family = AF_UNIX;
+            u->sun_path[0] = '/';
+            noLen = (socklen_type)(offsetof(struct sockaddr_un, sun_path) + 2);
+            u->sun_len = (unsigned char)noLen;
+        }
+        else
+        {
+            struct sockaddr_in *a = (struct sockaddr_in *)&no;
+            noLen = sizeof(*a);
+            a->sin_len = (unsigned char)noLen;
+            a->sin_family = AF_INET;
+            a->sin_port = htons(1);
+            a->sin_addr.s_addr = htonl(0xE0000001u);       // 224.0.0.1
+        }
+        k.listening = connect(fd, (struct sockaddr *)&no, noLen) != 0 && lastError() == EOPNOTSUPP;
+    }
+#endif
     if (k.family == AF_UNIX)
     {
         int port = 0;
@@ -21178,7 +21270,7 @@ RexxMethod1(RexxArrayObject, unix_dgram_disconnect, CSELF, cself)
 /* Of a connected UnixSocket: the peer's process (its id) and its user, as    */
 /* the system tells them, from the time of the connection: Linux and OpenBSD  */
 /* SO_PEERCRED; macOS getpeereid and LOCAL_PEERPID; FreeBSD and DragonFly     */
-/* LOCAL_PEERCRED (the process from FreeBSD 13 on); NetBSD LOCAL_PEEREID;     */
+/* LOCAL_PEERCRED (the process from FreeBSD 13 on only); NetBSD LOCAL_PEEREID;*/
 /* Solaris and illumos getpeerucred; Windows SIO_AF_UNIX_GETPEERPID, and the  */
 /* user of that process (its token: a peer of another user may refuse it).    */
 /* A user's id is a number (uid) on Unix, a SID ("S-1-5-21-...") on Windows;  */

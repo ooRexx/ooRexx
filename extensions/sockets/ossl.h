@@ -51,7 +51,8 @@
  *                          variable, "to keep the flexibility")
  *   Linux and the BSDs: libssl.so.9 down to libssl.so.3, FreeBSD's
  *            libssl.so.30, NetBSD's libssl.so.16 and .15, libssl.so, as
- *            the system finds them
+ *            the system finds them; OpenBSD, whose libssl is LibreSSL's:
+ *            its packages' own directories, /usr/local/lib/eopenssl<NN>
  *   macOS:   Homebrew's openssl@9 down to openssl@3 and its openssl
  *            (Apple Silicon, Intel), and MacPorts'
  *   Windows: libssl-9-x64.dll down to libssl-3-x64.dll next to
@@ -135,6 +136,7 @@ struct OsslTable
 static OsslTable ossl;
 
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -228,6 +230,9 @@ static void osslClose(OsslHandle h)
 
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __OpenBSD__
+  #include <glob.h>
+#endif
 
 typedef void *OsslHandle;
 
@@ -353,6 +358,22 @@ static bool osslLoad(std::string &why)
         names.push_back("libssl.so.15");
         names.push_back("libssl.so");
         reason = "OpenSSL 3 or later not found; install it with the system's package manager";
+#ifdef __OpenBSD__
+        // The package openssl (3.5, ...) puts each version in a directory of
+        // its own, out of the system's search (measured, OpenBSD 8.0:
+        // eopenssl35/libssl.so.37.0, which libssl.so finds).
+        glob_t found;
+        memset(&found, 0, sizeof(found));
+        if (glob("/usr/local/lib/eopenssl*", 0, nullptr, &found) == 0)
+        {
+            for (size_t i = 0; i < (size_t)found.gl_pathc; i++)
+            {
+                dirs.push_back(found.gl_pathv[i]);
+            }
+        }
+        globfree(&found);
+        reason = "OpenSSL 3 or later not found; install it with \"pkg_add openssl\"";
+#endif
 #endif
         if (own)
         {
