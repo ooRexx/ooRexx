@@ -1357,10 +1357,14 @@ bool SysFile::hasData()
     // functions to see if there is something there.
     if (isTTY || isStdIn())
     {
-        int bytesWaiting;
-        ioctl(fileHandle, FIONREAD, &bytesWaiting);
-        // if there are bytes waiting, we have something
-        return bytesWaiting > 0;
+        int bytesWaiting = 0;
+        // a device may not know this request (/dev/null, for example): then we
+        // look as we do for any other file
+        if (ioctl(fileHandle, FIONREAD, &bytesWaiting) == 0)
+        {
+            // if there are bytes waiting, we have something
+            return bytesWaiting > 0;
+        }
     }
 
     // we've already checked for buffered input, now check to see if the .
