@@ -3692,7 +3692,9 @@ HFONT createFontFromName(int logicalPixelsY, CSTRING name, uint32_t size)
 {
     LOGFONT lf={0};
 
-    strcpy(lf.lfFaceName, name);
+    // A name that does not fit can not be the name of a font here: it is cut, and
+    // Windows substitutes the font, as it does for any name it does not find.
+    strncpy(lf.lfFaceName, name, LF_FACESIZE - 1);
     lf.lfHeight = -MulDiv(size, logicalPixelsY, 72);
     return CreateFontIndirect(&lf);
 }

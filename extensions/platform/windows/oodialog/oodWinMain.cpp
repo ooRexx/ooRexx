@@ -4911,10 +4911,11 @@ static bool getFlags(RexxThreadContext *c, pProgramArguments pa, char **argv, in
 
             default :
             {
-                char msg[256];
+                char msg[512];
 
-                sprintf(msg, "Invalid command line argument:\n\n"
-                             "  Argument:\t%s\n"
+                // A very long argument is cut.
+                snprintf(msg, sizeof(msg), "Invalid command line argument:\n\n"
+                             "  Argument:\t%.400s\n"
                              "  Position:\t\t%d\n",
                              argv[i], i + 1);
                 internalErrorMsgBox(msg, "ooDialog Execute Program: User Error");

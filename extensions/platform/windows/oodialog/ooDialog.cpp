@@ -188,8 +188,8 @@ bool loadResourceDLL(pCPlainBaseDialog pcpbd, CSTRING library)
     pcpbd->hInstance = LoadLibrary(library);
     if ( ! pcpbd->hInstance )
     {
-        CHAR msg[256];
-        sprintf(msg,
+        CHAR msg[MAX_LIBRARYNAME + 256];
+        snprintf(msg, sizeof(msg),
                 "Failed to load Dynamic Link Library (resource DLL.)\n"
                 "  Windows System Error Code:\t%d\n"
                 "  File name:\t\t%s\n", GetLastError(), library);
