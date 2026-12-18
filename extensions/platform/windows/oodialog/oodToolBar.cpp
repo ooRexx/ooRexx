@@ -101,14 +101,14 @@ uint32_t keyword2tbstate(CSTRING flags)
 {
     uint32_t val = 0;
 
-    if (      StrStrI(flags, "CHECKED"       ) != NULL ) val |= TBSTATE_CHECKED       ;
-    else if ( StrStrI(flags, "ELLIPSES"      ) != NULL ) val |= TBSTATE_ELLIPSES      ;
-    else if ( StrStrI(flags, "ENABLED"       ) != NULL ) val |= TBSTATE_ENABLED       ;
-    else if ( StrStrI(flags, "HIDDEN"        ) != NULL ) val |= TBSTATE_HIDDEN        ;
-    else if ( StrStrI(flags, "INDETERMINATE" ) != NULL ) val |= TBSTATE_INDETERMINATE ;
-    else if ( StrStrI(flags, "MARKED"        ) != NULL ) val |= TBSTATE_MARKED        ;
-    else if ( StrStrI(flags, "PRESSED"       ) != NULL ) val |= TBSTATE_PRESSED       ;
-    else if ( StrStrI(flags, "WRAP"          ) != NULL ) val |= TBSTATE_WRAP          ;
+    if ( StrStrI(flags, "CHECKED"       ) != NULL ) val |= TBSTATE_CHECKED       ;
+    if ( StrStrI(flags, "ELLIPSES"      ) != NULL ) val |= TBSTATE_ELLIPSES      ;
+    if ( StrStrI(flags, "ENABLED"       ) != NULL ) val |= TBSTATE_ENABLED       ;
+    if ( StrStrI(flags, "HIDDEN"        ) != NULL ) val |= TBSTATE_HIDDEN        ;
+    if ( StrStrI(flags, "INDETERMINATE" ) != NULL ) val |= TBSTATE_INDETERMINATE ;
+    if ( StrStrI(flags, "MARKED"        ) != NULL ) val |= TBSTATE_MARKED        ;
+    if ( StrStrI(flags, "PRESSED"       ) != NULL ) val |= TBSTATE_PRESSED       ;
+    if ( StrStrI(flags, "WRAP"          ) != NULL ) val |= TBSTATE_WRAP          ;
 
     return val;
 }
@@ -126,7 +126,7 @@ uint32_t keyword2tbstate(CSTRING flags)
     char buf[256];  // This is big enough.
     *buf = '\0';
 
-    if ( flags & TBSTATE_CHECKED        ) strcat(buf, "CHECKED"          );
+    if ( flags & TBSTATE_CHECKED        ) strcat(buf, "CHECKED "         );
     if ( flags & TBSTATE_ELLIPSES       ) strcat(buf, "ELLIPSES "        );
     if ( flags & TBSTATE_ENABLED        ) strcat(buf, "ENABLED "         );
     if ( flags & TBSTATE_HIDDEN         ) strcat(buf, "HIDDEN "          );
@@ -158,19 +158,19 @@ uint32_t keyword2btns(CSTRING flags)
     uint32_t val      = 0;
     char     buf[512] = {'\0'};
 
-    // Add a space to the end of the string, then we can test for "keywored "
-    _snprintf(buf, sizeof(buf), "%s ", flags);
+    // Add a space at each end of the string, then we can test for " keyword "
+    snprintf(buf, sizeof(buf), " %s ", flags);
 
-    if ( StrStrI(flags, "BUTTON "        ) != NULL ) val |= BTNS_BUTTON        ;
-    if ( StrStrI(flags, "SEP "           ) != NULL ) val |= BTNS_SEP           ;
-    if ( StrStrI(flags, "CHECK "         ) != NULL ) val |= BTNS_CHECK         ;
-    if ( StrStrI(flags, "GROUP "         ) != NULL ) val |= BTNS_GROUP         ;
-    if ( StrStrI(flags, "CHECKGROUP "    ) != NULL ) val |= BTNS_CHECKGROUP    ;
-    if ( StrStrI(flags, "DROPDOWN "      ) != NULL ) val |= BTNS_DROPDOWN      ;
-    if ( StrStrI(flags, "AUTOSIZE "      ) != NULL ) val |= BTNS_AUTOSIZE      ;
-    if ( StrStrI(flags, "NOPREFIX "      ) != NULL ) val |= BTNS_NOPREFIX      ;
-    if ( StrStrI(flags, "SHOWTEXT "      ) != NULL ) val |= BTNS_SHOWTEXT      ;
-    if ( StrStrI(flags, "WHOLEDROPDOWN " ) != NULL ) val |= BTNS_WHOLEDROPDOWN ;
+    if ( StrStrI(buf, " BUTTON "        ) != NULL ) val |= BTNS_BUTTON        ;
+    if ( StrStrI(buf, " SEP "           ) != NULL ) val |= BTNS_SEP           ;
+    if ( StrStrI(buf, " CHECK "         ) != NULL ) val |= BTNS_CHECK         ;
+    if ( StrStrI(buf, " GROUP "         ) != NULL ) val |= BTNS_GROUP         ;
+    if ( StrStrI(buf, " CHECKGROUP "    ) != NULL ) val |= BTNS_CHECKGROUP    ;
+    if ( StrStrI(buf, " DROPDOWN "      ) != NULL ) val |= BTNS_DROPDOWN      ;
+    if ( StrStrI(buf, " AUTOSIZE "      ) != NULL ) val |= BTNS_AUTOSIZE      ;
+    if ( StrStrI(buf, " NOPREFIX "      ) != NULL ) val |= BTNS_NOPREFIX      ;
+    if ( StrStrI(buf, " SHOWTEXT "      ) != NULL ) val |= BTNS_SHOWTEXT      ;
+    if ( StrStrI(buf, " WHOLEDROPDOWN " ) != NULL ) val |= BTNS_WHOLEDROPDOWN ;
 
     return val;
 }
@@ -193,7 +193,7 @@ uint32_t keyword2btns(CSTRING flags)
     if ( flags & BTNS_SEP                     ) strcat(buf, "SEP "            );
     if ( flags & BTNS_CHECK                   ) strcat(buf, "CHECK "          );
     if ( flags & BTNS_GROUP                   ) strcat(buf, "GROUP "          );
-    if ( flags & BTNS_CHECKGROUP              ) strcat(buf, "CHECKGROUP "     );
+    if ( (flags & BTNS_CHECKGROUP) == BTNS_CHECKGROUP ) strcat(buf, "CHECKGROUP "     );
     if ( flags & BTNS_DROPDOWN                ) strcat(buf, "DROPDOWN "       );
     if ( flags & BTNS_AUTOSIZE                ) strcat(buf, "AUTOSIZE "       );
     if ( flags & BTNS_NOPREFIX                ) strcat(buf, "NOPREFIX "       );
@@ -936,10 +936,10 @@ uint32_t keyword2tbsEx(CSTRING flags)
     char buf[256];
     *buf = '\0';
 
-    if ( flags & TBSTYLE_EX_DRAWDDARROWS        ) strcat(buf, "DRAWDDARROWS"        );
-    if ( flags & TBSTYLE_EX_HIDECLIPPEDBUTTONS  ) strcat(buf, "HIDECLIPPEDBUTTONS"  );
-    if ( flags & TBSTYLE_EX_MIXEDBUTTONS        ) strcat(buf, "MIXEDBUTTONS"        );
-    if ( flags & TBSTYLE_EX_DOUBLEBUFFER        ) strcat(buf, "DOUBLEBUFFER"        );
+    if ( flags & TBSTYLE_EX_DRAWDDARROWS        ) strcat(buf, "DRAWDDARROWS "       );
+    if ( flags & TBSTYLE_EX_HIDECLIPPEDBUTTONS  ) strcat(buf, "HIDECLIPPEDBUTTONS " );
+    if ( flags & TBSTYLE_EX_MIXEDBUTTONS        ) strcat(buf, "MIXEDBUTTONS "       );
+    if ( flags & TBSTYLE_EX_DOUBLEBUFFER        ) strcat(buf, "DOUBLEBUFFER "       );
 
     if ( *buf != '\0' )
     {
