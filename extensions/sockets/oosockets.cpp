@@ -476,6 +476,10 @@ struct Sock : PeerCheck
     size_t tryingAddr = 0;
     std::vector<size_t> givenUp;
     size_t retryFrom = 0;
+    // Why the system refused an attempt of the second round at once (0: it
+    // has not): the error is then the first attempt's timeout, with this
+    // (secondRefused).
+    int retryErr = 0;
     // UDP (P8): the socket's own end as bound, before connect chose a source
     // address for it; disconnect binds it again where a system let it go.
     struct sockaddr_storage bound;
@@ -693,16 +697,21 @@ static RexxArrayObject errorArray(RexxMethodContext *context, const std::string 
     return r;
 }
 
-static RexxArrayObject errorResult(RexxMethodContext *context, int code)
+// The text for an error number: ours, or the system's.
+static std::string errorText(int code)
 {
     ErrInfo e = errInfo(code);
-    std::string sys = systemText(code);
-    std::string text = e.text != nullptr ? std::string(e.text) : sys;
+    std::string text = e.text != nullptr ? std::string(e.text) : systemText(code);
     if (e.text == nullptr && !text.empty())
     {
         text[0] = (char)tolower((unsigned char)text[0]);
     }
-    return errorArray(context, text, e.name, code, sys, "SOCKET");
+    return text;
+}
+
+static RexxArrayObject errorResult(RexxMethodContext *context, int code)
+{
+    return errorArray(context, errorText(code), errInfo(code).name, code, systemText(code), "SOCKET");
 }
 
 // What a lookup that was refused because too many are under way has as its
@@ -10941,6 +10950,24 @@ static bool connectedToItself(sock_t fd)
     return false;
 }
 
+static int accessError()
+{
+#ifdef _WIN32
+    return WSAEACCES;
+#else
+    return EACCES;
+#endif
+}
+
+static int timedOutError()
+{
+#ifdef _WIN32
+    return WSAETIMEDOUT;
+#else
+    return ETIMEDOUT;
+#endif
+}
+
 static int refusedError()
 {
 #ifdef _WIN32
@@ -11036,6 +11063,45 @@ static void connectFailed(Sock *s, int e)
     {
         s->connectErr = e;
     }
+}
+
+// An attempt of the second round failed: by the host's answer (a refusal,
+// a reset), as any other; or at once, by this system's own doing (OpenBSD's
+// packet filter, which still has the state of the first attempt from the
+// same port; a port taken meanwhile). That says nothing of the host, which
+// did not answer the first time: the error is that timeout, and the refusal
+// is added to it (Rony, 17/12/2026; connectError). With a connectTimeout,
+// whatever the other addresses said before: where the second attempt can be
+// made, and is not answered, the connect ends so too.
+static void secondRefused(Sock *s, int e, bool hasDeadline)
+{
+    if (connectRank(e) == 3)
+    {
+        connectFailed(s, e);
+        return;
+    }
+    s->retryErr = e;
+    if (hasDeadline)
+    {
+        s->connectErr = timedOutError();
+    }
+    else
+    {
+        connectFailed(s, timedOutError());
+    }
+}
+
+// The error of a connect of which every address failed.
+static RexxArrayObject connectError(RexxMethodContext *context, Sock *s)
+{
+    int e = s->connectErr;
+    if (s->retryErr == 0 || e != timedOutError())
+    {
+        return errorResult(context, e);
+    }
+    return errorArray(context, std::string(errInfo(e).text) + " (a second attempt from port "
+                      + std::to_string(s->localPort) + " was refused at once: " + errorText(s->retryErr) + ")",
+                      errInfo(e).name, e, systemText(e), "SOCKET");
 }
 
 // The attempts under way are given up, but for keep (the one that won).
@@ -11483,9 +11549,21 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             }
             prepareSocket(fd);
             int be = bindLocal(s, fd, sa->sa_family);
+            bool second = s->retryFrom != 0;         // an attempt of the second round
+            if (be == 0 && second && testMs("OOSOCKETS_TEST_SECOND_REFUSED") > 0)
+            {
+                be = accessError();                  // as OpenBSD's packet filter does (test builds only)
+            }
             if (be != 0)
             {
-                connectFailed(s, be);
+                if (second)
+                {
+                    secondRefused(s, be, hasDeadline);
+                }
+                else
+                {
+                    connectFailed(s, be);
+                }
                 closesock(fd);
                 continue;
             }
@@ -11505,7 +11583,14 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
             int e = lastError();
             if (!inProgress(e))
             {
-                connectFailed(s, e);
+                if (second)
+                {
+                    secondRefused(s, e, hasDeadline);
+                }
+                else
+                {
+                    connectFailed(s, e);
+                }
                 closesock(fd);
                 continue;
             }
@@ -11563,7 +11648,7 @@ static RexxArrayObject connectStep(RexxMethodContext *context, Sock *s, double t
         }
         if (s->trying.empty())
         {
-            return errorResult(context, s->connectErr);      // every address failed
+            return connectError(context, s);                 // every address failed
         }
 
         // Wait for any of the attempts: until the slice ends, the deadline,
