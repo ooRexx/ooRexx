@@ -535,27 +535,23 @@ RexxRoutine2(RexxObjectPtr, findWindow_rtn, CSTRING, caption, OPTIONAL_CSTRING, 
  *
  * @param c
  *
- * @return RexxObjectPtr
+ * @return The directory, or the empty string if the name of the package has no
+ *         directory.
  */
 RexxObjectPtr getSrcDirString(RexxCallContext *c)
 {
-    char buff[MEDIUM_BUF_SIZE] = {'\0'};
-
     RexxObjectPtr     callCntx = c->GetCallerContext();
     RexxPackageObject pck      = (RexxPackageObject)c->SendMessage0(callCntx, "PACKAGE");
-    RexxObjectPtr     name     = c->SendMessage0(pck, "NAME");
+    CSTRING           name     = c->ObjectToStringValue(c->SendMessage0(pck, "NAME"));
 
-    int32_t len = _snprintf(buff, MEDIUM_BUF_SIZE - 1, "%s", c->ObjectToStringValue(name));
-    if ( len < 0 || len == MEDIUM_BUF_SIZE - 1 )
+    // We want to keep the last slash.  Code that does not come from a file may
+    // have a name without any slash.
+    CSTRING sl = StrRChr(name, NULL, '\\');
+    if ( sl == NULL )
     {
-        buff[MEDIUM_BUF_SIZE - 1] = '\0';
+        return c->NullString();
     }
-
-    // We want to keep the last slash:
-    char *sl = StrRChr(buff, buff + len, '\\');
-    *(sl + 1) = '\0';
-
-    return c->String(buff);
+    return c->String(name, sl - name + 1);
 }
 
 /** locate()
