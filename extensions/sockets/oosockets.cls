@@ -208,15 +208,8 @@
   if timeout == .nil then timeout = -1
   -- The client's own end (P7): "" (or .nil) any address, 0 (or .nil) a
   -- port of the system's choice.
-  if localAddress == .nil then localAddress = ""
-  localAddress = localAddress~string
-  if localPort == .nil then localPort = 0
-  localPort = localPort~string
-  if \localPort~dataType("W") then
-    raise syntax 88.903 array("localPort", localPort)
-  if localPort < 0 | localPort > 65535 then
-    raise syntax 88.907 array("localPort", 0, 65535, localPort)
-  localPort = localPort + 0
+  localAddress = checkLocalAddress(localAddress)
+  localPort = checkLocalPort(localPort)
 
   name = hostAndPort(host, port)
   peerHost = host; peerPort = port
@@ -234,9 +227,9 @@
         name = hostAndPort(peerHost, port)
       end
     when r[1] == "TIMEOUT" then
-      raise syntax (errorCode(self)) array("timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET")
+      raise syntax (errorCode(self)) additional (failureItems("timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET"))
     otherwise
-      raise syntax (errorCode(self)) array(r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6]))
   end
   return
 halted:
@@ -289,16 +282,16 @@ halted:
     self~enterWrite
     do
       if closed then
-        raise syntax 48.3 array("the socket is closed (" || name || ")", "EBADF", 0, "", "SOCKET")
+        raise syntax 48.3 additional (failureItems("the socket is closed (" || name || ")", "EBADF", 0, "", "SOCKET"))
       if tls then
-        raise syntax 48.3 array("cannot detach a connection that has TLS on (" || name || ")", "EINVAL", 0, "", "SOCKET")
+        raise syntax 48.3 additional (failureItems("cannot detach a connection that has TLS on (" || name || ")", "EINVAL", 0, "", "SOCKET"))
       if buffer \== "" then
-        raise syntax 48.3 array("cannot detach: the socket has read" buffer~length "bytes not taken yet (" || name || ")", "EINVAL", 0, "", "SOCKET")
+        raise syntax 48.3 additional (failureItems("cannot detach: the socket has read" buffer~length "bytes not taken yet (" || name || ")", "EINVAL", 0, "", "SOCKET"))
       if \self~sendKept("HELD") then
-        raise syntax 48.3 array("cannot detach: what bufferOutput kept could not be sent (" || name || ")", "EIO", 0, "", "SOCKET")
+        raise syntax 48.3 additional (failureItems("cannot detach: what bufferOutput kept could not be sent (" || name || ")", "EIO", 0, "", "SOCKET"))
       r = self~nDetach
       if r[1] \== "OK" then
-        raise syntax 48.3 array(r[2] "(" || name || ")", r[3], r[4], r[5], r[6])
+        raise syntax 48.3 additional (failureItems(r[2] "(" || name || ")", r[3], r[4], r[5], r[6]))
       closed = .true
       st = "UNKNOWN"; desc = "UNKNOWN:"
     finally
@@ -421,7 +414,7 @@ halted:
   expose tls name
   use arg who
   if tls then
-    raise syntax 48.4 array("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS"))
 
 /* ---- input -------------------------------------------------------------- */
 
@@ -1287,12 +1280,34 @@ halted:
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
-    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
+    raise syntax 48.4 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "TLS"))
+  raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
 /** host:port, as given or as accepted ("[::1]:8888" for IPv6). */
+/** makeArray: every line until the peer closes its side (arrayIn), so that
+    DO line OVER socket reads a connection to its end, as it reads a file
+    (Rony's R4, 18/12/2026). A readTimeout that expires ends it too. */
+::method makeArray unguarded
+  signal on halt name halted
+  use strict arg
+  return self~arrayIn
+halted:
+  raise propagate
+
+/** supplier: gives the lines one by one, as they come, each with its number
+    as its index: do with item line over socket~supplier works on a
+    connection that stays open, without waiting for its end. Making it
+    waits for the first line; it ends where lineIn raises NOTREADY (a line
+    without its end is given first, as arrayIn gives it). */
+::method supplier unguarded
+  signal on halt name halted
+  use strict arg
+  return .LineSupplier~new(self)
+halted:
+  raise propagate
+
 /** readable([timeout [, mode]]): .true when the socket is ready, waiting
     for it up to timeout seconds (.nil, the default: as long as it takes;
     0: no wait). mode as in Network~select: "R" (default), "L", "W", "U". */
@@ -1380,12 +1395,12 @@ halted:
     -- also be one of those pinned, before anything is sent or read
     if options~pinned(self~nPeerCertificates) then return
     self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
-    raise syntax 48.4 array("certificate is not one of those pinned" where, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("certificate is not one of those pinned" where, "", 0, "", "TLS"))
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
-    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
+    raise syntax 48.4 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "TLS"))
+  raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
@@ -1395,18 +1410,18 @@ halted:
   signal on halt name halted
   use arg where
   if tls then
-    raise syntax 48.4 array("TLS has already started on this connection" where, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("TLS has already started on this connection" where, "", 0, "", "TLS"))
   if closed then
-    raise syntax 48.4 array("the socket is closed" where, "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("the socket is closed" where, "EBADF", 0, "", "SOCKET"))
   if inputShut then
-    raise syntax 48.4 array("the input has been shut down" where, "", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("the input has been shut down" where, "", 0, "", "SOCKET"))
   if \self~sendKept("HELD") then
-    raise syntax 48.4 array("what was kept to send could not be sent" where, "", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("what was kept to send could not be sent" where, "", 0, "", "SOCKET"))
   if buffer \== "" then do
     -- Bytes that came before the handshake, in clear, would be taken as
     -- if they had come over TLS (the STARTTLS injection attacks).
     self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
-    raise syntax 48.4 array("data arrived before the TLS handshake" where, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("data arrived before the TLS handshake" where, "", 0, "", "TLS"))
   end
   return
 halted:
@@ -1736,7 +1751,7 @@ badLinger:
 -- touched: the connection is as good as it was).
 ::method optionFailed private unguarded
   use arg r
-  raise syntax (errorCode(self)) array(r[2] self~optionWhere, r[3], r[4], r[5], r[6])
+  raise syntax (errorCode(self)) additional (failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
 
 
 /*============================================================================*/
@@ -1754,6 +1769,52 @@ badLinger:
    waiting. Data is kept and sent in order, whichever activity sends it;
    keep, sendAllKept, sendAll and dropKept are called only by who holds
    the gate. Results are nSend's.                                         */
+
+-- TCPSocket~supplier's: one line at a time, read when it is asked for.
+::class LineSupplier subclass Supplier private
+
+::method init
+  expose stream line number available
+  signal on halt name halted
+  use strict arg stream
+  self~init:super(.array~new, .array~new)
+  number = 0; available = .true
+  self~next
+  return
+halted:
+  raise propagate
+
+::method next
+  expose stream line number available
+  signal on halt name halted
+  signal on notready name ended
+  use strict arg
+  if \available then raise syntax 93.937
+  line = stream~lineIn
+  number += 1
+  return
+ended:
+  available = .false
+  return
+halted:
+  raise propagate
+
+::method available
+  expose available
+  use strict arg
+  return available
+
+::method item
+  expose line available
+  use strict arg
+  if \available then raise syntax 93.937
+  return line
+
+::method index
+  expose number available
+  use strict arg
+  if \available then raise syntax 93.937
+  return number
 
 ::class SocketOutput mixinclass Object
 
@@ -1965,7 +2026,7 @@ halted:
 
 /** options: a StringTable of every name with its value for this socket,
     .nil where this system or this socket has no such option; the indexes
-    are those of .TCPSocket~options, the same on every system (SO_ERROR is
+    are those of its class's options, the same on every system (SO_ERROR is
     .nil: reading it clears it, so it is read by name only). On a closed
     socket, a name that is an attribute is what the attribute is then, and
     the others .nil. As annotation and annotations: option is one, by its
@@ -1974,7 +2035,7 @@ halted:
   self~optionsHere("options")
   closed = self~nOption("SO_TYPE", 0, 0)[1] \== "OK"
   all = .StringTable~new
-  do n over .TCPSocket~options~allIndexes
+  do n over self~class~options~allIndexes     -- those that apply to it (Rony's R2)
     all[n] = .nil
     if n == "SO_ERROR" then iterate
     if self~optionOutside(n) then iterate
@@ -2040,8 +2101,8 @@ badValue:
 ::method optionRefused private unguarded
   use arg name, r
   if r[1] == "MISSING" then
-    raise syntax (errorCode(self)) array(name || ": not supported on this system" self~optionWhere, "ENOPROTOOPT", r[2], "", "SOCKET")
-  raise syntax (errorCode(self)) array(name || ":" r[2] self~optionWhere, r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) additional (failureItems(name || ": not supported on this system" self~optionWhere, "ENOPROTOOPT", r[2], "", "SOCKET"))
+  raise syntax (errorCode(self)) additional (failureItems(name || ":" r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
 
 -- A closed socket's option whose name is an attribute (optionAttribute):
 -- what the attribute answers then, .true and .false as 1 and 0; .nil for
@@ -2231,7 +2292,7 @@ halted:
   file = file~string; password = password~string
   r = self~nLoad(file, password)
   if r[1] \== "OK" then
-    raise syntax 48.4 array("cannot use" file":" r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 additional (failureItems("cannot use" file":" r[2], r[3], r[4], r[5], r[6]))
   e = .directory~new
   e~file = file; e~password = password; e~ders = r[2]
   call fileRead e
@@ -2295,7 +2356,7 @@ halted:
   if e~given then e~names = sniNames(names, "names")
   why = self~identityRead(e)
   if why \== "" then
-    raise syntax 48.4 array("cannot use" file":" why, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("cannot use" file":" why, "", 0, "", "TLS"))
   e~staples = .array~new
   if response \== .nil then do
     if response~isA(.Array) then list = response
@@ -2316,19 +2377,19 @@ halted:
         if r[1] == "NOSOURCE" then
           raise syntax 88.938 array('"fetch"', .Certificate~new(r[3])~subject", which" r[2]~substr(4), "a file or an OCSPResponse")
         if r[1] \== "OK" then
-          raise syntax 48.4 array("cannot use" file": cannot fetch its OCSP response:" r[2], "", 0, "", "TLS")
+          raise syntax 48.4 additional (failureItems("cannot use" file": cannot fetch its OCSP response:" r[2], "", 0, "", "TLS"))
       end
       else if one~isA(.OCSPResponse) then do
         st~file = .nil; st~response = one
         why = stapleProblem(one, self~stapleFor(e, i), ocspMaxAge)
         if why \== "" then
-          raise syntax 48.4 array("cannot use" one":" why, "", 0, "", "TLS")
+          raise syntax 48.4 additional (failureItems("cannot use" one":" why, "", 0, "", "TLS"))
       end
       else do
         st~file = one~string
         why = stapleRead(st, self~stapleFor(e, i), ocspMaxAge)
         if why \== "" then
-          raise syntax 48.4 array("cannot use" st~file":" why, "", 0, "", "TLS")
+          raise syntax 48.4 additional (failureItems("cannot use" st~file":" why, "", 0, "", "TLS"))
       end
       e~staples~append(st)
     end
@@ -2589,7 +2650,7 @@ halted:
     inside the handshake. A revoked certificate fails it ("certificate has
     been revoked: CN=..., serial ... (keyCompromise, 2026-12-01)", the
     certificate's subject, serial, reason, date and place in the chain as
-    the condition's additional items 6 to 10); so does a list that covers
+    the condition's additional items 7 to 11); so does a list that covers
     a certificate and has expired, or whose signature does not verify. May
     be called more than once. Returns the TLSOptions. A file that cannot
     be used, a list that has already expired, or a list whose issuer's
@@ -2601,17 +2662,17 @@ halted:
   e = .directory~new
   if source~isA(.RevocationList) then do
     if source~expired then
-      raise syntax 48.4 array("cannot use the revocation list of" source~issuer": it expired on" utcText(source~nextUpdate), "", 0, "", "TLS")
+      raise syntax 48.4 additional (failureItems("cannot use the revocation list of" source~issuer": it expired on" utcText(source~nextUpdate), "", 0, "", "TLS"))
     why = source~signerProblem(self~trusted)
     if why \== "" then
-      raise syntax 48.4 array("cannot use the revocation list of" source~issuer":" why, "", 0, "", "TLS")
+      raise syntax 48.4 additional (failureItems("cannot use the revocation list of" source~issuer":" why, "", 0, "", "TLS"))
     e~file = .nil; e~lists = .array~of(source); e~certificates = .array~new
   end
   else do
     e~file = source~string
     why = listsRead(e, self~trusted)
     if why \== "" then
-      raise syntax 48.4 array("cannot use" e~file":" why, "", 0, "", "TLS")
+      raise syntax 48.4 additional (failureItems("cannot use" e~file":" why, "", 0, "", "TLS"))
   end
   lists~append(e)
   version += 1
@@ -2880,7 +2941,7 @@ halted:
     revocation lists given, and online as the chain's unless it has
     id-pkix-ocsp-nocheck), current (with five minutes' leeway; see
     ocspMaxAge). A "revoked" one fails ("certificate has been revoked:
-    ..."; the condition's additional items 6 to 10 as for revocationList);
+    ..."; the condition's additional items 7 to 11 as for revocationList);
     an "unknown" one, or one that is not successful (tryLater, unsigned),
     counts as none; one that cannot be used fails ("OCSP response is not
     valid: ..."). In TLS 1.3 a server may staple responses for its chain
@@ -2977,12 +3038,13 @@ halted:
   fetchIntermediates = (value == .true)
 
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3"; not
-    above maxVersion (88.917). For DTLS, DTLS's of the same number. */
+    above maxVersion (88.917). For DTLS, DTLS's of the same number. Also as
+    protocol says it ("TLSv1.3", "DTLSv1.3"), or "TLS1.3"; it reads "1.3". */
 ::attribute minVersion get
 ::attribute minVersion set
   expose minVersion maxVersion
   use strict arg value
-  value = value~string
+  value = versionNumber(value~string)
   if value \== "1.2", value \== "1.3" then
     raise syntax 88.916 array("minVersion", '"1.2", "1.3"', value)
   if value > maxVersion then
@@ -2997,12 +3059,52 @@ halted:
 ::attribute maxVersion set
   expose minVersion maxVersion
   use strict arg value
-  value = value~string
+  value = versionNumber(value~string)
   if value \== "1.2", value \== "1.3" then
     raise syntax 88.916 array("maxVersion", '"1.2", "1.3"', value)
   if value < minVersion then
     raise syntax 88.917 array("maxVersion", "must not be below minVersion ("minVersion"); found" value)
   maxVersion = value
+
+/** What these settings are, in a line: "TLS 1.2-1.3, trust: 1 certificate,
+    revocation: soft, stapling: request, 1 pin" (no password, no file).
+    Said: the versions, whom it trusts and the stapling always; the rest
+    where it is set. */
+::method string
+  expose minVersion maxVersion clientCertificate pins identities protocols lists ocspStapling onlineRevocation
+  signal on novalue name plain               -- asked for before init has ended
+  versions = minVersion
+  if maxVersion \== minVersion then versions ||= "-"maxVersion
+  t = "TLS" versions
+  trusts = self~trusted~items
+  if trusts == 0 then t ||= ", trust: system"
+  else t ||= ", trust:" counted(trusts, "certificate")
+  if identities~items > 0 then t ||= ", own:" counted(identities~items, "certificate")
+  if clientCertificate \== "none" then t ||= ", client certificate:" clientCertificate
+  if lists~items > 0 then t ||= "," counted(lists~items, "revocation list")
+  if onlineRevocation \== "none" then t ||= ", revocation:" onlineRevocation
+  t ||= ", stapling:" ocspStapling
+  if pins~items > 0 then t ||= "," counted(pins~items, "pin")
+  if protocols~items > 0 then t ||= ", protocols:" protocols~makeString("L", " ")
+  return t
+plain:
+  return "a TLSOptions"
+
+::routine counted
+  use arg n, what
+  if n == 1 then return n what
+  return n what"s"
+
+-- "TLSv1.3", "TLS1.3", "DTLSv1.3" (in any case) as "1.3"; the rest as it is.
+::routine versionNumber
+  use arg value
+  v = value~upper
+  if v~startsWith("D") then v = v~substr(2)
+  if \v~startsWith("TLS") then return value
+  v = v~substr(4)
+  if v~startsWith("V") then v = v~substr(2)
+  if v == "1.2" | v == "1.3" then return v
+  return value
 
 /*============================================================================*/
 /* Certificate: an X.509 certificate, read                                    */
@@ -3033,7 +3135,7 @@ halted:
   use strict arg der
   r = self~nSha256(der~string)
   if r[1] \== "OK" then
-    raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 additional (failureItems(r[2], r[3], r[4], r[5], r[6]))
   return r[2]~c2x
 
 /** new(data): the certificate in data, a string: its DER bytes, or PEM
@@ -3215,7 +3317,7 @@ notOne:
   e~any = .true                              -- an expired one too
   why = listsRead(e)
   if why \== "" then
-    raise syntax 48.4 array("cannot use" e~file":" why, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("cannot use" e~file":" why, "", 0, "", "TLS"))
   return e~lists[1]
 
 /** new(data): the list in data, a string: its DER bytes, or PEM (the first
@@ -3410,12 +3512,12 @@ notOne:
   use strict arg file
   bytes = fileBytes(file~string)
   if bytes[1] \== "OK" then
-    raise syntax 48.4 array("cannot use" file":" bytes[2], "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("cannot use" file":" bytes[2], "", 0, "", "TLS"))
   r = .nil
   do
     r = self~new(bytes[2])
   catch syntax
-    raise syntax 48.4 array("cannot use" file": not an OCSP response", "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("cannot use" file": not an OCSP response", "", 0, "", "TLS"))
   end
   return r
 
@@ -4012,8 +4114,8 @@ notOne:
     where = "port" port
     if address \== "" then where = address || "," where
     if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
-      raise syntax (errorCode(self)) array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
-    raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) additional (failureItems("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET"))
+    raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
   end
   if port == 0 then port = self~localPort
   where = "port" port
@@ -4061,10 +4163,10 @@ halted:
   self~enterRead                             -- not under an accept
   do
     if closed then
-      raise syntax 48.3 array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
+      raise syntax 48.3 additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
     r = self~nDetach
     if r[1] \== "OK" then
-      raise syntax 48.3 array("cannot detach:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+      raise syntax 48.3 additional (failureItems("cannot detach:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
     closed = .true
   finally
     self~leaveRead
@@ -4085,7 +4187,7 @@ halted:
   expose closed acceptTimeout where
   signal on halt name halted
   if closed then
-    raise syntax (errorCode(self)) array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
   timeout = acceptTimeout
   if timeout == .nil then timeout = -1
   self~enterRead                             -- one accept at a time: see ReadGate
@@ -4102,7 +4204,7 @@ halted:
     when r[1] == "OK" then return self~accepted(r[2])
     when r[1] == "TIMEOUT" then return .nil
     otherwise
-      raise syntax (errorCode(self)) array(r[2] "(accepting on" where || ")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) additional (failureItems(r[2] "(accepting on" where || ")", r[3], r[4], r[5], r[6]))
   end
   return
 halted:
@@ -4232,10 +4334,10 @@ halted:
   expose closed where
   use arg which, bytes
   if closed then
-    raise syntax (errorCode(self)) array("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET")
+    raise syntax (errorCode(self)) additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
-    raise syntax (errorCode(self)) array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
 
 ::method string unguarded
   expose port
@@ -4276,7 +4378,7 @@ halted:
   r = self~nTLS(settings)
   if r[1] \== "OK" then do
     self~close
-    raise syntax 48.4 array(r[2], r[3], r[4], r[5], r[6])
+    raise syntax 48.4 additional (failureItems(r[2], r[3], r[4], r[5], r[6]))
   end
 
 /** accept: as TCPServerSocket's, a TLSSocket. Before each, the files of the
@@ -4389,9 +4491,9 @@ halted:
   select
     when r[1] == "OK" then self~init:super(r[2], path)
     when r[1] == "TIMEOUT" then
-      raise syntax (errorCode(self)) array("timed out (" || unixShown(path) || ")", "ETIMEDOUT", 0, "", "SOCKET")
+      raise syntax (errorCode(self)) additional (failureItems("timed out (" || unixShown(path) || ")", "ETIMEDOUT", 0, "", "SOCKET"))
     otherwise
-      raise syntax (errorCode(self)) array(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6])
+      raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6]))
   end
   return
 halted:
@@ -4416,7 +4518,7 @@ halted:
   use strict arg
   r = self~nPair("STREAM")
   if r[1] \== "OK" then
-    raise syntax 48.3 array(r[2] "(a pair of Unix domain sockets)", r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems(r[2] "(a pair of Unix domain sockets)", r[3], r[4], r[5], r[6]))
   return .array~of(self~new(r[2], ""), self~new(r[3], ""))
 
 /** peerProcess: the id of the peer's process, a whole number, as it was
@@ -4439,7 +4541,7 @@ halted:
   use arg what
   r = self~nPeer(what)                       -- a closed socket: "socket is closed"
   if r[1] \== "OK" then
-    raise syntax 48.3 array(r[2] self~optionWhere, r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
   return r[2]
 
 /** The values of a new UnixSocket's options on this system (see
@@ -4447,9 +4549,7 @@ halted:
 ::method options class
   use strict arg
   all = self~nOptions("UNIX", "IPv4")
-  do name over unixOutside()~makeArray(" ")
-    all[name] = .nil                         -- not a UnixSocket's (optionOutside)
-  end
+  call optionsWithout all, unixOutside()     -- not a UnixSocket's (optionOutside)
   all["SO_ERROR"] = .nil
   all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
@@ -4552,7 +4652,7 @@ halted:
     raise syntax 88.904 array("backlog", backlog)
   r = self~nUnixListen(unixName(path), unixAbstract(path), replace, backlog)
   if r[1] \== "OK" then
-    raise syntax (errorCode(self)) array(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6])
+    raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || unixShown(path) || ")", r[3], r[4], r[5], r[6]))
   self~init:super(r[2], path)
   return
 halted:
@@ -4582,9 +4682,7 @@ halted:
 ::method options class
   use strict arg
   all = self~nOptions("UNIX", "IPv4")
-  do name over unixOutside()~makeArray(" ")
-    all[name] = .nil                         -- not a UnixServerSocket's (optionOutside)
-  end
+  call optionsWithout all, unixOutside()     -- not a UnixServerSocket's (optionOutside)
   all["SO_ERROR"] = .nil
   all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
@@ -4645,12 +4743,12 @@ halted:
     answer to a datagram leaves from the address the datagram came to (on
     every address, the system says which that was: P26). */
 ::method init
-  expose port closed peer receiveTimeout
+  expose port closed peer receiveTimeout sendTimeout
   signal on halt name halted
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
     use strict arg pointer
     self~nAdopt(pointer)
-    closed = .false; peer = .nil; receiveTimeout = .nil
+    closed = .false; peer = .nil; receiveTimeout = .nil; sendTimeout = .nil
     port = self~localPort
     r = self~nAddress("R")                   -- connected: its peer
     if r[1] == "OK" then peer = .array~of(r[2], r[3])
@@ -4663,7 +4761,7 @@ halted:
   if port < 0 | port > 65535 then
     raise syntax 88.907 array("port", 0, 65535, port)
   port = port + 0
-  closed = .false; peer = .nil; receiveTimeout = .nil
+  closed = .false; peer = .nil; receiveTimeout = .nil; sendTimeout = .nil
   r = self~nOpen(port, address, self~sharesPort, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
     r = self~nOpen(port, address, self~sharesPort, r[2])
@@ -4672,8 +4770,8 @@ halted:
     where = "port" port
     if address \== "" then where = address || "," where
     if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
-      raise syntax 48.3 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
-    raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+      raise syntax 48.3 additional (failureItems("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET"))
+    raise syntax 48.3 additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
   end
   if port == 0 then port = self~localPort
   return
@@ -4686,7 +4784,7 @@ halted:
 /** send(data, host, port): data as one datagram to host (a name or an
     address) and port. On a connected socket, send(data). */
 ::method send unguarded
-  expose peer
+  expose peer sendTimeout
   signal on halt name halted
   if peer == .nil then do
     use strict arg data, host, port
@@ -4703,10 +4801,15 @@ halted:
   end
   self~checkOpen
   data = data~string
-  if host == "" then r = self~nSend(data, host, port, -1)
-  else r = self~nSend(data, host, port, .Network~lookupLeft)
-  loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
-    r = self~nSend(data, host, port, r[2])
+  left = -1
+  if host \== "" then left = .Network~lookupLeft
+  limit = -1
+  if sendTimeout \== .nil then limit = sendTimeout
+  r = self~nSend(data, host, port, left, limit)
+  loop while r[1] == "LOOKUP" | r[1] == "AGAIN"
+    if r[1] == "LOOKUP" then left = r[2]     -- a name's lookup: see "Lookups" in oosockets.cpp
+    else limit = r[2]                        -- the buffer is full: see "HALT" there
+    r = self~nSend(data, host, port, left, limit)
   end
   if r[1] == "OK" then return
   self~raiseError(r, host, port)
@@ -4851,7 +4954,7 @@ halted:
     self~checkOpen
     r = self~nDetach
     if r[1] \== "OK" then
-      raise syntax 48.3 array("cannot detach:" r[2] "(port" port")", r[3], r[4], r[5], r[6])
+      raise syntax 48.3 additional (failureItems("cannot detach:" r[2] "(port" port")", r[3], r[4], r[5], r[6]))
     closed = .true
   finally
     self~leaveRead
@@ -4866,6 +4969,17 @@ halted:
   expose receiveTimeout
   use strict arg value
   receiveTimeout = checkTimeout(value, "UDPSocket~receiveTimeout=", "value")
+
+/** Seconds send may wait while the system's buffer for what is sent is full
+    (it empties at the network's pace, so this is rare and short); .nil, the
+    default: as long as it takes (HALT ends the wait). When they are over,
+    a SYNTAX condition, 48.3 "timed out", and the datagram is not sent.
+    0: not at all. (Rony's R2, 18/12/2026) */
+::attribute sendTimeout get unguarded
+::attribute sendTimeout set unguarded
+  expose sendTimeout
+  use strict arg value
+  sendTimeout = checkTimeout(value, "UDPSocket~sendTimeout=", "value")
 
 /** available: the size in bytes of the next datagram that waits, 0 if
     none does (an empty datagram is 0 too). Never waits; while a receive
@@ -4968,7 +5082,7 @@ halted:
 ::method checkOpen private unguarded
   expose closed port
   if closed then
-    raise syntax 48.3 array("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.3 additional (failureItems("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
 
 /** options (class method): as TCPSocket's, with the values of a new
     UDPSocket made without an address (a MulticastSocket's own). */
@@ -4977,8 +5091,8 @@ halted:
   shares = self == .MulticastSocket | self~isSubclassOf(.MulticastSocket)
   if shares then all = self~nOptions("MULTICAST", "IPv6")
   else all = self~nOptions("UDP", "IPv6")
+  call optionsWithout all, datagramOutside()
   all["SO_ERROR"] = .nil
-  all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
   all["SO_SNDTIMEO"] = 0
   all["SO_REUSEADDR"] = shares + 0
@@ -4990,11 +5104,11 @@ halted:
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
-  expose receiveTimeout
+  expose receiveTimeout sendTimeout
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("UDPSocket", name, set, receiveTimeout, "receiveTimeout")
-    when "SO_SNDTIMEO" then return optionMilliseconds("UDPSocket", name, set, .nil, "")
+    when "SO_SNDTIMEO" then return optionMilliseconds("UDPSocket", name, set, sendTimeout, "sendTimeout")
     when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse(self~optionWho, name, set, self~isA(.MulticastSocket) + 0)
     when "SO_LINGER" then return optionNoLinger("UDPSocket", set)
     when "SO_RCVBUF" then if set then do      -- a MulticastSocket's two sockets
@@ -5031,15 +5145,15 @@ halted:
   expose closed port peer
   use arg r, host, port2
   if closed then
-    raise syntax 48.3 array("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.3 additional (failureItems("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
   select
     when host \== "" then where = host || ", port" port2
     when peer \== .nil then where = peer[1] || ", port" peer[2]
     otherwise where = "port" port
   end
   if r[1] == "TIMEOUT" then                 -- a name's lookup: Network~lookupTimeout
-    raise syntax 48.3 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
-  raise syntax 48.3 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET"))
+  raise syntax 48.3 additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
 
 
 /*============================================================================*/
@@ -5098,7 +5212,7 @@ halted:
     raise syntax 88.927 array("replace", replace)
   r = self~nUnixOpen(unixName(path), unixAbstract(path), replace)
   if r[1] \== "OK" then
-    raise syntax 48.3 array(r[2] unixWhere(path), r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems(r[2] unixWhere(path), r[3], r[4], r[5], r[6]))
   self~init:super(r[2])
   if path == "" then path = self~localAddress  -- the system's choice
   return
@@ -5115,7 +5229,7 @@ halted:
   use strict arg
   r = self~nPair("DGRAM")
   if r[1] \== "OK" then
-    raise syntax 48.3 array(r[2] "(a pair of Unix domain datagram sockets)", r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems(r[2] "(a pair of Unix domain datagram sockets)", r[3], r[4], r[5], r[6]))
   return .array~of(self~new(r[2], ""), self~new(r[3], ""))
 
 ::method nPeer private unguarded external "LIBRARY oosockets unix_peer"
@@ -5184,7 +5298,7 @@ halted:
 /** Seconds send may wait while the receiver's queue is full; .nil, the
     default: as long as it takes (HALT ends the wait). When they are over,
     a SYNTAX condition, 48.3 "timed out", and the datagram is not sent.
-    0: not at all. A UDPSocket never waits there, and has none. */
+    0: not at all. */
 ::attribute sendTimeout get unguarded
 ::attribute sendTimeout set unguarded
   expose sendTimeout
@@ -5247,11 +5361,8 @@ halted:
 ::method options class
   use strict arg
   all = self~nOptions("UNIXDGRAM", "IPv4")
-  do name over unixOutside()~makeArray(" ")
-    all[name] = .nil
-  end
+  call optionsWithout all, unixOutside() datagramOutside()
   all["SO_ERROR"] = .nil
-  all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
   all["SO_SNDTIMEO"] = 0
   all["SO_REUSEADDR"] = 0
@@ -5287,7 +5398,7 @@ halted:
 ::method checkOpen private unguarded
   expose closed
   if closed then
-    raise syntax 48.3 array("the Unix datagram socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET")
+    raise syntax 48.3 additional (failureItems("the Unix datagram socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET"))
 
 -- 48.3 for a failure: where is the path it was about, the connected peer's,
 -- or this socket's own.
@@ -5301,11 +5412,11 @@ halted:
     -- bigger than the receiver's whole buffer (P16's (e)); they cannot be
     -- told apart.
     if r[2] == "ENOBUFS" then
-      raise syntax 48.3 array("timed out: the receiver's queue stayed full, or the datagram of" r[3] -
-        "bytes is bigger than its buffer" where, "ETIMEDOUT", 0, "", "SOCKET")
-    raise syntax 48.3 array("timed out" where, "ETIMEDOUT", 0, "", "SOCKET")
+      raise syntax 48.3 additional (failureItems("timed out: the receiver's queue stayed full, or the datagram of" r[3] -
+        "bytes is bigger than its buffer" where, "ETIMEDOUT", 0, "", "SOCKET"))
+    raise syntax 48.3 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "SOCKET"))
   end
-  raise syntax 48.3 array(r[2] where, r[3], r[4], r[5], r[6])
+  raise syntax 48.3 additional (failureItems(r[2] where, r[3], r[4], r[5], r[6]))
 
 -- "(path)" for messages; a socket without a path names itself.
 ::routine unixWhere
@@ -5485,9 +5596,10 @@ halted:
   return "DTLSSocket"
 
 ::method init
-  expose host port closed receiveTimeout accepted peerDers peerChain
+  expose host port closed receiveTimeout sendTimeout accepted peerDers peerChain
   signal on halt name halted
-  closed = .false; receiveTimeout = .nil; accepted = .false
+  closed = .false; receiveTimeout = .nil; sendTimeout = .nil; accepted = .false
+  localAddress = ""; localPort = 0
   peerDers = .nil; peerChain = .nil
   if arg() == 1, arg(1)~isA(.Pointer) then do  -- from DTLSServerSocket~accept
     accepted = .true
@@ -5504,11 +5616,15 @@ halted:
     port = ""
   end
   else do
-    use strict arg host, port, options = .nil, connectTimeout = .nil
+    use strict arg host, port, options = .nil, connectTimeout = .nil, localAddress = "", localPort = 0
     host = host~string
     if host == "" then
       raise syntax 88.908 array("host")
     port = checkPort(port, "DTLSSocket~new")
+    -- The client's own end, as TCPSocket~new's: "" (or .nil) any address,
+    -- 0 (or .nil) a port of the system's choice (Rony's R2).
+    localAddress = checkLocalAddress(localAddress)
+    localPort = checkLocalPort(localPort)
   end
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
@@ -5522,15 +5638,15 @@ halted:
   -- The host's lookup, within the timeout, or, without one, within
   -- Network~lookupTimeout: see "Lookups" in oosockets.cpp
   if timeout >= 0 then do
-    r = self~nConnect(host, port, settings, timeout, -1, handle)
+    r = self~nConnect(host, port, settings, timeout, -1, handle, localAddress, localPort)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, r[2], -1, handle)
+      r = self~nConnect(host, port, settings, r[2], -1, handle, localAddress, localPort)
     end
   end
   else do
-    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft, handle)
+    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft, handle, localAddress, localPort)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, -1, r[2], handle)
+      r = self~nConnect(host, port, settings, -1, r[2], handle, localAddress, localPort)
     end
   end
   if r[1] == "WRONG" then do
@@ -5555,12 +5671,12 @@ halted:
     -- TLSOptions~pin, as a TLSSocket's
     if options~pinned(self~nPeerCertificates) then return
     self~nClose; closed = .true
-    raise syntax 48.4 array("certificate is not one of those pinned" where, "", 0, "", "TLS")
+    raise syntax 48.4 additional (failureItems("certificate is not one of those pinned" where, "", 0, "", "TLS"))
   end
   self~nClose; closed = .true
   if r[1] == "TIMEOUT" then
-    raise syntax 48.4 array("timed out" where, "ETIMEDOUT", 0, "", "TLS")
-  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
+    raise syntax 48.4 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "TLS"))
+  raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
 halted:
   raise propagate
 
@@ -5599,7 +5715,7 @@ halted:
     handshake to end, at most receiveTimeout; a failed handshake is a
     SYNTAX condition, 48.4, there. */
 ::method send unguarded
-  expose receiveTimeout
+  expose receiveTimeout sendTimeout
   signal on halt name halted
   use strict arg data
   self~checkOpen
@@ -5607,11 +5723,17 @@ halted:
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   data = data~string
-  r = self~nSend(data, timeout)
-  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
-    r = self~nSend(data, r[2])
+  limit = -1
+  if sendTimeout \== .nil then limit = sendTimeout
+  r = self~nSend(data, timeout, limit)
+  loop while r[1] == "AGAIN" | r[1] == "FULL"  -- see "HALT" in oosockets.cpp
+    if r[1] == "AGAIN" then timeout = r[2]   -- the handshake goes on
+    else limit = r[2]                        -- the system's buffer is full
+    r = self~nSend(data, timeout, limit)
   end
   if r[1] == "OK" then return
+  if r[1] == "FULLTIMEOUT" then
+    self~raiseError(.array~of("ERROR", "timed out", "ETIMEDOUT", 0, "", "SOCKET"))
   if r[1] == "TIMEOUT" then
     self~raiseError(.array~of("ERROR", "handshake failed: timed out", "ETIMEDOUT", 0, "", "TLS"))
   self~raiseError(r)
@@ -5681,6 +5803,16 @@ halted:
   expose receiveTimeout
   use strict arg value
   receiveTimeout = checkTimeout(value, "DTLSSocket~receiveTimeout=", "value")
+
+/** Seconds send may wait while the system's buffer for what is sent is
+    full; .nil, the default: as long as it takes. When they are over, a
+    SYNTAX condition, 48.4 "timed out", and the datagram is not sent (see
+    UDPSocket~sendTimeout). */
+::attribute sendTimeout get unguarded
+::attribute sendTimeout set unguarded
+  expose sendTimeout
+  use strict arg value
+  sendTimeout = checkTimeout(value, "DTLSSocket~sendTimeout=", "value")
 
 /** The size in bytes of the system's buffer for the datagrams that arrive
     and are not received yet (SO_RCVBUF), and for what is sent (SO_SNDBUF):
@@ -5932,7 +6064,7 @@ halted:
 ::method checkOpen private unguarded
   expose closed host port
   if closed then
-    raise syntax 48.4 array("the DTLS socket is closed (" || host || ", port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("the DTLS socket is closed (" || host || ", port" port")", "EBADF", 0, "", "SOCKET"))
 
 -- 48.4 for a failure: "TLS error:", also when the socket failed (Rony,
 -- 29/10/2026); additional[5] says which, "SOCKET" or "TLS".
@@ -5941,7 +6073,7 @@ halted:
   use arg r
   self~checkOpen
   where = "(" || host || ", port" port")"
-  raise syntax 48.4 additional (withMore(.array~of(r[2] where, r[3], r[4], r[5], r[6]), r))
+  raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
 
 -- An accepted DTLSSocket has no options of its own (Rony's R10).
 ::method optionsHere private unguarded
@@ -5955,8 +6087,8 @@ halted:
 ::method options class
   use strict arg
   all = self~nOptions("UDP", "IPv4")
+  call optionsWithout all, datagramOutside()
   all["SO_ERROR"] = .nil
-  all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
   all["SO_SNDTIMEO"] = 0
   all["SO_REUSEADDR"] = 0
@@ -5968,11 +6100,11 @@ halted:
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
-  expose receiveTimeout
+  expose receiveTimeout sendTimeout
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("DTLSSocket", name, set, receiveTimeout, "receiveTimeout")
-    when "SO_SNDTIMEO" then return optionMilliseconds("DTLSSocket", name, set, .nil, "")
+    when "SO_SNDTIMEO" then return optionMilliseconds("DTLSSocket", name, set, sendTimeout, "sendTimeout")
     when "SO_REUSEADDR", "SO_REUSEPORT" then return optionReuse("DTLSSocket", name, set, 0)
     when "SO_LINGER" then return optionNoLinger("DTLSSocket", set)
     when "SO_RCVBUF" then if set then do
@@ -6065,14 +6197,14 @@ halted:
   end
   if r[1] \== "OK", handle \== "" then do
     closed = .true
-    raise syntax 48.4 array(r[2] "(handle" handle")", r[3], r[4], r[5], r[6])
+    raise syntax 48.4 additional (failureItems(r[2] "(handle" handle")", r[3], r[4], r[5], r[6]))
   end
   if r[1] \== "OK" then do
     where = "port" port
     if address \== "" then where = address || "," where
     if r[1] == "TIMEOUT" then               -- Network~lookupTimeout
-      raise syntax 48.4 array("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET")
-    raise syntax 48.4 array(r[2] "(" || where || ")", r[3], r[4], r[5], r[6])
+      raise syntax 48.4 additional (failureItems("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET"))
+    raise syntax 48.4 additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
   end
   if port == 0 then port = self~localPort
   return
@@ -6115,7 +6247,7 @@ halted:
   expose port closed acceptTimeout options
   signal on halt name halted
   if closed then
-    raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
   options~stapleTick
   self~renew
   timeout = acceptTimeout
@@ -6139,9 +6271,9 @@ halted:
     end
     when r[1] == "TIMEOUT" then return .nil
     when closed then
-      raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+      raise syntax 48.4 additional (failureItems("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
     otherwise
-      raise syntax 48.4 array(r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6])
+      raise syntax 48.4 additional (failureItems(r[2] "(accepting on port" port")", r[3], r[4], r[5], r[6]))
   end
   return
 halted:
@@ -6231,18 +6363,18 @@ halted:
   expose port closed
   use arg which, bytes
   if closed then
-    raise syntax 48.4 array("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET")
+    raise syntax 48.4 additional (failureItems("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
-    raise syntax 48.4 array(r[2] "(port" port")", r[3], r[4], r[5], r[6])
+    raise syntax 48.4 additional (failureItems(r[2] "(port" port")", r[3], r[4], r[5], r[6]))
 
 /** options (class method): as TCPSocket's, with the values of a new
     DTLSServerSocket made without an address. */
 ::method options class
   use strict arg
   all = self~nOptions("UDP", "IPv6")
+  call optionsWithout all, datagramOutside()
   all["SO_ERROR"] = .nil
-  all["SO_LINGER"] = "0 0"
   all["SO_RCVTIMEO"] = 0
   all["SO_SNDTIMEO"] = 0
   all["SO_REUSEADDR"] = 0
@@ -6570,7 +6702,7 @@ halted:
       select
         when a[1] == "OK" then return a[2]
         when a[1] == "NXDOMAIN" then
-          raise syntax 48.3 array("name not found ("name")", "NXDOMAIN", 3, "", "DNS")
+          raise syntax 48.3 additional (failureItems("name not found ("name")", "NXDOMAIN", 3, "", "DNS"))
         otherwise last = a
       end
     end
@@ -6578,10 +6710,10 @@ halted:
   if left >= 0, (.DateTime~new - started)~totalSeconds >= left then last = .nil
   if last == .nil then last = .array~of("TIMEOUT")
   if last[1] == "TIMEOUT" then
-    raise syntax 48.3 array("timed out ("name")", "ETIMEDOUT", 0, "", "DNS")
+    raise syntax 48.3 additional (failureItems("timed out ("name")", "ETIMEDOUT", 0, "", "DNS"))
   if last[1] == "ERROR" then                -- the socket's own, which says the server
-    raise syntax 48.3 array(last[2], last[3], last[4], last[5], last[6])
-  raise syntax 48.3 array(dnsErrorText(last[1]) "("name")", last[1], last[2], "", "DNS")
+    raise syntax 48.3 additional (failureItems(last[2], last[3], last[4], last[5], last[6]))
+  raise syntax 48.3 additional (failureItems(dnsErrorText(last[1]) "("name")", last[1], last[2], "", "DNS"))
 halted:
   raise propagate
 
@@ -6618,8 +6750,8 @@ halted:
 ::method raiseLookup class private unguarded
   use arg r, what
   if r[1] == "TIMEOUT" then
-    raise syntax 48.3 array("timed out ("what")", "ETIMEDOUT", 0, "", "SOCKET")
-  raise syntax 48.3 array(r[2] "("what")", r[3], r[4], r[5], r[6])
+    raise syntax 48.3 additional (failureItems("timed out ("what")", "ETIMEDOUT", 0, "", "SOCKET"))
+  raise syntax 48.3 additional (failureItems(r[2] "("what")", r[3], r[4], r[5], r[6]))
 
 ::method nPoll class private unguarded external "LIBRARY oosockets sockets_poll"
 
@@ -6652,9 +6784,12 @@ halted:
     raise syntax 88.917 array("sockets", "must be an array or another collection; found" sockets)
   list = sockets~makeArray
   timeout = checkTimeout(timeout, who, "timeout")
-  mode = mode~string~upper
+  -- A word, of which the first letter counts, as in Rexx's own functions
+  -- (Rony's R1, 18/12/2026).
+  given = mode~string
+  mode = given~left(1)~upper
   if \.array~of("R", "L", "W", "U")~hasItem(mode) then
-    raise syntax 88.916 array("mode", '"R", "L", "W", "U"', mode)
+    raise syntax 88.916 array("mode", '"Read", "Line", "Write", "Urgent"', given)
   kinds = ""
   do i = 1 to list~items
     o = list[i]
@@ -6720,7 +6855,7 @@ halted:
         end
       end
       otherwise
-        raise syntax 48.3 array(r[2] "(" || who || ")", r[3], r[4], r[5], r[6])
+        raise syntax 48.3 additional (failureItems(r[2] "(" || who || ")", r[3], r[4], r[5], r[6]))
     end
     ready = .array~new
     do i = 1 to list~items
@@ -6824,13 +6959,13 @@ halted:
   if sender == .nil then
     raise syntax 88.938 array(name, "a Datagram that no UnixDatagramSocket received", "a Datagram a UnixDatagramSocket received")
   if sender[3] \= 0 then
-    raise syntax 48.3 array("this system does not tell a datagram's sender", "EOPNOTSUPP", sender[3], "", "SOCKET")
+    raise syntax 48.3 additional (failureItems("this system does not tell a datagram's sender", "EOPNOTSUPP", sender[3], "", "SOCKET"))
   if what == "P" then value = sender[1]
   else value = sender[2]
   if value == "" then do
     if what == "P" then thing = "process"
     else thing = "user"
-    raise syntax 48.3 array("the sender's" thing "did not come with this datagram", "EOPNOTSUPP", 0, "", "SOCKET")
+    raise syntax 48.3 additional (failureItems("the sender's" thing "did not come with this datagram", "EOPNOTSUPP", 0, "", "SOCKET"))
   end
   if what == "U" then return .Datagram~nUserName(value)
   return value
@@ -7749,6 +7884,34 @@ halted:
 
 -- A result's items after the sixth (a revoked certificate's: subject,
 -- serial, reason, date, place in the chain), added to an additional array.
+-- The additional items of a 48.3 or a 48.4: the five given (the text, the
+-- error's name, its number, the system's text, the layer), and the kind of
+-- failure (Rony's R7, 18/12/2026), one of a few words, the same on every
+-- system, for a program that tries again after some failures and not after
+-- others. From the error's name and, for a certificate, also our own text
+-- (a pin has no name, a server's handshake always the name "TLS").
+::routine failureItems
+  use arg text, name, number, system, layer
+  return .array~of(text, name, number, system, layer, failureKind(text~string, name~string~upper, layer))
+
+::routine failureKind
+  use arg text, name, layer
+  select
+    when name == "ETIMEDOUT" then return "TIMEOUT"
+    when name == "ECONNREFUSED" then return "REFUSED"
+    when name == "EHOSTUNREACH" | name == "ENETUNREACH" then return "UNREACHABLE"
+    when layer == "DNS" | name~startsWith("EAI_") then return "NAME"
+    when name == "EACCES" | name == "EPERM" then return "PERMISSION"
+    when "EPIPE ECONNRESET ECONNABORTED ENOTCONN EBADF ENOTSOCK EOF"~wordPos(name) > 0 then return "CLOSED"
+    when text~startsWith("cannot use") then return "OTHER"    -- a file of the program's
+    when text~pos("certificate has been revoked") > 0 then return "REVOKED"
+    when text~pos("certificate is ") > 0 | text~pos("certificate has expired") > 0 | text~pos("certificate does not match") > 0 -
+       | text~pos("sent no certificate") > 0 | text~pos("sent no OCSP response") > 0 then return "CERTIFICATE"
+    when name~startsWith("X509_V_ERR") | name~startsWith("CERT_") | name~startsWith("ERRSEC") -
+       | name == "CRL" | name~startsWith("OCSP") | name == "REVOCATION_UNKNOWN" then return "CERTIFICATE"
+    otherwise return "OTHER"
+  end
+
 ::routine withMore
   use arg a, r
   do i = 7 to r~items
@@ -7776,7 +7939,7 @@ halted:
   use arg options, where
   if options == .nil then return
   if \options~staples then return
-  raise syntax 48.4 array("a client cannot staple an OCSP response: OpenSSL and Schannel send none for a client's certificate" where, "", 0, "", "TLS")
+  raise syntax 48.4 additional (failureItems("a client cannot staple an OCSP response: OpenSSL and Schannel send none for a client's certificate" where, "", 0, "", "TLS"))
 
 -- OOSOCKETS_TEST_STAPLE_REFRESH: the seconds until a response to staple is
 -- fetched again (the tests); .nil if not set, and in a build without the
@@ -8216,6 +8379,35 @@ halted:
 
 -- The names of option that are TCP's and IP's, not a Unix domain socket's
 -- (P16).
+-- A client's own end (P7): "" for .nil, 0 for .nil.
+::routine checkLocalAddress
+  use arg localAddress
+  if localAddress == .nil then return ""
+  return localAddress~string
+
+::routine checkLocalPort
+  use arg localPort
+  if localPort == .nil then return 0
+  localPort = localPort~string
+  if \localPort~dataType("W") then
+    raise syntax 88.903 array("localPort", localPort)
+  if localPort < 0 | localPort > 65535 then
+    raise syntax 88.907 array("localPort", 0, 65535, localPort)
+  return localPort + 0
+
+-- The names of option that a datagram socket has nothing of: TCP's, and
+-- those of a stream's connection.
+::routine datagramOutside
+  return "TCP_NODELAY TCP_KEEPIDLE TCP_KEEPINTVL TCP_KEEPCNT SO_KEEPALIVE SO_OOBINLINE SO_LINGER"
+
+-- Takes names (blank-delimited) out of a table of options.
+::routine optionsWithout
+  use arg all, names
+  do name over names~makeArray(" ")
+    all~remove(name)
+  end
+  return
+
 ::routine unixOutside
   return "TCP_NODELAY TCP_KEEPIDLE TCP_KEEPINTVL TCP_KEEPCNT SO_KEEPALIVE SO_OOBINLINE" -
          "IP_TOS IP_TTL IPV6_TCLASS IPV6_UNICAST_HOPS IPV6_V6ONLY SO_BROADCAST SO_DONTROUTE SO_USELOOPBACK"
@@ -8301,7 +8493,7 @@ halted:
   if r[1] == "OK" then return
   if r[1] == "WRONG" then
     raise syntax 88.917 array("handle", "must be" wanted"; found" r[2] "(handle" handle")")
-  raise syntax 48.3 array(r[2] "(handle" handle")", r[3], r[4], r[5], r[6])
+  raise syntax 48.3 additional (failureItems(r[2] "(handle" handle")", r[3], r[4], r[5], r[6]))
 
 ::routine errorCode
   use arg o

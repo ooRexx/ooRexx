@@ -307,7 +307,7 @@ static bool osslLoad(std::string &why)
         // In a directory: OOSOCKETS_OPENSSL's, or oosockets.dll's.
         std::wstring dir = osslOwnDirectory();
         reason = "OpenSSL 3 or later not found; put " + osslDll("libssl", 3) + " and " + osslDll("libcrypto", 3) +
-                 " (or those of a later OpenSSL) next to oosockets.dll";
+                 " (or those of a later OpenSSL) next to oosockets.dll, or name their directory in OOSOCKETS_OPENSSL";
         if (own)
         {
             const wchar_t *wenv = _wgetenv(L"OOSOCKETS_OPENSSL");

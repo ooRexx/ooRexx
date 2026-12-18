@@ -10988,17 +10988,18 @@ static int familyError()
 
 // P7: binds an attempt's socket to the client's local address and port, if
 // any was given. 0, or the system's error.
-static int bindLocal(Sock *s, sock_t fd, int family)
+static int bindLocalTo(const struct sockaddr_storage &local, int localFamily, int localPort, sock_t fd, int family,
+                       bool stream)
 {
-    if (s->localFamily == 0 && s->localPort == 0)
+    if (localFamily == 0 && localPort == 0)
     {
         return 0;
     }
     struct sockaddr_storage ss;
     socklen_type len;
-    if (s->localFamily != 0)
+    if (localFamily != 0)
     {
-        ss = s->local;
+        ss = local;
     }
     else
     {
@@ -11007,25 +11008,31 @@ static int bindLocal(Sock *s, sock_t fd, int family)
     }
     if (family == AF_INET)
     {
-        ((struct sockaddr_in *)&ss)->sin_port = htons((unsigned short)s->localPort);
+        ((struct sockaddr_in *)&ss)->sin_port = htons((unsigned short)localPort);
         len = sizeof(struct sockaddr_in);
     }
     else
     {
-        ((struct sockaddr_in6 *)&ss)->sin6_port = htons((unsigned short)s->localPort);
+        ((struct sockaddr_in6 *)&ss)->sin6_port = htons((unsigned short)localPort);
         len = sizeof(struct sockaddr_in6);
     }
 #ifndef _WIN32
     // A port given: one still in TIME_WAIT from an earlier connection may be
     // used again (Rony's P7). Not on Windows, where SO_REUSEADDR would let
     // the socket take a port another socket is bound to.
-    if (s->localPort != 0)
+    if (stream && localPort != 0)            // a UDP socket would share a taken port
     {
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
     }
 #endif
+    (void)stream;
     return bind(fd, (const struct sockaddr *)&ss, len) == 0 ? 0 : lastError();
+}
+
+static int bindLocal(Sock *s, sock_t fd, int family)
+{
+    return bindLocalTo(s->local, s->localFamily, s->localPort, fd, family, true);
 }
 
 // How far a failed attempt got: a host answered (3), no answer in time
@@ -14964,9 +14971,37 @@ static size_t maxDatagram(const struct sockaddr *to)
     return 65507;
 }
 
+// The system's buffer for what a datagram socket sends is full: waits until
+// it has room, at most until the deadline or the end of the slice. 1: try
+// again; 0: the time is over; 2: the slice is; -1: an error, in *err.
+// test: there is never room (OOSOCKETS_TEST_SEND_FULL, test builds only).
+static int sendBufferFull(sock_t fd, bool test, bool hasDeadline, Clock::time_point deadline,
+                          Clock::time_point sliceEnd, int *err)
+{
+    Clock::time_point now = Clock::now();
+    if (hasDeadline && now >= deadline)
+    {
+        return 0;
+    }
+    if (now >= sliceEnd)
+    {
+        return 2;
+    }
+    Clock::time_point until = hasDeadline && deadline < sliceEnd ? deadline : sliceEnd;
+    if (test)
+    {
+        std::this_thread::sleep_until(until);
+        return 1;
+    }
+    return waitFor(fd, POLLOUT, true, until, err) < 0 ? -1 : 1;
+}
+
 // nSend(data, host, port): one datagram; host "" on a connected socket.
-RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CSTRING, host, CSTRING, port,
-            double, left)
+// left: the seconds a lookup may still take; limit: those that send may wait
+// while the system's buffer is full (sendTimeout; < 0: as long as it takes):
+// "AGAIN" and the seconds left of them (called again, for HALT), "TIMEOUT".
+RexxMethod6(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CSTRING, host, CSTRING, port,
+            double, left, double, limit)
 {
     Sock *s = (Sock *)cself;
     if (s == nullptr || s->fd == BAD_SOCKET)
@@ -15045,8 +15080,21 @@ RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
             from = it->second.dest;
         }
     }
+    bool hasDeadline = limit >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? limit : 0);
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
     for (;;)
     {
+        if (testMs("OOSOCKETS_TEST_SEND_FULL") > 0)
+        {
+            int st = sendBufferFull(out, true, hasDeadline, deadline, sliceEnd, nullptr);
+            if (st != 1)
+            {
+                return st == 0 ? statusResult(context, "TIMEOUT")
+                               : statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            }
+            continue;
+        }
         long n = host[0] != '\0'
                  ? sendFrom(out, p, size, SEND_FLAGS, (struct sockaddr *)&to, toLen, &from)
                  : (long)send(out, p, (int)size, SEND_FLAGS);
@@ -15063,9 +15111,18 @@ RexxMethod5(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
         {
             // The send buffer is full: it empties at the network's pace.
             int err = 0;
-            if (waitFor(out, POLLOUT, false, Clock::now(), &err) < 0)
+            int st = sendBufferFull(out, false, hasDeadline, deadline, sliceEnd, &err);
+            if (st < 0)
             {
-                return errorResult(context, err);
+                return s->closing ? closedResult(context) : errorResult(context, err);
+            }
+            if (st == 0)
+            {
+                return statusResult(context, "TIMEOUT");
+            }
+            if (st == 2)
+            {
+                return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
             }
             continue;
         }
@@ -18898,8 +18955,10 @@ static bool boundToEvery(sock_t fd)
 // handle (P13): "" or an adopted socket's (UDP, connected): no lookup and
 // no socket of its own; host is then only the name the certificate must
 // have. "WRONG" and what the socket is, if it is not one.
-RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
-            double, timeout, double, lookupLeft, CSTRING, handle)
+// localAddress ("": any) and localPort (0: the system's choice): this end's,
+// as socket_connect's.
+RexxMethod8(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
+            double, timeout, double, lookupLeft, CSTRING, handle, CSTRING, localAddress, int, localPort)
 {
     sock_t adopted = BAD_SOCKET;
     if (handle[0] != '\0')
@@ -18989,6 +19048,35 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     {
         return lookupAgain(context, hasLookupDeadline, lookupDeadline);
     }
+    // This end's address, looked up the same way (a kept answer, so that the
+    // host's is not asked again: see "Lookups")
+    struct sockaddr_storage local;
+    memset(&local, 0, sizeof(local));
+    int localFamily = 0;
+    if (adopted == BAD_SOCKET && *localAddress != '\0')
+    {
+        std::shared_ptr<Lookup> mine;
+        int st = lookupStep(addressQuestion(localAddress, nullptr, SOCK_DGRAM, IPPROTO_UDP, AI_PASSIVE), true,
+                            hasLookupDeadline, lookupDeadline, mine);
+        if (st == 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (st == 2)
+        {
+            return lookupAgain(context, hasLookupDeadline, lookupDeadline);
+        }
+        if (mine->rc != 0 || mine->found.empty())
+        {
+            RexxArrayObject r = gaiErrorResult(context, mine->rc != 0 ? mine->rc : EAI_NONAME);
+            std::string text = std::string("local address ") + localAddress + ": "
+                + context->ObjectToStringValue(context->ArrayAt(r, 2));
+            context->ArrayPut(r, context->String(text.c_str(), text.size()), 2);
+            return r;
+        }
+        memcpy(&local, &mine->found[0].addr, mine->found[0].len);
+        localFamily = mine->found[0].family;
+    }
     // The client's own certificate, before anything is sent
     SSL_CTX *clientCtx = nullptr;
     if (!bySchannel)
@@ -19039,10 +19127,16 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     const Found *pick = nullptr;
     for (const Found &ai : list->found)
     {
-        if (pick == nullptr && ai.family == AF_INET)
+        if (pick == nullptr && ai.family == (localFamily != 0 ? localFamily : AF_INET))
         {
             pick = &ai;
         }
+    }
+    if (pick == nullptr && localFamily != 0)     // no address of the local one's family
+    {
+        RexxArrayObject r = errorResult(context, familyError());
+        context->ArrayPut(r, context->String("SOCKET"), 1);
+        return r;
     }
     if (pick == nullptr)
     {
@@ -19053,7 +19147,13 @@ RexxMethod6(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     if (fd != BAD_SOCKET)
     {
         prepareSocket(fd);
-        if (connect(fd, (const struct sockaddr *)&pick->addr, pick->len) != 0)
+        err = bindLocalTo(local, localFamily, localPort, fd, pick->family, false);
+        if (err != 0)
+        {
+            closesock(fd);
+            fd = BAD_SOCKET;
+        }
+        else if (connect(fd, (const struct sockaddr *)&pick->addr, pick->len) != 0)
         {
             err = lastError();
             closesock(fd);
@@ -19381,7 +19481,9 @@ RexxMethod1(RexxObjectPtr, dtls_adopt, POINTER, p)
 // accepted client's handshake goes on, "AGAIN" and the seconds left (it
 // waits for it, timeout < 0: as long as it takes), or "TIMEOUT"; or an
 // error.
-RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, double, timeout)
+// While the system's buffer is full, "FULL" and the seconds left of limit
+// (sendTimeout; < 0: as long as it takes), or "FULLTIMEOUT".
+RexxMethod4(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, double, timeout, double, limit)
 {
     DtlsHandle *h = handleOf(cself);
     if (h == nullptr || h->conn == nullptr)
@@ -19426,6 +19528,43 @@ RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
     {
         return connResult(context, c);
     }
+    bool limited = limit >= 0;
+    Clock::time_point fullEnd = deadlineFrom(limited ? limit : 0);
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
+    // Called when the system's buffer is full: nullptr when the datagram can
+    // be tried again (DTLS drops a record that could not be sent: it is made
+    // anew), else what the method returns. The endpoint is not held meanwhile.
+    auto full = [&](bool test) -> RexxArrayObject
+    {
+        sock_t fd = ep->fd;
+        int err = 0;
+        lk.unlock();
+        int st = sendBufferFull(fd, test, limited, fullEnd, sliceEnd, &err);
+        lk.lock();
+        if (ep->closing || ep->fd == BAD_SOCKET)
+        {
+            return closedResult(context);
+        }
+        if (c->state != DtlsConn::OPEN)
+        {
+            return connResult(context, c);
+        }
+        switch (st)
+        {
+            case 1:  return NULLOBJECT;
+            case 0:  return statusResult(context, "FULLTIMEOUT");
+            case 2:  return statusResult(context, "FULL", context->DoubleToObject(secondsLeft(limited, fullEnd)));
+            default: return errorResult(context, err);
+        }
+    };
+    while (testMs("OOSOCKETS_TEST_SEND_FULL") > 0)
+    {
+        RexxArrayObject r = full(true);
+        if (r != NULLOBJECT)
+        {
+            return r;
+        }
+    }
 #ifdef _WIN32
     if (c->sch != nullptr)
     {
@@ -19452,10 +19591,19 @@ RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
         {
             return secResult(context, st, "", "TLS");
         }
-        int n = send(ep->fd, rec.data(), (int)(b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer), 0);
-        if (n < 0)
+        int n;
+        while ((n = send(ep->fd, rec.data(), (int)(b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer), 0)) < 0)
         {
             int e = lastError();
+            if (wouldBlock(e))
+            {
+                RexxArrayObject r = full(false);
+                if (r != NULLOBJECT)
+                {
+                    return r;
+                }
+                continue;
+            }
             return errorResult(context, e == WSAECONNRESET ? WSAECONNREFUSED : e);   // the connection goes on
         }
         return statusResult(context, "OK");
@@ -19469,20 +19617,32 @@ RexxMethod3(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
         return errorResult(context, EMSGSIZE);
 #endif
     }
-    ERR_clear_error();
-    c->ioError = 0;
-    size_t sent = 0;
-    int rc = SSL_write_ex(c->ssl, context->StringData(data), size, &sent);
-    if (rc == 1)
+    for (;;)
     {
-        return statusResult(context, "OK");
+        ERR_clear_error();
+        c->ioError = 0;
+        size_t sent = 0;
+        int rc = SSL_write_ex(c->ssl, context->StringData(data), size, &sent);
+        if (rc == 1)
+        {
+            return statusResult(context, "OK");
+        }
+        TlsOutcome o = dtlsOutcome(c, rc);
+        if (o.socketError != 0 && wouldBlock(o.socketError))
+        {
+            RexxArrayObject r = full(false);
+            if (r != NULLOBJECT)
+            {
+                return r;
+            }
+            continue;
+        }
+        if (o.status == TLS_SOCKET_ERROR)
+        {
+            return errorResult(context, o.socketError);     // the connection goes on
+        }
+        return tlsIoResult(context, o);
     }
-    TlsOutcome o = dtlsOutcome(c, rc);
-    if (o.status == TLS_SOCKET_ERROR)
-    {
-        return errorResult(context, o.socketError);     // the connection goes on
-    }
-    return tlsIoResult(context, o);
 }
 
 // nHandshake(timeout): waits for the handshake to end, as the first send
