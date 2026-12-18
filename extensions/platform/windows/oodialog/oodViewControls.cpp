@@ -320,20 +320,20 @@ void sysTime2dt(RexxThreadContext *c, SYSTEMTIME *sysTime, RexxObjectPtr *dateTi
         switch ( part )
         {
             case dtDate :
-                _snprintf(buf, sizeof(buf), "%hu%02hu%02hu", sysTime->wYear, sysTime->wMonth, sysTime->wDay);
+                snprintf(buf, sizeof(buf), "%hu%02hu%02hu", sysTime->wYear, sysTime->wMonth, sysTime->wDay);
                 *dateTime = c->SendMessage1(dtClass, "FROMSTANDARDDATE", c->String(buf));
                 break;
 
             case dtTime :
-                _snprintf(buf, sizeof(buf), "%02hu:%02hu:%02hu.%03hu000",
-                          sysTime->wHour, sysTime->wMinute, sysTime->wSecond, sysTime->wMilliseconds);
+                snprintf(buf, sizeof(buf), "%02hu:%02hu:%02hu.%03hu000",
+                         sysTime->wHour, sysTime->wMinute, sysTime->wSecond, sysTime->wMilliseconds);
                 *dateTime = c->SendMessage1(dtClass, "FROMLONGTIME", c->String(buf));
                 break;
 
             case dtFull :
-                _snprintf(buf, sizeof(buf), "%hu-%02hu-%02huT%02hu:%02hu:%02hu.%03hu000",
-                          sysTime->wYear, sysTime->wMonth, sysTime->wDay,
-                          sysTime->wHour, sysTime->wMinute, sysTime->wSecond, sysTime->wMilliseconds);
+                snprintf(buf, sizeof(buf), "%hu-%02hu-%02huT%02hu:%02hu:%02hu.%03hu000",
+                         sysTime->wYear, sysTime->wMonth, sysTime->wDay,
+                         sysTime->wHour, sysTime->wMinute, sysTime->wSecond, sysTime->wMilliseconds);
                 *dateTime = c->SendMessage1(dtClass, "FROMISODATE", c->String(buf));
                 break;
         }

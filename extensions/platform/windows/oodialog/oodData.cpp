@@ -217,8 +217,10 @@ static bool getMultiListBoxSelections(HWND hDlg, uint32_t id, char * data)
 
     data[0] = '\0';
 
-    // 1500 elements should not be a problem because the data buffer size is 8
-    // KB and 1500 times approximately 5 Bytes is less than 8 KB.
+    // The data buffer size is DATA_BUFFER, 8 KB.  This is enough for 1500 items,
+    // unless their numbers are very large.  The items that do not fit are left
+    // out.
+    size_t used = 0;
     LRESULT result = SendDlgItemMessage(hDlg, id, LB_GETSELITEMS, 1500, (LPARAM)sel);
     if ( result == LB_ERR )
     {
@@ -226,8 +228,15 @@ static bool getMultiListBoxSelections(HWND hDlg, uint32_t id, char * data)
     }
     for ( LRESULT j = 0; j < result; j++ )
     {
-        strcat(data, itoa(sel[j]+1, buffer, 10));
-        strcat(data, " ");
+        size_t len = strlen(itoa(sel[j]+1, buffer, 10));
+        if ( used + len + 2 > DATA_BUFFER )
+        {
+            break;
+        }
+        memcpy(data + used, buffer, len);
+        used += len;
+        data[used++] = ' ';
+        data[used]   = '\0';
     }
     return true;
 }

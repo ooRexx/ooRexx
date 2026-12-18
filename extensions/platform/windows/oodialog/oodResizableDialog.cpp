@@ -113,8 +113,8 @@ inline void setResizableDlgStyle(HWND hDlg)
 static void raiseInvalidPinToIDException(RexxThreadContext *c, uint32_t pinToID, uint32_t ctrlID)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The resource ID (%d) for the pin to window edge of control ID (%d) is not valid",
-              pinToID, ctrlID);
+    snprintf(buf, sizeof(buf), "The resource ID (%d) for the pin to window edge of control ID (%d) is not valid",
+             pinToID, ctrlID);
     executionErrorException(c, buf);
 }
 
@@ -139,8 +139,8 @@ static void raiseInvalidPinToIDException(RexxThreadContext *c, uint32_t pinToID,
 static void raiseInvalidDefaultPinToIDException(RexxThreadContext *c, uint32_t pinToID)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The resource ID (%d) for the default pin to window edge is not valid, it is not in the table",
-              pinToID);
+    snprintf(buf, sizeof(buf), "The resource ID (%d) for the default pin to window edge is not valid, it is not in the table",
+             pinToID);
     executionErrorException(c, buf);
 }
 
@@ -157,7 +157,7 @@ static void raiseInvalidDefaultPinToIDException(RexxThreadContext *c, uint32_t p
 static void raiseInvalidResizeInfoRecordException(RexxThreadContext *c, uint32_t ctrlID)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "Invalid resize info record; the control ID (%d) does not refer to a valid window", ctrlID);
+    snprintf(buf, sizeof(buf), "Invalid resize info record; the control ID (%d) does not refer to a valid window", ctrlID);
     executionErrorException(c, buf);
 }
 

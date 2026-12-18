@@ -191,8 +191,8 @@ bool getComCtl32Version(RexxThreadContext *context, DWORD *pDllVersion, DWORD mi
             if ( SUCCEEDED(hr) )
             {
                 *pDllVersion = MAKEVERSION(info.dwMajorVersion, info.dwMinorVersion);
-                _snprintf(ComCtl32VersionStr, COMCTL32_VERSION_STRING_LEN, "ComCtl32 v%d.%d",
-                          info.dwMajorVersion, info.dwMinorVersion);
+                snprintf(ComCtl32VersionStr, COMCTL32_VERSION_STRING_LEN, "ComCtl32 v%d.%d",
+                         info.dwMajorVersion, info.dwMinorVersion);
                 success = true;
             }
             else
@@ -214,10 +214,10 @@ bool getComCtl32Version(RexxThreadContext *context, DWORD *pDllVersion, DWORD mi
     if ( *pDllVersion == 0 )
     {
         CHAR msg[256];
-        _snprintf(msg, sizeof(msg),
-                  "The version of the Windows Common Controls library (%s)\n"
-                  "could not be determined.  %s can not continue",
-                  COMMON_CONTROL_DLL, packageName);
+        snprintf(msg, sizeof(msg),
+                 "The version of the Windows Common Controls library (%s)\n"
+                 "could not be determined.  %s can not continue",
+                 COMMON_CONTROL_DLL, packageName);
 
         internalErrorMsgBox(msg, errTitle);
         success = false;
@@ -225,13 +225,13 @@ bool getComCtl32Version(RexxThreadContext *context, DWORD *pDllVersion, DWORD mi
     else if ( *pDllVersion < minVersion )
     {
         CHAR msg[256];
-        _snprintf(msg, sizeof(msg),
-                  "%s can not continue with this version of the Windows\n"
-                  "Common Controls library(%s.)  The minimum\n"
-                  "version required is: %s.\n\n"
-                  "This system has: %s\n",
-                  packageName, COMMON_CONTROL_DLL, comctl32VersionName(minVersion),
-                  comctl32VersionName(*pDllVersion));
+        snprintf(msg, sizeof(msg),
+                 "%s can not continue with this version of the Windows\n"
+                 "Common Controls library(%s.)  The minimum\n"
+                 "version required is: %s.\n\n"
+                 "This system has: %s\n",
+                 packageName, COMMON_CONTROL_DLL, comctl32VersionName(minVersion),
+                 comctl32VersionName(*pDllVersion));
 
         internalErrorMsgBox(msg, errTitle);
         *pDllVersion = 0;
@@ -263,10 +263,10 @@ bool initCommonControls(RexxThreadContext *context, DWORD classes, CSTRING packa
         systemServiceExceptionCode(context, NO_COMMCTRL_MSG, "Common Control Library");
 
         CHAR msg[128];
-        _snprintf(msg, sizeof(msg),
-                  "Initializing the Windows Common Controls\n"
-                  "library failed.  %s can not continue.\n\n"
-                  "Windows System Error Code: %d\n", packageName, GetLastError());
+        snprintf(msg, sizeof(msg),
+                 "Initializing the Windows Common Controls\n"
+                 "library failed.  %s can not continue.\n\n"
+                 "Windows System Error Code: %d\n", packageName, GetLastError());
 
         internalErrorMsgBox(msg, errTitle);
         return false;

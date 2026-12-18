@@ -375,11 +375,11 @@ static bool addToolTipToTable(RexxMethodContext *c, pCPlainBaseDialog pcpbd, Rex
         if ( temp == NULL )
         {
             char buf[512];
-            _snprintf(buf, sizeof(buf), "ToolTip controles have exceeded the maximum\n"
-                       "number of allocated table entries, and the table\n"
-                       "could not be expanded.\n\n"
-                       "  System error code: %d\n\n"
-                       "No ToolTip control can be added.", GetLastError());
+            snprintf(buf, sizeof(buf), "ToolTip controles have exceeded the maximum\n"
+                      "number of allocated table entries, and the table\n"
+                      "could not be expanded.\n\n"
+                      "  System error code: %d\n\n"
+                      "No ToolTip control can be added.", GetLastError());
 
             MessageBox(NULL, buf, "Error", MB_OK | MB_ICONHAND);
             return false;
@@ -2297,7 +2297,7 @@ RexxMethod4(logical_t, tt_manageAtypicalTool, RexxObjectPtr, toolObject, OPTIONA
     {
         char buf[256];
 
-        _snprintf(buf, sizeof(buf), "the windows %s tool is already managed",
+        snprintf(buf, sizeof(buf), "the windows %s tool is already managed",
                  controlType2winName(subClassCtrl->controlType));
         userDefinedMsgException(context, 1, buf);
         goto err_out;

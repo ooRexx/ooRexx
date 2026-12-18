@@ -812,7 +812,7 @@ static bool reasonableColumnFix(RexxMethodContext *c, HWND hList, uint32_t colIn
         pCLvFullRow pclvfr = maybeGetFullRow(hList, i);
         if ( pclvfr == NULL )
         {
-            _snprintf(buff, sizeof(buff), "the item data of list-view item %d is not a LvFullRow object", i);
+            snprintf(buff, sizeof(buff), "the item data of list-view item %d is not a LvFullRow object", i);
 
             executionErrorException(c->threadContext, buff);
             return false;
@@ -820,7 +820,7 @@ static bool reasonableColumnFix(RexxMethodContext *c, HWND hList, uint32_t colIn
 
         if ( ! validColumnIndex(pclvfr, removed, colIndex) )
         {
-            _snprintf(buff, sizeof(buff),
+            snprintf(buff, sizeof(buff),
                      "LvFullRow object at list-view item %d; invalid column %s (subitem columns=%d column=%d)",
                      i, removed ? "delete" : "insert", pclvfr->subItemCount, colIndex);
 
@@ -1682,7 +1682,7 @@ static int32_t fullRowOperation(RexxMethodContext *c, RexxObjectPtr row, FullRow
         if ( count >= cColumns )
         {
             char buffer[256];
-            _snprintf(buffer, sizeof(buffer), "subitem count (%zd) is invalid for column count(%d)", count, cColumns);
+            snprintf(buffer, sizeof(buffer), "subitem count (%zd) is invalid for column count(%d)", count, cColumns);
             userDefinedMsgException(c, buffer);
 
             goto done_out;
@@ -2123,7 +2123,7 @@ MsgReplyType lvnGetInfoTip(pCPlainBaseDialog pcpbd, LPARAM lParam, CSTRING metho
         CSTRING newText = c->ObjectToStringValue(rexxReply);
         if ( strlen(newText) > 0 )
         {
-            _snprintf(tip->pszText, tip->cchTextMax - 1, "%s", newText);
+            snprintf(tip->pszText, tip->cchTextMax, "%s", newText);
         }
     }
 

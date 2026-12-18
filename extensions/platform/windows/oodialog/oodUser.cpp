@@ -249,12 +249,14 @@ static uint32_t getExpectedCount(RexxMethodContext *c, RexxArrayObject args)
 }
 
 // Minimum size of the dialog template header, in bytes. All strings would be
-// the empty string.
-#define DLGTEMPLATE_HEADER_BASE_SIZE 30
+// the empty string.  30 bytes up to the window class, plus the title, the point
+// size, the weight, the italic / character set and the font name.
+#define DLGTEMPLATE_HEADER_BASE_SIZE 40
 
 // Minimum size of a control in the dialog template, in bytes. All strings would
-// be the empty string. Assumes an atom is used, not a class name.
-#define DLGTEMPLATE_CONTROL_BASE_SIZE 28
+// be the empty string. Assumes an atom is used, not a class name.  24 bytes up to
+// the ID, plus the atom, the text and the extra count.
+#define DLGTEMPLATE_CONTROL_BASE_SIZE 32
 
 // Average size of a dialog control item in the dialog template.  This figure is
 // simply the figure the old ooDialog code used.  How accurate it is, who knows.
@@ -1082,7 +1084,7 @@ bool fillInButtonUsingIndex(RexxMethodContext *c, RexxStemObject inp, pButtonDat
 {
     char buf[256] = {'\0'};
 
-    _snprintf(buf, sizeof(buf), "%d.ID", i);
+    snprintf(buf, sizeof(buf), "%d.ID", i);
 
     RexxObjectPtr value = c->GetStemElement(inp, buf);
     if ( value == NULLOBJECT )
@@ -1098,19 +1100,19 @@ bool fillInButtonUsingIndex(RexxMethodContext *c, RexxStemObject inp, pButtonDat
     }
     btn->id = (uint32_t)id;
 
-    _snprintf(buf, sizeof(buf), "%d.TEXT", i);
+    snprintf(buf, sizeof(buf), "%d.TEXT", i);
 
     value = c->GetStemElement(inp, buf);
     btn->text = (value == NULLOBJECT) ? "" : c->ObjectToStringValue(value);
 
-    _snprintf(buf, sizeof(buf), "%d.METHOD", i);
+    snprintf(buf, sizeof(buf), "%d.METHOD", i);
 
     value = c->GetStemElement(inp, buf);
     btn->methName = (value == NULLOBJECT) ? "" : c->ObjectToStringValue(value);
 
     uint32_t style = WS_CHILD;
     CSTRING  opts  = NULL;
-    _snprintf(buf, sizeof(buf), "%d.OPTS", i);
+    snprintf(buf, sizeof(buf), "%d.OPTS", i);
 
     value = c->GetStemElement(inp, buf);
     if ( value == NULLOBJECT )
@@ -1246,7 +1248,7 @@ int32_t connectCreatedControl(RexxMethodContext *c, pCPlainBaseDialog pcpbd, Rex
     char buf[64];
     if ( attributeName == NULL || *attributeName == '\0' )
     {
-        _snprintf(buf, sizeof(buf), "DATA%d", id);
+        snprintf(buf, sizeof(buf), "DATA%d", id);
         attributeName = buf;
     }
 

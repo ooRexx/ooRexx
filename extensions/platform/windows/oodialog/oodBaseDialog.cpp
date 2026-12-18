@@ -144,10 +144,10 @@ bool validControlDlg(RexxMethodContext *c, pCPlainBaseDialog pcpbd)
     if ( ownerPcpbd->countChilds >= MAXCHILDDIALOGS )
     {
         char buf[128];
-        _snprintf(buf, sizeof(buf),
-                  "The number of owned dialogs has\n"
-                  "reached the maximum (%d) allowed\n\n"
-                  "No more owned dialogs can be instantiated", MAXCHILDDIALOGS);
+        snprintf(buf, sizeof(buf),
+                 "The number of owned dialogs has\n"
+                 "reached the maximum (%d) allowed\n\n"
+                 "No more owned dialogs can be instantiated", MAXCHILDDIALOGS);
         MessageBox(NULL, buf, "ooDialog Error", MB_OK | MB_ICONHAND | MB_SYSTEMMODAL);
 
         goto err_out;
@@ -2818,9 +2818,9 @@ RexxMethod5(RexxObjectPtr, cd_customDrawControl, RexxObjectPtr, rxID, OPTIONAL_C
     if ( pccd->count >= MAXCUSTOMDRAWCONTROLS )
     {
         char buffer[256];
-        _snprintf(buffer, sizeof(buffer),
-                  "the number of custom draw controls has reached the maximum (%d) allowed",
-                  MAXCUSTOMDRAWCONTROLS);
+        snprintf(buffer, sizeof(buffer),
+                 "the number of custom draw controls has reached the maximum (%d) allowed",
+                 MAXCUSTOMDRAWCONTROLS);
 
         userDefinedMsgException(context, buffer);
         goto err_out;

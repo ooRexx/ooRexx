@@ -162,8 +162,8 @@ static void reportError(HWND hwnd, CSTRING function, CSTRING title, HRESULT dw)
     FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
                   NULL, dw, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPTSTR)&formatMsgBuf, 0, NULL);
 
-    _snprintf(msgBuf, HUGE_BUF_SIZE, "Error executing Windows API:\n\nFunction:\t\t%s\nError Code:\t%d\n\n%s",
-              function, dw, formatMsgBuf);
+    snprintf(msgBuf, HUGE_BUF_SIZE, "Error executing Windows API:\n\nFunction:\t\t%s\nError Code:\t%d\n\n%s",
+             function, dw, formatMsgBuf);
 
     internalErrorMsgBox(hwnd, msgBuf, title);
     LocalFree(formatMsgBuf);
@@ -185,9 +185,9 @@ static void reportErrorPlus(HWND hwnd, CSTRING function, CSTRING title, CSTRING 
     FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
                   NULL, dw, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPTSTR)&formatMsgBuf, 0, NULL);
 
-    _snprintf(msgBuf, HUGE_BUF_SIZE, "Error executing Windows API:\n\nFunction:\t\t%s\n"
-                                     "Error Code:\t%d\n\n%s\n\n%s",
-              function, dw, formatMsgBuf, extraMsg);
+    snprintf(msgBuf, HUGE_BUF_SIZE, "Error executing Windows API:\n\nFunction:\t\t%s\n"
+                                    "Error Code:\t%d\n\n%s\n\n%s",
+             function, dw, formatMsgBuf, extraMsg);
 
     internalErrorMsgBox(hwnd, msgBuf, title);
     LocalFree(formatMsgBuf);
@@ -220,7 +220,7 @@ static void reportError(HWND hwnd, CSTRING fmtStr, CSTRING title, CSTRING functi
 {
     char  msgBuf[HUGE_BUF_SIZE];
 
-    _snprintf(msgBuf, HUGE_BUF_SIZE, fmtStr, function, rc);
+    snprintf(msgBuf, HUGE_BUF_SIZE, fmtStr, function, rc);
     internalErrorMsgBox(hwnd, msgBuf, title);
 }
 
@@ -235,7 +235,7 @@ static void reportError(CSTRING fmt, uint32_t insert, CSTRING title)
 {
     char buf[MEDIUM_BUF_SIZE];
 
-    _snprintf(buf, MEDIUM_BUF_SIZE, fmt, insert);
+    snprintf(buf, MEDIUM_BUF_SIZE, fmt, insert);
     internalErrorMsgBox(buf, title);
 }
 
@@ -624,22 +624,22 @@ intptr_t CALLBACK WinMainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lPa
         {
             case conditionDisplay :
                 SetWindowText(hDlg, "ooDialog Execute Program: Condition Raised");
-                _snprintf(tmp, MEDIUM_BUF_SIZE, "A Condition was raised while executing:\n\t%s", pa->oodProgram);
+                snprintf(tmp, MEDIUM_BUF_SIZE, "A Condition was raised while executing:\n\t%s", pa->oodProgram);
                 break;
 
             case versionDisplay :
                 SetWindowText(hDlg, "ooDialog Execute Program: Version Information");
-                _snprintf(tmp, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
+                snprintf(tmp, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
                 break;
 
             case syntaxDisplay :
                 SetWindowText(hDlg, "ooDialog Execute Program: Syntax Information");
-                _snprintf(tmp, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
+                snprintf(tmp, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
                 break;
 
             default :
                 SetWindowText(hDlg, "ooDialog Execute Program: Internal Error");
-                _snprintf(tmp, MEDIUM_BUF_SIZE, "An unexpected internal error has happend:\n");
+                snprintf(tmp, MEDIUM_BUF_SIZE, "An unexpected internal error has happend:\n");
                 break;
         }
         SendMessage(hMsg, WM_SETTEXT, 0, (LPARAM)tmp);
@@ -908,8 +908,8 @@ static void updateExtDisplayName(pExtensionInfo rec)
         }
     }
 
-    _snprintf(rec->displayName, MAX_EXT_DISPLAY, "%s%s", prefix, rec->extension);
-    _snprintf(rec->displayName2, MAX_EXT_DISPLAY, "%s", rec->extension);
+    snprintf(rec->displayName, MAX_EXT_DISPLAY, "%s%s", prefix, rec->extension);
+    snprintf(rec->displayName2, MAX_EXT_DISPLAY, "%s", rec->extension);
 }
 
 /**
@@ -1185,7 +1185,7 @@ static bool isNotRelevantPathExt(HWND hDlg, pAssocArguments paa, pExtensionInfo 
     {
         if ( ! currentRec->allUsers )
         {
-            _snprintf(msg, SMALL_BUF_SIZE, NOT_IN_SCOPE_PATHEXT_ERR_FMT, currentRec->extension, "All Users");
+            snprintf(msg, SMALL_BUF_SIZE, NOT_IN_SCOPE_PATHEXT_ERR_FMT, currentRec->extension, "All Users");
             internalInfoMsgBox(hDlg, msg, USER_ERR_TITLE);
             return true;
         }
@@ -1194,7 +1194,7 @@ static bool isNotRelevantPathExt(HWND hDlg, pAssocArguments paa, pExtensionInfo 
     {
         if ( ! currentRec->curUser )
         {
-            _snprintf(msg, SMALL_BUF_SIZE, NOT_IN_SCOPE_PATHEXT_ERR_FMT, currentRec->extension, "Current User");
+            snprintf(msg, SMALL_BUF_SIZE, NOT_IN_SCOPE_PATHEXT_ERR_FMT, currentRec->extension, "Current User");
             internalInfoMsgBox(hDlg, msg, USER_ERR_TITLE);
             return true;
         }
@@ -1221,7 +1221,7 @@ static bool isRequiredPathExt(char *ext, HWND hDlg)
         {
             char msg[SMALL_BUF_SIZE];
 
-            _snprintf(msg, SMALL_BUF_SIZE, REQUIRED_PATHEXT_ERR_FMT, ext);
+            snprintf(msg, SMALL_BUF_SIZE, REQUIRED_PATHEXT_ERR_FMT, ext);
             internalInfoMsgBox(hDlg, msg, USER_ERR_TITLE);
 
             return true;
@@ -1733,7 +1733,7 @@ static pExtensionInfo getExtRecord(pExtensionInfo *recs, size_t count, char *ext
 static void fillPathExtRecord(pExtensionInfo record, char *ext, bool isAllUsers)
 {
     record->exists = true;
-    strcpy(record->extension, ext);
+    snprintf(record->extension, MAX_EXT_NAME, "%s", ext);
     if ( isAllUsers )
     {
         record->allUsers = true;
@@ -2132,10 +2132,6 @@ static bool ensureSafePathExt(HWND hDlg, pAssocArguments paa)
                 allUsersRec->curUser = true;
                 current->allUsers    = true;
             }
-            else
-            {
-                allUsersRec->curUser = false;
-            }
 
             current->curUser  = true;
             current->exists   = true;
@@ -2371,7 +2367,7 @@ static void getAddPathExtRecords(HWND hDlg, pAssocArguments paa)
             uint32_t size = ExpandEnvironmentStrings(value, expanded, MAX_HKEY_VALUE);
             if ( size > MAX_HKEY_VALUE || size == 0 )
             {
-                _snprintf(extraMsg, SMALL_BUF_SIZE, "PATHEXT listing may be incorrect");
+                snprintf(extraMsg, SMALL_BUF_SIZE, "PATHEXT listing may be incorrect");
                 reportErrorPlus(hDlg, "ExpandEnvironmentStrings", REG_ERR_TITLE, extraMsg, GetLastError());
 
                 StrNCpy(expanded, value, MAX_HKEY_VALUE - 1);
@@ -2381,7 +2377,7 @@ static void getAddPathExtRecords(HWND hDlg, pAssocArguments paa)
         }
         else
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to query value of PATHEXT for all users.");
+            snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to query value of PATHEXT for all users.");
             reportErrorPlus(hDlg, "RegQueryValueEx", REG_ERR_TITLE, extraMsg, retCode);
         }
 
@@ -2389,7 +2385,7 @@ static void getAddPathExtRecords(HWND hDlg, pAssocArguments paa)
     }
     else
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the HKLM\\%s registry key.", keyName);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the HKLM\\%s registry key.", keyName);
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, retCode);
         goto done_out;
     }
@@ -2415,7 +2411,7 @@ static void getAddPathExtRecords(HWND hDlg, pAssocArguments paa)
             uint32_t size = ExpandEnvironmentStrings(value, expanded, MAX_HKEY_VALUE);
             if ( size > MAX_HKEY_VALUE || size == 0 )
             {
-                _snprintf(extraMsg, SMALL_BUF_SIZE, "PATHEXT listing for current user may be incorrect");
+                snprintf(extraMsg, SMALL_BUF_SIZE, "PATHEXT listing for current user may be incorrect");
                 reportErrorPlus(hDlg, "ExpandEnvironmentStrings", REG_ERR_TITLE, extraMsg, GetLastError());
 
                 StrNCpy(expanded, value, MAX_HKEY_VALUE - 1);
@@ -2431,14 +2427,14 @@ static void getAddPathExtRecords(HWND hDlg, pAssocArguments paa)
         }
         else
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to query value of PathEXT.");
+            snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to query value of PathEXT.");
             reportErrorPlus(hDlg, "RegQueryValueEx", REG_ERR_TITLE, extraMsg, retCode);
         }
         RegCloseKey(hEnvKey);
     }
     else
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the HKCU\\%s registry key.", "Environment");
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the HKCU\\%s registry key.", "Environment");
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, retCode);
         goto err_out;
     }
@@ -2548,7 +2544,7 @@ static void checkRegistration(pAssocArguments paa)
         paa->ftypeIsRegistered = true;
 
         char buf[MEDIUM_BUF_SIZE];
-        _snprintf(buf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
+        snprintf(buf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
 
         // See if progID is a subkey for local machine
         if( RegOpenKeyEx(HKEY_LOCAL_MACHINE, buf, 0, KEY_QUERY_VALUE, &hSubkey) == ERROR_SUCCESS )
@@ -2647,7 +2643,8 @@ static pExtensionInfo getExtRecordFromEditBox(HWND hDlg, HWND edit)
     {
         strcpy(info->extension, ".");
     }
-    strcat(info->extension, text);
+    // Both edit controls limit the text, to leave room for the dot.
+    strncat(info->extension, text, MAX_EXT_NAME - 1 - strlen(info->extension));
 
 done_out:
     return info;
@@ -3046,14 +3043,14 @@ static bool deleteRegProgID(HWND hDlg, pAssocArguments paa)
     HKEY hPreDefKey = getScopeVars(paa, & user);
 
     char valueBuf[MEDIUM_BUF_SIZE];
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
 
     uint32_t rc = SHDeleteKey(hPreDefKey, valueBuf);
     if ( rc != ERROR_SUCCESS )
     {
         char extraMsg[SMALL_BUF_SIZE];
 
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to delete the %s key for %s", valueBuf, user);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to delete the %s key for %s", valueBuf, user);
 
         reportErrorPlus(hDlg, "SHDeleteKey", REG_ERR_TITLE, extraMsg, rc);
         return false;
@@ -3102,7 +3099,7 @@ static bool deleteRegAllExt(HWND hDlg, pAssocArguments paa)
                       &hClassesKey);
     if ( rc != ERROR_SUCCESS )
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s registry key for %s", "SOFTWARE\\Classes\\", user);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s registry key for %s", "SOFTWARE\\Classes\\", user);
 
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, rc);
         return false;
@@ -3123,9 +3120,9 @@ static bool deleteRegAllExt(HWND hDlg, pAssocArguments paa)
         rc = RegDeleteKey(hClassesKey, names[i]);
         if ( rc != ERROR_SUCCESS )
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE,
-                      "Failed to delete the SOFTWARE\\Classes\\%s registry subkey for %s",
-                      names[i], user);
+            snprintf(extraMsg, SMALL_BUF_SIZE,
+                     "Failed to delete the SOFTWARE\\Classes\\%s registry subkey for %s",
+                     names[i], user);
 
             reportErrorPlus(hDlg, "RegDeleteKey", REG_ERR_TITLE, extraMsg, rc);
             success = false;
@@ -3168,7 +3165,7 @@ static HKEY writeRegSubkeyValue(HKEY openedKey, char *subkey, char *defValue, HW
     rc = RegCreateKeyEx(openedKey, subkey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE | DELETE, NULL, &hKey, (LPDWORD)&disp);
     if ( rc != ERROR_SUCCESS )
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to create or open the %s registry key for %s", subkey, user);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to create or open the %s registry key for %s", subkey, user);
 
         reportErrorPlus(hDlg, "RegCreateKeyEx", REG_ERR_TITLE, extraMsg, rc);
         return NULL;
@@ -3182,9 +3179,9 @@ static HKEY writeRegSubkeyValue(HKEY openedKey, char *subkey, char *defValue, HW
         rc = RegSetValueEx(hKey, "", 0, REG_SZ, (LPBYTE)defValue, (uint32_t)len);
         if ( rc != ERROR_SUCCESS )
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE,
-                      "Failed to set the default value (%s) for the %s registry key for %s",
-                      defValue, subkey, user);
+            snprintf(extraMsg, SMALL_BUF_SIZE,
+                     "Failed to set the default value (%s) for the %s registry key for %s",
+                     defValue, subkey, user);
 
             reportErrorPlus(hDlg, "RegSetValueEx", REG_ERR_TITLE, extraMsg, rc);
 
@@ -3218,9 +3215,9 @@ static bool writeRegKeyValue(HKEY openedKey, char *valueName, char *value, HWND 
     {
         char extraMsg[SMALL_BUF_SIZE];
 
-        _snprintf(extraMsg, SMALL_BUF_SIZE,
-                  "Failed to set the %s value (%s) for %s",
-                  valueName, value, user);
+        snprintf(extraMsg, SMALL_BUF_SIZE,
+                 "Failed to set the %s value (%s) for %s",
+                 valueName, value, user);
 
         reportErrorPlus(hDlg, "RegSetValueEx", REG_ERR_TITLE, extraMsg, rc);
 
@@ -3255,7 +3252,7 @@ static bool deleteRegExt(HWND hDlg, pAssocArguments paa, CSTRING extension)
     uint32_t rc = RegOpenKeyEx(hPreDefKey, "SOFTWARE\\Classes\\", 0, KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE, &hClassesKey);
     if ( rc != ERROR_SUCCESS )
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s registry key for %s", "SOFTWARE\\Classes\\", user);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s registry key for %s", "SOFTWARE\\Classes\\", user);
 
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, rc);
         return false;
@@ -3265,8 +3262,8 @@ static bool deleteRegExt(HWND hDlg, pAssocArguments paa, CSTRING extension)
     rc = RegDeleteKey(hClassesKey, extension);
     if ( rc != ERROR_SUCCESS )
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE,
-                  "Failed to delete the SOFTWARE\\Classes\\%s registry subkey for %s", extension, user);
+        snprintf(extraMsg, SMALL_BUF_SIZE,
+                 "Failed to delete the SOFTWARE\\Classes\\%s registry subkey for %s", extension, user);
 
         reportErrorPlus(hDlg, "RegDeleteKey", REG_ERR_TITLE, extraMsg, rc);
         return false;
@@ -3284,7 +3281,7 @@ static bool registerRegExt(HWND hDlg, pAssocArguments paa, CSTRING extension)
 
     // Create, or overwrite, the .ext subkey of software\classees, and set the
     // default value to our prog ID
-    _snprintf(subkeyName, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", extension);
+    snprintf(subkeyName, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", extension);
 
     hKey = writeRegSubkeyValue(hPreDefKey, subkeyName, paa->progID, hDlg, user);
     if ( hKey == NULL )
@@ -3360,9 +3357,9 @@ static void writeNewPathExt(HWND hDlg, pAssocArguments paa, char *val)
         retCode = RegSetValueEx(hEnvKey, "PATHEXT", 0, REG_EXPAND_SZ, (LPBYTE)val, (uint32_t)(strlen(val) + 1));
         if ( retCode != ERROR_SUCCESS )
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE,
-                      "Failed to set the %s value (%s) for %s",
-                      "PATHEXT", val, user);
+            snprintf(extraMsg, SMALL_BUF_SIZE,
+                     "Failed to set the %s value (%s) for %s",
+                     "PATHEXT", val, user);
 
             reportErrorPlus(hDlg, "RegSetValueEx", REG_ERR_TITLE, extraMsg, retCode);
         }
@@ -3376,8 +3373,8 @@ static void writeNewPathExt(HWND hDlg, pAssocArguments paa, char *val)
     }
     else
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s\\%s registry key for writing.",
-                  hKey == HKEY_LOCAL_MACHINE ? "HKLM" : "HKCU", keyName);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s\\%s registry key for writing.",
+                 hKey == HKEY_LOCAL_MACHINE ? "HKLM" : "HKCU", keyName);
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, retCode);
     }
 
@@ -3412,8 +3409,8 @@ static bool removePathExt(HWND hDlg, pAssocArguments paa)
         retCode = RegDeleteValue(hEnvKey, "PATHEXT");
         if ( retCode != ERROR_SUCCESS )
         {
-            _snprintf(extraMsg, SMALL_BUF_SIZE,
-                      "Failed to remove the %s value for %s", "PATHEXT", user);
+            snprintf(extraMsg, SMALL_BUF_SIZE,
+                     "Failed to remove the %s value for %s", "PATHEXT", user);
 
             reportErrorPlus(hDlg, "RegDeleteValue", REG_ERR_TITLE, extraMsg, retCode);
             return false;
@@ -3428,8 +3425,8 @@ static bool removePathExt(HWND hDlg, pAssocArguments paa)
     }
     else
     {
-        _snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s\\%s registry key for setting a value.",
-                  hKey == HKEY_LOCAL_MACHINE ? "HKLM" : "HKCU", keyName);
+        snprintf(extraMsg, SMALL_BUF_SIZE, "Failed to open the %s\\%s registry key for setting a value.",
+                 hKey == HKEY_LOCAL_MACHINE ? "HKLM" : "HKCU", keyName);
         reportErrorPlus(hDlg, "RegOpenKeyEx", REG_ERR_TITLE, extraMsg, retCode);
         return false;
     }
@@ -3451,8 +3448,8 @@ static bool removePathExt(HWND hDlg, pAssocArguments paa)
 static intptr_t removingPathExtForCurrentUser(HWND hDlg, pAssocArguments paa)
 {
     char msg[MEDIUM_BUF_SIZE];
-    _snprintf(msg, SMALL_BUF_SIZE, "The PATHEXT variable for the Current User will be removed completely.\n\n"
-                                   "Continue with this operations?");
+    snprintf(msg, SMALL_BUF_SIZE, "The PATHEXT variable for the Current User will be removed completely.\n\n"
+                                  "Continue with this operations?");
 
     int32_t reply = MessageBox(hDlg, msg, "Removing PATHEXT for the Current User",
                                MB_YESNOCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON3);
@@ -3486,7 +3483,7 @@ static bool addProgID(HWND hDlg, pAssocArguments paa)
     char valueBuf[MEDIUM_BUF_SIZE];
 
     // Do the ooRexx.ooDialog.1 subkey of software\classees
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "SOFTWARE\\Classes\\%s", paa->progID);
 
     hProgIdKey = writeRegSubkeyValue(hPreDefKey, valueBuf, OODIALOG_FRIENDLY_NAME, hDlg, user);
     if ( hProgIdKey == NULL )
@@ -3495,7 +3492,7 @@ static bool addProgID(HWND hDlg, pAssocArguments paa)
     }
 
     // Do the DefaultIcon subkey of ooRexx.ooDialog.1
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "%s,-%d", paa->exeName, IDI_APP_BLUE_BEAKER_ICON);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "%s,-%d", paa->exeName, IDI_APP_BLUE_BEAKER_ICON);
 
     hKey = writeRegSubkeyValue(hProgIdKey, "DefaultIcon", valueBuf, hDlg, user);
     if ( hKey == NULL )
@@ -3513,7 +3510,7 @@ static bool addProgID(HWND hDlg, pAssocArguments paa)
     RegCloseKey(hKey);
 
     // Do the FiendlyTypeName value of ooRexx.ooDialog.1
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "@%s,-%d", paa->exeName, IDS_FRIENDLY_NAME);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "@%s,-%d", paa->exeName, IDS_FRIENDLY_NAME);
 
     if ( ! writeRegKeyValue(hProgIdKey, "FriendlyTypeName", valueBuf, hDlg, user) )
     {
@@ -3521,7 +3518,7 @@ static bool addProgID(HWND hDlg, pAssocArguments paa)
     }
 
     // Do the InfoTip value of ooRexx.ooDailog.1
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "@%s,-%d", paa->exeName, IDS_INFOTIP);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "@%s,-%d", paa->exeName, IDS_INFOTIP);
 
     if ( ! writeRegKeyValue(hProgIdKey, "InfoTip", valueBuf, hDlg, user) )
     {
@@ -3538,7 +3535,7 @@ static bool addProgID(HWND hDlg, pAssocArguments paa)
     RegCloseKey(hKey);
 
     // Now create the shell\open\command sub sub subkey
-    _snprintf(valueBuf, MEDIUM_BUF_SIZE, "\"%s\" \"%%1\" %%*", paa->exeName);
+    snprintf(valueBuf, MEDIUM_BUF_SIZE, "\"%s\" \"%%1\" %%*", paa->exeName);
 
     hKey = writeRegSubkeyValue(hProgIdKey, "shell\\open\\command", valueBuf, hDlg, user);
     if ( hKey == NULL )
@@ -3597,8 +3594,9 @@ static intptr_t pbDone(HWND hDlg)
         return TRUE;
     }
 
-    char valBuf[MEDIUM_BUF_SIZE] = {'\0'};
-    HWND hLB = paa->lbPathExt;
+    char   valBuf[MAX_HKEY_VALUE] = {'\0'};
+    size_t used = 0;
+    HWND   hLB  = paa->lbPathExt;
 
     LRESULT count = SendMessage(hLB, LB_GETCOUNT, NULL, NULL);
     if ( count == 0 )
@@ -3621,25 +3619,22 @@ static intptr_t pbDone(HWND hDlg)
         {
             pExtensionInfo info = (pExtensionInfo)SendMessage(hLB, LB_GETITEMDATA, i, 0);
 
-            if ( paa->allUsers )
+            if ( paa->allUsers ? info->allUsers : info->curUser )
             {
-                if ( info->allUsers )
+                size_t len = strlen(info->extension);
+                if ( used + len + 2 > sizeof(valBuf) )
                 {
-                    strcat(valBuf, info->extension);
-                    strcat(valBuf, ";");
+                    reportError(hDlg, PATHEXT_UPDATE_FAILED, OOD_ERR_TITLE);
+                    return TRUE;
                 }
-            }
-            else
-            {
-                if ( info->curUser )
-                {
-                    strcat(valBuf, info->extension);
-                    strcat(valBuf, ";");
-                }
+                memcpy(valBuf + used, info->extension, len);
+                used += len;
+                valBuf[used++] = ';';
+                valBuf[used]   = '\0';
             }
         }
 
-        if ( strlen(valBuf) == 0 )
+        if ( used == 0 )
         {
             if ( ! paa->allUsers )
             {
@@ -3652,11 +3647,11 @@ static intptr_t pbDone(HWND hDlg)
             }
         }
 
-        valBuf[strlen(valBuf) - 1] = '\0';
+        valBuf[used - 1] = '\0';
 
-        char msg[MEDIUM_BUF_SIZE];
-        _snprintf(msg, SMALL_BUF_SIZE, "The PATHEXT variable for %s will be changed to:\n\n"
-                                       "%s.\n\nContinue and write this value?", paa->allUsers ? "All Users" : "the Current User", valBuf);
+        char msg[MAX_HKEY_VALUE + SMALL_BUF_SIZE];
+        snprintf(msg, sizeof(msg), "The PATHEXT variable for %s will be changed to:\n\n"
+                                   "%s.\n\nContinue and write this value?", paa->allUsers ? "All Users" : "the Current User", valBuf);
 
         int32_t reply = MessageBox(hDlg, msg, "Configure PATHEXT", MB_YESNOCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON3);
         if ( reply == IDYES )
@@ -3895,7 +3890,7 @@ static intptr_t pbMovePathExt(HWND hDlg, bool up)
 
     /*
     char msg[SMALL_BUF_SIZE];
-    _snprintf(msg, SMALL_BUF_SIZE, "Current rec %p", currnetRec);
+    snprintf(msg, SMALL_BUF_SIZE, "Current rec %p", currnetRec);
     internalInfoMsgBox(msg, "Move item UP");
     */
 
@@ -4427,6 +4422,7 @@ static void setUp(HWND hDlg, pAssocArguments paa)
 
     // Leave room for both the ending NULL and to add a '.'
     SendMessage(paa->faEdit, EM_SETLIMITTEXT, MAX_EXT_NAME - 2, 0);
+    SendMessage(paa->peEdit, EM_SETLIMITTEXT, MAX_EXT_NAME - 2, 0);
 
     setDlgIcon(hDlg, paa->hInstance);
     setButtonIcons(hDlg, paa->hInstance);
@@ -4726,7 +4722,7 @@ static int32_t displayVersion(RexxThreadContext *c, pProgramArguments pa)
     {
         char buf[MEDIUM_BUF_SIZE];
 
-        _snprintf(buf, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
+        snprintf(buf, MEDIUM_BUF_SIZE, "ooDialog version %u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
         internalInfoMsgBox(buf, "ooDialog Execute Program: Version Information");
         return 0;
     }
@@ -4787,6 +4783,12 @@ static char **commandLineToArgv(int32_t *count, char *exeName)
     char *tmp = unicode2ansi(szArglist[0]);
     if ( tmp )
     {
+        if ( strlen(tmp) >= MAX_PATH )
+        {
+            LocalFree(tmp);
+            internalErrorMsgBox("The file name of ooDialog.exe is too long.", "ooDialog Execute Program: Windows Error");
+            goto done_out;
+        }
         strcpy(exeName, tmp);
         LocalFree(tmp);
 

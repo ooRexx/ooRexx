@@ -79,6 +79,37 @@ static char *doubleBuffer(char *buffer, size_t *bytes)
 }
 
 /**
+ * Appends a line to a buffer allocated through LocalAlloc, after doubling its
+ * size as many times as needed.
+ *
+ * @param buffer  The buffer.
+ * @param bytes   The size of the buffer, updated if it changes.
+ * @param line    The line, built with snprintf() in an array of MEDIUM_BUF_SIZE.
+ *                If it was cut there, it lost its line end, which is put back.
+ *
+ * @return The buffer, which may be a new one, or null if memory allocation
+ *         fails.  Then, the old one has been freed.
+ */
+static char *appendLine(char *buffer, size_t *bytes, char *line)
+{
+    size_t len = strlen(line);
+    if ( len == MEDIUM_BUF_SIZE - 1 )
+    {
+        strcpy(line + len - 2, "\r\n");
+    }
+
+    while ( strlen(buffer) + len >= *bytes )
+    {
+        buffer = doubleBuffer(buffer, bytes);
+        if ( buffer == NULL )
+        {
+            return NULL;
+        }
+    }
+    return strcat(buffer, line);
+}
+
+/**
  * Returns a buffer with the typical condition message.  For example:
  *
  *      4 *-* say dt~number
@@ -124,9 +155,7 @@ char *getStandardConditionMsg(RexxThreadContext *c, wholenumber_t *major, wholen
         return condMsg;
     }
 
-    size_t usedBytes = 0;
-    size_t cBytes    = 0;
-    char   buf[MEDIUM_BUF_SIZE];
+    char buf[MEDIUM_BUF_SIZE];
 
     c->DecodeConditionInfo(condObj, &condition);
 
@@ -142,43 +171,32 @@ char *getStandardConditionMsg(RexxThreadContext *c, wholenumber_t *major, wholen
                 RexxObjectPtr o = c->ArrayAt(a, i);
                 if ( o != NULLOBJECT )
                 {
-                    cBytes = _snprintf(buf, MEDIUM_BUF_SIZE, "%s\r\n", c->ObjectToStringValue(o));
-
-                    while ( cBytes + usedBytes >= bytes )
+                    snprintf(buf, MEDIUM_BUF_SIZE, "%s\r\n", c->ObjectToStringValue(o));
+                    condMsg = appendLine(condMsg, &bytes, buf);
+                    if ( condMsg == NULL )
                     {
-                        condMsg = doubleBuffer(condMsg, &bytes);
-                        if ( condMsg == NULL )
-                        {
-                            return NULL;
-                        }
+                        return NULL;
                     }
-
-                    strcat(condMsg, buf);
-                    usedBytes += cBytes;
                 }
             }
         }
     }
 
-    cBytes = _snprintf(buf, MEDIUM_BUF_SIZE, "Error %zd running %s line %zd: %s\r\n", condition.rc,
-                       c->CString(condition.program), condition.position, c->CString(condition.errortext));
-
-    // The next, last string is short.  We add some padding to the needed size
-    // to account for it.  If we come up short, doubling the current buffer is
-    // always sufficient to finish.
-    if ( cBytes + usedBytes + 256 >= bytes )
+    snprintf(buf, MEDIUM_BUF_SIZE, "Error %zd running %s line %zd: %s\r\n", condition.rc,
+             c->CString(condition.program), condition.position, c->CString(condition.errortext));
+    condMsg = appendLine(condMsg, &bytes, buf);
+    if ( condMsg == NULL )
     {
-        condMsg = doubleBuffer(condMsg, &bytes);
-        if ( condMsg == NULL )
-        {
-            return NULL;
-        }
+        return NULL;
     }
-    strcat(condMsg, buf);
 
-    _snprintf(buf, MEDIUM_BUF_SIZE, "Error %zd.%03zd:  %s\r\n", condition.rc, conditionSubCode(&condition),
-              c->CString(condition.message));
-    strcat(condMsg, buf);
+    snprintf(buf, MEDIUM_BUF_SIZE, "Error %zd.%03zd:  %s\r\n", condition.rc, conditionSubCode(&condition),
+             c->CString(condition.message));
+    condMsg = appendLine(condMsg, &bytes, buf);
+    if ( condMsg == NULL )
+    {
+        return NULL;
+    }
 
     if ( major != NULL )
     {
@@ -450,10 +468,10 @@ char *getCompleteVersion(RexxThreadContext *c)
 #endif
 
 #ifdef _DEBUG
-    _snprintf(buf, MEDIUM_BUF_SIZE, "\r\nooDialog: ooDialog Version %d.%d.%d.%d (%d bit) - Internal Test Version\r\n",
+    snprintf(buf, MEDIUM_BUF_SIZE, "\r\nooDialog: ooDialog Version %d.%d.%d.%d (%d bit) - Internal Test Version\r\n",
              OOD_VER, OOD_REL, OOD_MOD, OOD_BLD, bits);
 #else
-    _snprintf(buf, MEDIUM_BUF_SIZE, "\r\nooDialog: ooDialog Version %d.%d.%d.%d (%d bit)\r\n",
+    snprintf(buf, MEDIUM_BUF_SIZE, "\r\nooDialog: ooDialog Version %d.%d.%d.%d (%d bit)\r\n",
              OOD_VER, OOD_REL, OOD_MOD, OOD_BLD, bits);
 #endif
 
@@ -461,16 +479,16 @@ char *getCompleteVersion(RexxThreadContext *c)
 
 #define QUOTE(arg) #arg
 #define QUOTED(name) QUOTE(name)
-    _snprintf(buf1, SMALL_BUF_SIZE, "          Built %s %s\r\n"
-                                    "          Copyright (c) 1995, 2004 IBM Corporation. All rights reserved.\r\n"
-                                    "          Copyright (c) %s Rexx Language Association. All rights reserved.\r\n"
-                                    "\r\n\r\n",
-              __DATE__, __TIME__, QUOTED(OOD_COPY_YEAR));
+    snprintf(buf1, SMALL_BUF_SIZE, "          Built %s %s\r\n"
+                                   "          Copyright (c) 1995, 2004 IBM Corporation. All rights reserved.\r\n"
+                                   "          Copyright (c) %s Rexx Language Association. All rights reserved.\r\n"
+                                   "\r\n\r\n",
+             __DATE__, __TIME__, QUOTED(OOD_COPY_YEAR));
     strcat(buf, buf1);
 
     size_t rx = c->InterpreterVersion();
 
-    _snprintf(buf1, SMALL_BUF_SIZE, "Rexx:     Open Object Rexx Version %zd.%zd.%zd\r\n\r\n",
+    snprintf(buf1, SMALL_BUF_SIZE, "Rexx:     Open Object Rexx Version %zd.%zd.%zd\r\n\r\n",
              (rx >> 16) & 0xff, (rx >> 8) & 0xff, rx & 0x0000ff);
     strcat(buf, buf1);
 

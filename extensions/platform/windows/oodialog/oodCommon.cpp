@@ -62,7 +62,7 @@ void systemServiceExceptionCode(RexxThreadContext *context, const char *msg, con
 void systemServiceExceptionComCode(RexxThreadContext *context, const char *msg, const char *arg1, HRESULT hr)
 {
     TCHAR buffer[256];
-    _snprintf(buffer, sizeof(buffer), msg, arg1, hr);
+    snprintf(buffer, sizeof(buffer), msg, arg1, hr);
     systemServiceException(context, buffer);
 }
 
@@ -86,8 +86,8 @@ void systemServiceExceptionComCode(RexxThreadContext *context, const char *msg, 
 void ooDialogInternalException(RexxMethodContext *c, char *function, int line, char *date, char *file)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "Interpretation error: ooDialog's internal state is inconsistent  "
-                                "Function: %s line: %d compiled date: %s  File: %s", function, line, date, file);
+    snprintf(buf, sizeof(buf), "Interpretation error: ooDialog's internal state is inconsistent  "
+                               "Function: %s line: %d compiled date: %s  File: %s", function, line, date, file);
 
     c->RaiseException1(Rexx_Error_Interpretation_user_defined, c->String(buf));
 }
@@ -116,8 +116,8 @@ void ooDialogInternalException(RexxMethodContext *c, char *function, int line, c
 RexxObjectPtr methodCanOnlyBeInvokedException(RexxMethodContext *c, CSTRING methodName, CSTRING msg, RexxObjectPtr rxObj)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The %s method can only be invoked on %s %s",
-              methodName, c->ObjectToStringValue(rxObj), msg);
+    snprintf(buf, sizeof(buf), "The %s method can only be invoked on %s %s",
+             methodName, c->ObjectToStringValue(rxObj), msg);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -142,7 +142,7 @@ RexxObjectPtr methodCanOnlyBeInvokedException(RexxMethodContext *c, CSTRING meth
 RexxObjectPtr methodCanNotBeInvokedException(RexxMethodContext *c, CSTRING methodName, RexxObjectPtr rxDlg, CSTRING msg)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The %s method can not be invoked on %s %s", methodName, c->ObjectToStringValue(rxDlg), msg);
+    snprintf(buf, sizeof(buf), "The %s method can not be invoked on %s %s", methodName, c->ObjectToStringValue(rxDlg), msg);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -171,8 +171,8 @@ RexxObjectPtr methodCanNotBeInvokedException(RexxMethodContext *c, CSTRING metho
 RexxObjectPtr methodCanNotBeInvokedException(RexxMethodContext *c, CSTRING methodName, CSTRING msg, RexxObjectPtr rxObj)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The %s method can not be invoked on %s when the %s",
-              methodName, c->ObjectToStringValue(rxObj), msg);
+    snprintf(buf, sizeof(buf), "The %s method can not be invoked on %s when the %s",
+             methodName, c->ObjectToStringValue(rxObj), msg);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -194,8 +194,8 @@ RexxObjectPtr methodCanNotBeInvokedException(RexxMethodContext *c, CSTRING metho
 RexxObjectPtr invalidAttributeException(RexxMethodContext *c, RexxObjectPtr rxDlg)
 {
     TCHAR buf[512];
-    _snprintf(buf, sizeof(buf), "The %s attribute is not valid for %s",
-              c->GetMessageName(), c->ObjectToStringValue(rxDlg));
+    snprintf(buf, sizeof(buf), "The %s attribute is not valid for %s",
+             c->GetMessageName(), c->ObjectToStringValue(rxDlg));
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -216,7 +216,7 @@ RexxObjectPtr invalidAttributeException(RexxMethodContext *c, RexxObjectPtr rxDl
 RexxObjectPtr invalidCategoryPageException(RexxMethodContext *c, int pageNum, int pos)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "Argument %d is not a valid category page number; found %d", pos, pageNum);
+    snprintf(buf, sizeof(buf), "Argument %d is not a valid category page number; found %d", pos, pageNum);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -239,7 +239,7 @@ RexxObjectPtr invalidCategoryPageException(RexxMethodContext *c, int pageNum, in
 RexxObjectPtr noSuchPageException(RexxMethodContext *c, RexxObjectPtr page, size_t pos)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "Argument %zd (%s) is not a page in this property sheet", pos, c->ObjectToStringValue(page));
+    snprintf(buf, sizeof(buf), "Argument %zd (%s) is not a page in this property sheet", pos, c->ObjectToStringValue(page));
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -265,8 +265,8 @@ RexxObjectPtr noSuchPageException(RexxMethodContext *c, RexxObjectPtr page, size
 RexxObjectPtr noSuchControlException(RexxMethodContext *c, int32_t id, RexxObjectPtr rxDlg, size_t pos)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "Argument %zd (resource ID %d) is not an ID of a control in the %s dialog",
-              pos, id, c->ObjectToStringValue(rxDlg));
+    snprintf(buf, sizeof(buf), "Argument %zd (resource ID %d) is not an ID of a control in the %s dialog",
+             pos, id, c->ObjectToStringValue(rxDlg));
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -293,8 +293,8 @@ RexxObjectPtr controlNotSupportedException(RexxMethodContext *c, RexxObjectPtr r
                                            RexxStringObject controlName)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "Argument %zd (resource ID %s) the %s control in the %s dialog is not supported by ooDialog",
-              pos, c->ObjectToStringValue(rxID), c->ObjectToStringValue(controlName), c->ObjectToStringValue(rxDlg));
+    snprintf(buf, sizeof(buf), "Argument %zd (resource ID %s) the %s control in the %s dialog is not supported by ooDialog",
+             pos, c->ObjectToStringValue(rxID), c->ObjectToStringValue(controlName), c->ObjectToStringValue(rxDlg));
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -320,7 +320,7 @@ RexxObjectPtr controlNotSupportedException(RexxMethodContext *c, RexxObjectPtr r
 RexxObjectPtr noSuchPageException(RexxMethodContext *c, int32_t id, uint32_t index)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "There is no tab control with ID %d and a page at index %d", id, index);
+    snprintf(buf, sizeof(buf), "There is no tab control with ID %d and a page at index %d", id, index);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -344,7 +344,7 @@ RexxObjectPtr noSuchPageException(RexxMethodContext *c, int32_t id, uint32_t ind
 RexxObjectPtr noWindowsPageException(RexxMethodContext *c, size_t pageID, size_t pos)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "The Windows property sheet page, (argument %zd, page %zd,) has not been created", pos, pageID);
+    snprintf(buf, sizeof(buf), "The Windows property sheet page, (argument %zd, page %zd,) has not been created", pos, pageID);
     c->RaiseException1(Rexx_Error_Incorrect_method_user_defined, c->String(buf));
     return NULLOBJECT;
 }
@@ -367,7 +367,7 @@ RexxObjectPtr noWindowsPageException(RexxMethodContext *c, size_t pageID, size_t
 void *noWindowsPageDlgException(RexxMethodContext *c, size_t pageID)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "The dialog template for the Windows property sheet page (page %zd) could not be created", pageID);
+    snprintf(buf, sizeof(buf), "The dialog template for the Windows property sheet page (page %zd) could not be created", pageID);
     return executionErrorException(c->threadContext, buf);
 }
 
@@ -397,7 +397,7 @@ void *noWindowsPageDlgException(RexxMethodContext *c, size_t pageID)
 void *wrongClassReplyException(RexxThreadContext *c, const char *mName, const char *n)
 {
     TCHAR buffer[256];
-    _snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be of the %s class", mName, n);
+    snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be of the %s class", mName, n);
     return executionErrorException(c, buffer);
 }
 
@@ -429,8 +429,8 @@ void *wrongClassReplyException(RexxThreadContext *c, const char *mName, const ch
 void *wrongReplyListException(RexxThreadContext *c, const char *mName, const char *list, RexxObjectPtr actual)
 {
     TCHAR buffer[512];
-    _snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be one of %s; found %s",
-              mName, list, c->ObjectToStringValue(actual));
+    snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be one of %s; found %s",
+             mName, list, c->ObjectToStringValue(actual));
     return executionErrorException(c, buffer);
 }
 
@@ -463,8 +463,8 @@ void *wrongReplyListException(RexxThreadContext *c, const char *mName, const cha
 void *wrongReplyRangeException(RexxThreadContext *c, const char *mName, int32_t min, int32_t max, RexxObjectPtr actual)
 {
     TCHAR buffer[512];
-    _snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be in the range %I32d to %I32d; found %s",
-              mName, min, max, c->ObjectToStringValue(actual));
+    snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be in the range %I32d to %I32d; found %s",
+             mName, min, max, c->ObjectToStringValue(actual));
     return executionErrorException(c, buffer);
 }
 
@@ -494,7 +494,7 @@ void *wrongReplyRangeException(RexxThreadContext *c, const char *mName, int32_t 
 void *wrongReplyMsgException(RexxThreadContext *c, const char *mName, const char *msg)
 {
     TCHAR buffer[512];
-    _snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) %s", mName, msg);
+    snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) %s", mName, msg);
     return executionErrorException(c, buffer);
 }
 
@@ -526,8 +526,8 @@ void *wrongReplyMsgException(RexxThreadContext *c, const char *mName, const char
 void *wrongReplyNotBooleanException(RexxThreadContext *c, const char *mName, RexxObjectPtr actual)
 {
     TCHAR buffer[512];
-    _snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be .true or .false; found %s",
-              mName, c->ObjectToStringValue(actual));
+    snprintf(buffer, sizeof(buffer), "The reply from the event handler (%s) must be .true or .false; found %s",
+             mName, c->ObjectToStringValue(actual));
     return executionErrorException(c, buffer);
 }
 
@@ -556,7 +556,7 @@ void stringTooLongReplyException(RexxThreadContext *c, CSTRING method, size_t le
 void controlFailedException(RexxThreadContext *c, const char *msg, const char *func, const char *control)
 {
     TCHAR buffer[256];
-    _snprintf(buffer, sizeof(buffer), msg, func, control);
+    snprintf(buffer, sizeof(buffer), msg, func, control);
     systemServiceException(c, buffer);
 }
 
@@ -564,7 +564,7 @@ void controlFailedException(RexxThreadContext *c, const char *msg, const char *f
 void wrongWindowStyleException(RexxMethodContext *c, const char *obj, const char *style)
 {
     char msg[128];
-    _snprintf(msg, sizeof(msg), "This %s does not have the %s style", obj, style);
+    snprintf(msg, sizeof(msg), "This %s does not have the %s style", obj, style);
     userDefinedMsgException(c->threadContext, msg);
 }
 
@@ -572,16 +572,16 @@ void wrongWindowStyleException(RexxMethodContext *c, const char *obj, const char
 void bitmapTypeMismatchException(RexxMethodContext *c, CSTRING orig, CSTRING found, size_t pos)
 {
     char msg[256];
-    _snprintf(msg, sizeof(msg), "Button bitmaps must be the same; normal bitmap is %s, arg %zd bitmap is %s",
-              orig, pos, found);
+    snprintf(msg, sizeof(msg), "Button bitmaps must be the same; normal bitmap is %s, arg %zd bitmap is %s",
+             orig, pos, found);
     userDefinedMsgException(c, msg);
 }
 
 void customDrawMismatchException(RexxThreadContext *c, uint32_t id, oodControl_t type)
 {
     TCHAR buffer[256];
-    _snprintf(buffer, sizeof(buffer),
-              "The control marked for custom draw with id %d is not a %s control", id, controlType2controlName(type));
+    snprintf(buffer, sizeof(buffer),
+             "The control marked for custom draw with id %d is not a %s control", id, controlType2controlName(type));
 
     executionErrorException(c, buffer);
 }
@@ -595,7 +595,7 @@ RexxObjectPtr tooManyPagedTabsException(RexxMethodContext *c, uint32_t count, bo
     {
         insert = "paged";
     }
-    _snprintf(buffer, sizeof(buffer), "%d exceeds the maximum (%d) of allowable %s tabs", count, MAXMANAGEDTABS, insert);
+    snprintf(buffer, sizeof(buffer), "%d exceeds the maximum (%d) of allowable %s tabs", count, MAXMANAGEDTABS, insert);
 
     userDefinedMsgException(c, buffer);
     return NULLOBJECT;
@@ -637,7 +637,7 @@ bool requiredOS(RexxMethodContext *context, const char *method, const char *osNa
     {
         char buf[256];
 
-        _snprintf(buf, sizeof(buf), "The %s() method requires Windows %s or later", method, osName);
+        snprintf(buf, sizeof(buf), "The %s() method requires Windows %s or later", method, osName);
         context->RaiseException1(Rexx_Error_Incorrect_method_user_defined, context->String(buf));
         return false;
     }
@@ -683,7 +683,7 @@ bool requiredOS(RexxMethodContext *context, os_name_t os, const char *msg, const
     {
         char buf[256];
 
-        _snprintf(buf, sizeof(buf), "%s requires %s or later", msg, osName);
+        snprintf(buf, sizeof(buf), "%s requires %s or later", msg, osName);
 
         context->RaiseException1(Rexx_Error_System_service_user_defined, context->String(buf));
         return false;
@@ -711,7 +711,7 @@ bool requiredComCtl32Version(RexxMethodContext *context, const char *methodName,
     {
         char msg[256];
 
-        _snprintf(msg, sizeof(msg), "The %s() method requires %s or later", methodName, comctl32VersionName(minimum));
+        snprintf(msg, sizeof(msg), "The %s() method requires %s or later", methodName, comctl32VersionName(minimum));
 
         context->RaiseException1(Rexx_Error_System_service_user_defined, context->String(msg));
         return false;
@@ -740,8 +740,8 @@ bool requiredComCtl32Version(RexxMethodContext *context, DWORD minimum, const ch
     {
         char buf[256];
 
-        _snprintf(buf, sizeof(buf), "%s requires %s or later; actual %s", msg,
-                  comctl32VersionName(minimum), ComCtl32VersionStr);
+        snprintf(buf, sizeof(buf), "%s requires %s or later; actual %s", msg,
+                 comctl32VersionName(minimum), ComCtl32VersionStr);
 
         context->RaiseException1(Rexx_Error_System_service_user_defined, context->String(buf));
         return false;
@@ -825,9 +825,9 @@ oodClass_t oodClass(RexxMethodContext *c, RexxObjectPtr obj, oodClass_t *types, 
 int32_t idError(RexxMethodContext *c, RexxObjectPtr rxID)
 {
     char buf[256];
-    _snprintf(buf, sizeof(buf),
-              "Error trying to add a dialog resource:\n\n%s is an undefined, non-numeric,\nidentification number.",
-              c->ObjectToStringValue(rxID));
+    snprintf(buf, sizeof(buf),
+             "Error trying to add a dialog resource:\n\n%s is an undefined, non-numeric,\nidentification number.",
+             c->ObjectToStringValue(rxID));
 
     internalErrorMsgBox(buf, OOD_RESOURCE_ERR_TITLE);
     return -1;

@@ -503,7 +503,7 @@ MsgReplyType tvnBeginDrag(RexxThreadContext *c, CSTRING methodName, uint32_t tag
     {
         char buff[64];
 
-        _snprintf(buff, sizeof(buff), "%d %d", pnmtv->ptDrag.x, pnmtv->ptDrag.y);
+        snprintf(buff, sizeof(buff), "%d %d", pnmtv->ptDrag.x, pnmtv->ptDrag.y);
 
         RexxStringObject ptStr = c->String(buff);
         args = c->ArrayOfFour(idFrom, hItem, ptStr, rxTv);
@@ -875,11 +875,7 @@ MsgReplyType tvnGetInfoTip(RexxThreadContext *c, CSTRING methodName, uint32_t ta
         CSTRING newText = c->ObjectToStringValue(rxReply);
         if ( strlen(newText) > 0 )
         {
-            int32_t l = _snprintf(tip->pszText, tip->cchTextMax - 1, "%s", newText);
-            if ( l < 0 || l ==  tip->cchTextMax - 1 )
-            {
-                tip->pszText[tip->cchTextMax - 1] = '\0';
-            }
+            snprintf(tip->pszText, tip->cchTextMax, "%s", newText);
         }
     }
     else

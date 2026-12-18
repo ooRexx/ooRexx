@@ -1075,7 +1075,12 @@ MsgReplyType tbnGetButtonInfo(RexxThreadContext *c, CSTRING methodName, uint32_t
         TBBUTTON *tbb = (TBBUTTON *)c->ObjectToCSelf(rxTbb);
         memcpy(&nmtb->tbButton, tbb, sizeof(TBBUTTON));
 
-        strcpy(nmtb->pszText, (char *)tbb->iString);
+        // The text is cut if it is longer than the buffer.  There is none if the
+        // Rexx programmer did not set it.
+        if ( nmtb->pszText != NULL && nmtb->cchText > 0 )
+        {
+            snprintf(nmtb->pszText, nmtb->cchText, "%s", tbb->iString == 0 ? "" : (char *)tbb->iString);
+        }
         tbb->iString = NULL;
         setWindowPtr(pcpbd->hDlg, DWLP_MSGRESULT, TRUE);
     }

@@ -240,7 +240,7 @@ RexxStringObject controlWindow2rexxString(RexxMethodContext *c, HWND hControl)
     TCHAR buf[512];
     if ( RealGetWindowClass(hControl, buf, sizeof(buf)) == 0)
     {
-        _snprintf(buf, sizeof(buf), "Unknown control System Error Code: %d\n", GetLastError());
+        snprintf(buf, sizeof(buf), "Unknown control System Error Code: %d\n", GetLastError());
     }
     return c->String(buf);
 }

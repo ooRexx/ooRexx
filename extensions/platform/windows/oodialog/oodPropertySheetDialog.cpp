@@ -159,8 +159,8 @@ void tcWrongRangeException(RexxThreadContext *c, CSTRING method, int32_t min, in
                             pCPlainBaseDialog pcpbd)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "The return from method %s() must be a whole number from %d to %d; found %s",
-              method, min, max, c->ObjectToStringValue(actual));
+    snprintf(buf, sizeof(buf), "The return from method %s() must be a whole number from %d to %d; found %s",
+             method, min, max, c->ObjectToStringValue(actual));
 
     c->RaiseException1(Rexx_Error_Execution_user_defined, c->String(buf));
     tcCheckForCondition(c, pcpbd);
@@ -183,8 +183,8 @@ void tcInvalidReturnListException(RexxThreadContext *c, CSTRING method, CSTRING 
                                    pCPlainBaseDialog pcpbd)
 {
     TCHAR buf[256];
-    _snprintf(buf, sizeof(buf), "The return from method %s() must be one of %s; found %s",
-              method, list, c->ObjectToStringValue(actual));
+    snprintf(buf, sizeof(buf), "The return from method %s() must be one of %s; found %s",
+             method, list, c->ObjectToStringValue(actual));
 
     c->RaiseException1(Rexx_Error_Execution_user_defined, c->String(buf));
     tcCheckForCondition(c, pcpbd);
@@ -4242,7 +4242,7 @@ bool initPageDlgFrame(RexxThreadContext *c, pPageDialogInfo ppdi)
             return false;
         }
 
-        _snprintf(t, 32, "Page %d", ppdi->pageNumber + 1);
+        snprintf(t, 32, "Page %d", ppdi->pageNumber + 1);
         ppdi->newTitle = t;
     }
 

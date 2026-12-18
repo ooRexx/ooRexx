@@ -141,8 +141,8 @@
 #define MAX_PROGID                   32
 #define MAX_FRIENDLY_NAME            64
 
-#define MAX_EXT_NAME   32                  // Length of an extension, includes the dot
-#define MAX_EXT_DISPLAY  MAX_EXT_NAME + 4  // Add a prefix, max 4 chars, to the extension name
+#define MAX_EXT_NAME   256                 // Buffer for an extension, includes the dot and the ending null
+#define MAX_EXT_DISPLAY  (MAX_EXT_NAME + 5) // Add a prefix, max 5 chars, to the extension name
 #define MAX_HKEY_NAME  255                 // Length for a subkey name buffer
 #define MAX_HKEY_VALUE 16383               // Length for a subky value buffer
 

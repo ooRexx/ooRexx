@@ -783,8 +783,8 @@ RexxMethod3(RexxObjectPtr, app_requiredOS, CSTRING, os, CSTRING, name, CSELF, pC
     {
         char buf[512];
 
-        _snprintf(buf, 511, "The %s application requires Windows %s or\n"
-                            "later.  It can not run on %s\n", name, os, getWindowsName());
+        snprintf(buf, 512, "The %s application requires Windows %s or\n"
+                           "later.  It can not run on %s\n", name, os, getWindowsName());
 
         MessageBox(NULL, buf, "ooDialog Application Error", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 
@@ -1170,11 +1170,11 @@ RexxMethod1(RexxStringObject, dlgutil_version_cls, OPTIONAL_CSTRING, format)
     switch ( toupper(*format) )
     {
         case 'L' :
-            _snprintf(buf, sizeof(buf), "%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD);
+            snprintf(buf, sizeof(buf), "%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD);
             break;
 
         case 'S' :
-            _snprintf(buf, sizeof(buf), "%u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
+            snprintf(buf, sizeof(buf), "%u.%u.%u.%u", OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
             break;
 
         case 'C' :
@@ -1194,8 +1194,8 @@ RexxMethod1(RexxStringObject, dlgutil_version_cls, OPTIONAL_CSTRING, format)
 
         case 'F' :
         default :
-            _snprintf(buf, sizeof(buf), "ooDialog Version %u.%u.%u.%u (an ooRexx Windows Extension)",
-                      OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
+            snprintf(buf, sizeof(buf), "ooDialog Version %u.%u.%u.%u (an ooRexx Windows Extension)",
+                     OOD_VER, OOD_REL, OOD_MOD, OOD_BLD);
             break;
 
     }
@@ -1256,7 +1256,7 @@ RexxMethod1(RexxObjectPtr, dlgutil_getGuid_cls, OPTIONAL_logical_t, conventional
     {
         char buf[64];
 
-        _snprintf(buf, sizeof(buf), "{%s}", strUuid);
+        snprintf(buf, sizeof(buf), "{%s}", strUuid);
         result = context->String(buf);
     }
     else
@@ -1300,12 +1300,12 @@ RexxMethod1(RexxObjectPtr, dlgutil_errMsg_cls, CSTRING, _errCode)
         {
             *nl = '\0';
         }
-        _snprintf(buff, sizeof(buff), "Error code %u (0x%08x): %s", errCode, errCode, errBuff);
+        snprintf(buff, sizeof(buff), "Error code %u (0x%08x): %s", errCode, errCode, errBuff);
         LocalFree(errBuff);
     }
     else
     {
-        _snprintf(buff, sizeof(buff), "Internal Windows error formatting the message (%u)", rc);
+        snprintf(buff, sizeof(buff), "Internal Windows error formatting the message (%u)", rc);
     }
 
     result = context->String(buff);

@@ -968,8 +968,10 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
     BITMAPFILEHEADER BmpFileHdr;
     BITMAPINFOHEADER BmpInfoHdr;
     BITMAPCOREHEADER BmpCoreHdr;
-    WORD wColors, wColorTableSize, wBytes, w;
-    DWORD dwBISize, dwBitsSize, dwBytes, dwSize;
+    WORD wColors, w;
+    DWORD dwColorTableSize, dwBISize, dwBitsSize, dwBytes, dwSize;
+    LONG fileSize;
+    uint64_t neededBits;
     LPBITMAPINFO pBmpInfo = NULL;
     HPSTR pBits = NULL;
     BOOL bIsPM = FALSE;
@@ -990,8 +992,8 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
             FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, err,
             MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPSTR)&errBuff, 0, NULL);
 
-            _snprintf(msg, 512, "Failed to open the bitmap file: %s.\n\nSystem error (%u):\n%s",
-                      szFile, err, errBuff);
+            snprintf(msg, 512, "Failed to open the bitmap file: %s.\n\nSystem error (%u):\n%s",
+                     szFile, err, errBuff);
             MessageBox(NULL, msg,  "ooDialog Error", MB_OK | MB_ICONASTERISK);
 
             LocalFree(msg);
@@ -1005,8 +1007,11 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
         return NULL;
     }
 
-    wBytes = _lread(fd, (LPSTR)&BmpFileHdr, sizeof(BmpFileHdr));
-    if (wBytes != sizeof(BmpFileHdr)) goto $abort;
+    fileSize = _llseek(fd, 0, SEEK_END);
+    _llseek(fd, 0, SEEK_SET);
+
+    dwBytes = _lread(fd, (LPSTR)&BmpFileHdr, sizeof(BmpFileHdr));
+    if (dwBytes != sizeof(BmpFileHdr)) goto $abort;
 
     if (BmpFileHdr.bfType != 0x4D42) goto $abort;
 
@@ -1016,8 +1021,8 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
     // out to be a PM DIB file we'll convert it later.
     //
 
-    wBytes = _lread(fd, (LPSTR)&BmpInfoHdr, sizeof(BmpInfoHdr));
-    if (wBytes != sizeof(BmpInfoHdr)) goto $abort;
+    dwBytes = _lread(fd, (LPSTR)&BmpInfoHdr, sizeof(BmpInfoHdr));
+    if (dwBytes != sizeof(BmpInfoHdr)) goto $abort;
 
     //
     // check we got a real Windows DIB file
@@ -1035,8 +1040,8 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
 
         _llseek(fd, sizeof(BITMAPFILEHEADER), SEEK_SET);
 
-        wBytes = _lread(fd, (LPSTR)&BmpCoreHdr, sizeof(BmpCoreHdr));
-        if (wBytes != sizeof(BmpCoreHdr)) goto $abort;
+        dwBytes = _lread(fd, (LPSTR)&BmpCoreHdr, sizeof(BmpCoreHdr));
+        if (dwBytes != sizeof(BmpCoreHdr)) goto $abort;
 
         BmpInfoHdr.biSize = sizeof(BITMAPINFOHEADER);
         BmpInfoHdr.biWidth = (DWORD) BmpCoreHdr.bcWidth;
@@ -1053,6 +1058,30 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
     }
 
     //
+    // make sure it's not RLE
+    //
+
+    if (BmpInfoHdr.biCompression != BI_RGB) goto $badData;
+
+    //
+    // the file may be damaged: do not trust the sizes in its headers.  The bits
+    // have to be in the file, and there have to be enough of them for the width
+    // and the height.
+    //
+
+    if (fileSize < 0 || BmpFileHdr.bfSize > (DWORD)fileSize ||
+        BmpFileHdr.bfOffBits > BmpFileHdr.bfSize) goto $badData;
+
+    if (BmpInfoHdr.biWidth <= 0 || BmpInfoHdr.biHeight == 0 || BmpInfoHdr.biBitCount > 32 ||
+        BmpInfoHdr.biClrUsed > 0xFFFF) goto $badData;
+
+    dwBitsSize = BmpFileHdr.bfSize - BmpFileHdr.bfOffBits;
+
+    neededBits = (((uint64_t)BmpInfoHdr.biWidth * BmpInfoHdr.biBitCount + 31) / 32) * 4;
+    neededBits *= (uint64_t)(BmpInfoHdr.biHeight < 0 ? -(int64_t)BmpInfoHdr.biHeight : BmpInfoHdr.biHeight);
+    if (neededBits > dwBitsSize) goto $badData;
+
+    //
     // ok so we got a real DIB file so work out
     // how much memory we need for the BITMAPINFO
     // structure, color table and bits.  Allocate it,
@@ -1061,10 +1090,9 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
     //
 
     wColors = numDIBColorEntries((LPBITMAPINFO) &BmpInfoHdr);
-    wColorTableSize = wColors * sizeof(RGBQUAD);
-    dwBitsSize = BmpFileHdr.bfSize - BmpFileHdr.bfOffBits;
+    dwColorTableSize = wColors * (DWORD) sizeof(RGBQUAD);
     dwBISize = (DWORD) sizeof(BITMAPINFOHEADER)
-           + (DWORD) wColorTableSize;
+           + dwColorTableSize;
     dwSize = dwBISize + dwBitsSize;
 
     pBmpInfo = (LPBITMAPINFO) LocalAlloc(LMEM_FIXED, dwSize);
@@ -1079,11 +1107,11 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
         // read the color table from the file
         //
 
-        wBytes = _lread(fd,
-                        ((LPSTR) pBmpInfo) + sizeof(BITMAPINFOHEADER),
-                        wColorTableSize);
+        dwBytes = _lread(fd,
+                         ((LPSTR) pBmpInfo) + sizeof(BITMAPINFOHEADER),
+                         dwColorTableSize);
 
-        if (wBytes != wColorTableSize) goto $abort;
+        if (dwBytes != dwColorTableSize) goto $abort;
 
     } else {
 
@@ -1094,8 +1122,8 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
 
         lpRGB = (LPRGBQUAD) ((LPSTR) pBmpInfo + sizeof(BITMAPINFOHEADER));
         for (w=0; w<wColors; w++) {
-            wBytes = _lread(fd, (LPSTR) &rgbt, sizeof(RGBTRIPLE));
-            if (wBytes != sizeof(RGBTRIPLE)) goto $abort;
+            dwBytes = _lread(fd, (LPSTR) &rgbt, sizeof(RGBTRIPLE));
+            if (dwBytes != sizeof(RGBTRIPLE)) goto $abort;
             lpRGB->rgbBlue = rgbt.rgbtBlue;
             lpRGB->rgbGreen = rgbt.rgbtGreen;
             lpRGB->rgbRed = rgbt.rgbtRed;
@@ -1118,14 +1146,11 @@ LPBITMAPINFO loadDIB(const char *szFile, uint32_t *lastError)
 
     _lclose(fd);
 
-
-    //
-    // make sure it's not RLE
-    //
-
-    if (pBmpInfo->bmiHeader.biCompression != BI_RGB) goto $abort;
-
     return (LPBITMAPINFO) pBmpInfo;
+
+$badData: // the file is not a bitmap that we can use
+
+    SetLastError(ERROR_INVALID_DATA);
 
 $abort: // crap out
 
@@ -1713,7 +1738,7 @@ bool getSystemColor(RexxMethodContext *c, RexxObjectPtr clr, uint32_t *color, si
     else
     {
         TCHAR buffer[512];
-        _snprintf(buffer, sizeof(buffer), "Argument %zd is not a valid system color keyword; found %s", argPos, keyword);
+        snprintf(buffer, sizeof(buffer), "Argument %zd is not a valid system color keyword; found %s", argPos, keyword);
         userDefinedMsgException(c, buffer);
 
         return false;
