@@ -2151,6 +2151,16 @@ halted:
   if set then do
     if \value~isA(.String) then signal badValue
     if \value~dataType("W") then signal badValue
+    -- the fields of one byte: a system may keep the low byte and say nothing
+    least = .nil
+    select case name
+      when "IP_TOS", "IPV6_TCLASS" then least = 0
+      when "IP_TTL" then least = 1
+      when "IPV6_UNICAST_HOPS" then least = -1     -- the system's default, as some systems read it
+      otherwise nop
+    end
+    if least \== .nil then
+      if value < least | value > 255 then raise syntax 88.907 array("value", least, 255, value)
     r = self~nOption(name, 1, value + 0)
   end
   else r = self~nOption(name, 0, 0)
@@ -2363,6 +2373,30 @@ halted:
   lists = .array~new                         -- file (.nil: lists given), lists, certificates; its file's state
   version = 0                                -- one more each time what it says changes
   lastLook = 0                               -- when its files were last looked at (fullDate)
+
+/** copy: another TLSOptions with the same settings, and lists of its own:
+    a certificate trusted, a pin or a revocation list added to one is not in
+    the other. */
+::method copy
+  use strict arg
+  new = self~copy:super
+  new~ownLists
+  return new
+
+-- A copy's lists and their entries (which change as their files do), its own.
+::method ownLists package
+  expose trusts pins identities protocols lists
+  pins = pins~copy
+  protocols = protocols~copy
+  trusts = ownEntries(trusts)
+  lists = ownEntries(lists)
+  identities = ownEntries(identities)
+  do e over identities
+    e~staples = ownEntries(e~staples)
+    do st over e~staples                       -- being fetched for the other: this one fetches it too
+      if st~hasIndex("BUSY") then st~busy = .false
+    end
+  end
 
 /** trust(file [, password]): trusts the certificates in file (PEM, DER, or
     a PKCS#12 keystore with its password, as Java's keytool makes them),
@@ -4955,10 +4989,15 @@ halted:
 
 -- receive and peek (peek .true): nReceive or nPeek, which wait in slices.
 ::method take private unguarded
-  expose receiveTimeout
+  expose receiveTimeout late
   signal on halt name halted
   use arg peek
   self~checkOpen
+  if var("late"), late \== .nil then do       -- an error that a peek met, and left
+    r = late
+    if \peek then late = .nil
+    self~raiseError(r, "", "")
+  end
   timeout = receiveTimeout
   if timeout == .nil then timeout = -1
   self~enterRead(.false)                     -- see ReadGate
@@ -4979,7 +5018,12 @@ halted:
       return d
     end
     when r[1] == "TIMEOUT" then return .nil
-    otherwise self~raiseError(r, "", "")
+    otherwise
+      if r~items == 7 then do                  -- "TAKEN": a peek took it off the socket (Linux)
+        r~delete(7)
+        late = r
+      end
+      self~raiseError(r, "", "")
   end
   return
 halted:
@@ -4989,7 +5033,7 @@ halted:
     datagrams are received. A datagram to a port where nobody listens can
     then make the next receive (or send) fail with "connection refused". */
 ::method connect
-  expose peer
+  expose peer late
   signal on halt name halted
   use strict arg host, port
   host = host~string
@@ -4997,6 +5041,7 @@ halted:
     raise syntax 88.908 array("host")
   port = checkPort(port, "UDPSocket~connect")
   self~checkOpen
+  late = .nil                                  -- of the peer before
   r = self~nConnect(host, port, .Network~lookupLeft)
   loop while r[1] == "LOOKUP"                -- a name's lookup: see "Lookups" in oosockets.cpp
     r = self~nConnect(host, port, r[2])
@@ -5011,9 +5056,10 @@ halted:
     send takes a host and a port again, and datagrams from anywhere are
     received. Nothing to undo (not connected, or closed): nothing done. */
 ::method disconnect
-  expose peer closed
+  expose peer closed late
   use strict arg
   if peer == .nil then return
+  late = .nil                                  -- of the peer it had
   if closed then do
     peer = .nil
     return
@@ -5210,8 +5256,10 @@ halted:
   raise propagate
 
 ::method readyNow package unguarded
-  expose closed
-  return closed
+  expose closed late
+  use arg mode
+  if closed then return .true
+  return mode == "R" & var("late") & late \== .nil      -- an error that a peek left
 
 ::method checkOpen private unguarded
   expose closed port
@@ -6827,7 +6875,10 @@ halted:
     form, "\# 4 C0000201", with the bytes in rdata. For "PTR" the name may
     be an address (192.0.2.1 asks for 1.2.0.192.in-addr.arpa). A name with
     characters that are not ASCII is converted, as a host's (toASCII); to
-    ask for the bytes themselves, write them as "\DDD". The name
+    ask for the bytes themselves, write them as "\DDD". But what comes
+    before a "_service._tcp" (or "._udp") pair is the name of an instance of
+    the service (DNS service discovery, RFC 6763), and is asked for as it
+    is, in UTF-8: "Büro Drucker._ipp._tcp.local". The name
     servers are nameServers', asked one after the other, over UDP (TCP when
     the answer does not fit), as often and for as long as
     nameServerAttempts and nameServerTimeout say (by default resolv.conf's
@@ -6857,10 +6908,15 @@ halted:
     reverse = reverseName(name)
     if reverse \== .nil then qname = reverse
   end
-  ascii = self~nToASCII(qname)
+  -- "Büro Drucker._ipp._tcp.local": the instance's name is its UTF-8 bytes
+  at = dnsServiceAt(qname)
+  instance = qname~left(at - 1)
+  if shownBytes(instance) \== instance then
+    raise syntax 88.917 array("name", "must be a domain name: it is not in UTF-8; found" shownBytes(name))
+  ascii = self~nToASCII(qname~substr(at))
   if ascii[1] \== "OK" then
-    raise syntax 88.917 array("name", "must be a domain name:" ascii[2]"; found" name)
-  encoded = dnsEncode(ascii[2])
+    raise syntax 88.917 array("name", "must be a domain name:" ascii[2]"; found" shownBytes(name))
+  encoded = dnsEncode(instance || ascii[2])
   if encoded == .nil then
     raise syntax 88.917 array("name", "must be a domain name; found" name)
   setup = self~dnsSetup(name)
@@ -6914,7 +6970,7 @@ halted:
   if name == "" then raise syntax 88.908 array("name")
   r = self~nToASCII(name)
   if r[1] == "OK" then return r[2]
-  raise syntax 88.917 array("name", "must be a host name:" r[2]"; found" name)
+  raise syntax 88.917 array("name", "must be a host name:" r[2]"; found" shownBytes(name))
 
 /** toUnicode(name) (R3): a host name to show to people: its "xn--" labels
     as the characters they stand for, in UTF-8. A name that has none, or
@@ -7322,6 +7378,79 @@ halted:
   if out~length > 255 then return .nil
   return out
 
+-- Where in a name (text) the "_service._tcp" or "._udp" pair begins that
+-- has the name of an instance before it (RFC 6763, 4.3); 1 if there is none.
+::routine dnsServiceAt
+  use arg name
+  starts = .array~of(1)
+  i = 1
+  do while i <= name~length
+    c = name~subchar(i)
+    if c == "\" then i += 1                    -- "\.": part of a label
+    else if c == "." then starts~append(i + 1)
+    i += 1
+  end
+  starts~append(name~length + 2)
+  do k = starts~items - 2 to 2 by -1
+    if dnsServicePair(name~substr(starts[k], starts[k + 1] - starts[k] - 1), -
+                      name~substr(starts[k + 1], starts[k + 2] - starts[k + 1] - 1)) then return starts[k]
+  end
+  return 1
+
+::routine dnsServicePair
+  use arg service, proto
+  if service~left(1) \== "_" | service~length < 2 then return .false
+  proto = proto~lower
+  return proto == "_tcp" | proto == "_udp"
+
+-- The label of a service's instance as text: UTF-8 as it is, and as "\DDD"
+-- only the bytes that are not, control characters, and the characters that
+-- are not seen (format characters, as U+202E, which could disguise a name).
+::routine dnsInstance
+  use arg label
+  out = ""
+  i = 1
+  do while i <= label~length
+    c = label~subchar(i)
+    n = utf8Size(label, i)
+    select
+      when n == 0 then show = .false
+      when n == 1 then show = c >>= " " & c \== "7F"x
+      otherwise show = \unseen(label~substr(i, n))
+    end
+    n = max(n, 1)
+    select
+      when c == "." | c == "\" then out ||= "\"c
+      when show then out ||= label~substr(i, n)
+      otherwise
+        do k = i for n
+          out ||= "\"label~subchar(k)~c2d~right(3, "0")
+        end
+    end
+    i += n
+  end
+  return out
+
+-- Is a character (in UTF-8, not ASCII) a control or format character
+-- (Unicode's Cc and Cf), or a line or paragraph separator?
+::routine unseen
+  use arg c
+  b = c~c2x~x2b
+  select case c~length
+    when 2 then n = (b~substr(4, 5) || b~substr(11, 6))~b2x~x2d
+    when 3 then n = (b~substr(5, 4) || b~substr(11, 6) || b~substr(19, 6))~b2x~x2d
+    otherwise n = (b~substr(6, 3) || b~substr(11, 6) || b~substr(19, 6) || b~substr(27, 6))~b2x~x2d
+  end
+  ranges = .array~of((128, 159), (173, 173), (1536, 1541), (1564, 1564), (1757, 1757), (1807, 1807), -
+                     (2192, 2193), (2274, 2274), (6158, 6158), (8203, 8207), (8232, 8238), (8288, 8303), -
+                     (65279, 65279), (65529, 65531), (69821, 69821), (69837, 69837), (78896, 78911), -
+                     (113824, 113827), (119155, 119162), (917504, 917631))
+  do x over ranges
+    if n < x[1] then return .false
+    if n <= x[2] then return .true
+  end
+  return .false
+
 -- A label as text: see dnsEncode.
 ::routine dnsLabel
   use arg label
@@ -7486,13 +7615,21 @@ halted:
       when n >= 64 then return .nil
       otherwise
         if pos + n > msg~length then return .nil
-        labels~append(dnsLabel(msg~substr(pos + 1, n)))
+        labels~append(msg~substr(pos + 1, n))
         size += n + 1
         if size > 255 then return .nil
         pos += n + 1
     end
   end
   if labels~items == 0 then return .array~of(".", next)
+  instances = 0                              -- how many labels come before a "_service._tcp" pair
+  do k = labels~items - 1 to 2 by -1 while instances == 0
+    if dnsServicePair(labels[k], labels[k + 1]) then instances = k - 1
+  end
+  do k = 1 to labels~items
+    if k <= instances then labels[k] = dnsInstance(labels[k])
+    else labels[k] = dnsLabel(labels[k])
+  end
   return .array~of(labels~makeString("L", "."), next)
 
 -- The records of the answer of type code (class IN), as .DNSRecord; .nil
@@ -7837,7 +7974,7 @@ halted:
       ok = rest \== "" & rest~verify("abcdefghijklmnopqrstuvwxyz0123456789-.") == 0 & rest~pos("..") == 0 & rest~left(1) \== "."
     end
     if \ok then
-      raise syntax 88.917 array(what, "must be DNS names (a leading ""*."" for any one label); found" '"'item~string'"')
+      raise syntax 88.917 array(what, "must be DNS names (a leading ""*."" for any one label); found" '"'shownBytes(item~string)'"')
     names~append(n)
   end
   if names~items == 0 then
@@ -8158,7 +8295,68 @@ halted:
 -- (a pin has no name, a server's handshake always the name "TLS").
 ::routine failureItems
   use arg text, name, number, system, layer
+  if text~pos("it is not in UTF-8") > 0 then text = shownBytes(text)
+  if "X509_V_ERR_HOSTNAME_MISMATCH ERRSECHOSTNAMEMISMATCH CERT_E_CN_NO_MATCH"~wordPos(name~string~upper) > 0 then
+    text = withASCII(text)
   return .array~of(text, name, number, system, layer, failureKind(text~string, name~string~upper, layer))
+
+-- "... (möller.example, port 443)", the certificate is not for that name:
+-- with the form that was compared, "(möller.example = xn--mller-jua.example,
+-- port 443)".
+::routine withASCII
+  use arg text
+  at = text~lastPos(", port ")
+  if at == 0 then return text
+  begin = text~lastPos("(", at)
+  if begin == 0 then return text
+  host = text~substr(begin + 1, at - begin - 1)
+  r = .Network~nToASCII(host)
+  if r[1] \== "OK" then return text
+  if r[2] == host then return text
+  return text~left(at - 1) "=" r[2] || text~substr(at)
+
+-- A text with the bytes that are not UTF-8 as Rexx writes them: m'FC'xller.
+::routine shownBytes
+  use arg text
+  if text~verify(xrange("00"x, "7F"x)) == 0 then return text
+  out = ""
+  i = 1
+  do while i <= text~length
+    n = utf8Size(text, i)
+    if n == 0 then do
+      out ||= "'"text~subchar(i)~c2x"'x"
+      i += 1
+    end
+    else do
+      out ||= text~substr(i, n)
+      i += n
+    end
+  end
+  return out
+
+-- How many bytes the UTF-8 character at i of text has; 0 if there is none.
+::routine utf8Size
+  use arg text, i
+  c = text~subchar(i)
+  select
+    when c <<= "7F"x then return 1
+    when c << "C2"x then return 0
+    when c <<= "DF"x then n = 2
+    when c <<= "EF"x then n = 3
+    when c <<= "F4"x then n = 4
+    otherwise return 0
+  end
+  rest = text~substr(i + 1, n - 1, "00"x)
+  if rest~verify(xrange("80"x, "BF"x)) \== 0 then return 0
+  second = rest~left(1)
+  select case c                                -- overlong, a surrogate, above U+10FFFF
+    when "E0"x then if second << "A0"x then return 0
+    when "ED"x then if second >>= "A0"x then return 0
+    when "F0"x then if second << "90"x then return 0
+    when "F4"x then if second >>= "90"x then return 0
+    otherwise nop
+  end
+  return n
 
 ::routine failureKind
   use arg text, name, layer
@@ -8733,6 +8931,15 @@ halted:
   use arg who, what
   if what \== "value" then return what
   return who~substr(who~pos("~") + 1)~strip("T", "=")
+
+-- An Array's Directories, copied.
+::routine ownEntries
+  use arg entries
+  own = .array~new
+  do e over entries
+    own~append(e~copy)
+  end
+  return own
 
 -- Is value a whole number? (.nil, an array, have no dataType method.)
 ::routine isWhole

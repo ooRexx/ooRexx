@@ -6703,6 +6703,222 @@ static bool identityData(const TlsIdentity &id, std::string &data, std::string &
     return readFile(id.file.c_str(), data, why);
 }
 
+// A PEM file's blocks: the label ("CERTIFICATE"), the bytes, and whether it
+// is a key encrypted in OpenSSL's old way (a "Proc-Type: 4,ENCRYPTED" header).
+struct PemBlock
+{
+    std::string label;
+    std::string der;
+    bool oldEncrypted = false;
+};
+
+static int base64Value(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static std::vector<PemBlock> pemBlocks(const std::string &data)
+{
+    std::vector<PemBlock> blocks;
+    size_t at = 0;
+    for (;;)
+    {
+        size_t begin = data.find("-----BEGIN ", at);
+        if (begin == std::string::npos)
+        {
+            break;
+        }
+        size_t labelEnd = data.find("-----", begin + 11);
+        if (labelEnd == std::string::npos)
+        {
+            break;
+        }
+        PemBlock b;
+        b.label = data.substr(begin + 11, labelEnd - begin - 11);
+        std::string endLine = "-----END " + b.label + "-----";
+        size_t end = data.find(endLine, labelEnd + 5);
+        if (end == std::string::npos)
+        {
+            break;
+        }
+        at = end + endLine.size();
+        // The body: header lines ("Name: value") are left out, the rest
+        // is base64.
+        unsigned bits = 0;
+        int nbits = 0;
+        size_t line = labelEnd + 5;
+        while (line < end)
+        {
+            size_t eol = data.find('\n', line);
+            if (eol == std::string::npos || eol > end)
+            {
+                eol = end;
+            }
+            std::string text = data.substr(line, eol - line);
+            line = eol + 1;
+            if (text.find(':') != std::string::npos)
+            {
+                b.oldEncrypted = b.oldEncrypted || text.find("ENCRYPTED") != std::string::npos;
+                continue;
+            }
+            for (char c : text)
+            {
+                int v = base64Value(c);
+                if (v < 0)
+                {
+                    continue;                  // '=', spaces, CR
+                }
+                bits = (bits << 6) | (unsigned)v;
+                nbits += 6;
+                if (nbits >= 8)
+                {
+                    nbits -= 8;
+                    b.der.push_back((char)((bits >> nbits) & 0xFF));
+                }
+            }
+        }
+        blocks.push_back(b);
+    }
+    return blocks;
+}
+
+// Reads one DER element at p (of what is left, n): its tag, its contents
+// (offset and size), and where the next element starts. False if malformed.
+static bool derNext(const std::string &d, size_t p, unsigned char &tag, size_t &start, size_t &size, size_t &next)
+{
+    if (p + 2 > d.size())
+    {
+        return false;
+    }
+    tag = (unsigned char)d[p];
+    size_t len = (unsigned char)d[p + 1];
+    size_t q = p + 2;
+    if (len & 0x80)
+    {
+        size_t k = len & 0x7F;
+        if (k == 0 || k > 4 || k > d.size() - q)
+        {
+            return false;
+        }
+        len = 0;
+        for (size_t i = 0; i < k; i++)
+        {
+            len = (len << 8) | (unsigned char)d[q + i];
+        }
+        q += k;
+    }
+    if (len > d.size() - q)            // (no q + len: it could wrap)
+    {
+        return false;
+    }
+    start = q;
+    size = len;
+    next = q + len;
+    return true;
+}
+
+// Keys and keystores protected in an old way (Rony, 19/12/2026): OpenSSL 3
+// refuses some without its legacy provider and Schannel reads them; here
+// they are refused on every system, with the command that converts them.
+
+// The old password-based encryption that data (a PKCS#8 key's or a PKCS#12
+// file's bytes) names, or "". By the OID's bytes wherever they are: the
+// files of some programs are in BER, with lengths left open. aesOnly (a
+// PKCS#12 file): of PBES2's ciphers, only AES is not old.
+static std::string oldEncryption(const std::string &data, bool aesOnly)
+{
+    static const struct { const char *oid; size_t size; const char *name; } old[] =
+    {
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x01", 12, "pbeWithSHA1And128BitRC4"},
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x02", 12, "pbeWithSHA1And40BitRC4"},
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x03", 12, "pbeWithSHA1And3-KeyTripleDES-CBC"},
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x04", 12, "pbeWithSHA1And2-KeyTripleDES-CBC"},
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x05", 12, "pbeWithSHA1And128BitRC2-CBC"},
+        {"\x06\x0A\x2A\x86\x48\x86\xF7\x0D\x01\x0C\x01\x06", 12, "pbeWithSHA1And40BitRC2-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x01", 11, "pbeWithMD2AndDES-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x03", 11, "pbeWithMD5AndDES-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x04", 11, "pbeWithMD2AndRC2-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x06", 11, "pbeWithMD5AndRC2-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x0A", 11, "pbeWithSHA1AndDES-CBC"},
+        {"\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x0B", 11, "pbeWithSHA1AndRC2-CBC"},
+    };
+    size_t first = std::string::npos;
+    std::string name;
+    for (const auto &o : old)
+    {
+        size_t at = data.find(std::string(o.oid, o.size));
+        if (at < first)
+        {
+            first = at;
+            name = o.name;
+        }
+    }
+    // PBES2: its parameters are the key derivation and the cipher
+    static const std::string pbes2("\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x05\x0D", 11);
+    static const std::string aes("\x60\x86\x48\x01\x65\x03\x04\x01", 8);
+    static const std::string des3("\x2A\x86\x48\x86\xF7\x0D\x03\x07", 8);
+    for (size_t at = data.find(pbes2); at < first; at = data.find(pbes2, at + 1))
+    {
+        unsigned char tag;
+        size_t start, size, next;
+        if (!derNext(data, at + pbes2.size(), tag, start, size, next) || tag != 0x30 ||
+            !derNext(data, start, tag, start, size, next) ||
+            !derNext(data, next, tag, start, size, next) || tag != 0x30 ||
+            !derNext(data, start, tag, start, size, next) || tag != 0x06)
+        {
+            continue;                          // not one it can read: for the reader to say
+        }
+        std::string cipher = data.substr(start, size);
+        if (cipher.compare(0, aes.size(), aes) == 0 || (!aesOnly && cipher == des3))
+        {
+            continue;
+        }
+        return cipher == des3 ? "PBES2 with Triple DES" : "PBES2 with a cipher that is not AES";
+    }
+    return name;
+}
+
+static std::string oldKeyText(const std::string &how)
+{
+    return "cannot read the private key: it is encrypted in an old way (" + how +
+           "); to convert it: openssl pkcs8 -topk8 -v2 aes-256-cbc" +
+           (how.compare(0, 3, "pbe") == 0 ? " -provider legacy -provider default" : "") + " -in old.pem -out new.pem";
+}
+
+// (Not with a pipe: OpenSSL 3.0's pkcs12 -export cannot read its standard input.)
+static std::string oldPkcs12Text(const std::string &how)
+{
+    return "cannot read the PKCS#12 file: it is encrypted in an old way (" + how +
+           "); to convert it: openssl pkcs12 -legacy -in old.p12 -out temp.pem, and then "
+           "openssl pkcs12 -export -in temp.pem -out new.p12";
+}
+
+static bool isKeyLabel(const std::string &label)
+{
+    return label == "PRIVATE KEY" || label == "ENCRYPTED PRIVATE KEY" ||
+           label == "RSA PRIVATE KEY" || label == "EC PRIVATE KEY";
+}
+
+// Why a PEM file's key (its first) is refused for how it is encrypted, or "".
+static std::string oldPemKey(const std::vector<PemBlock> &blocks)
+{
+    for (const PemBlock &b : blocks)
+    {
+        if (isKeyLabel(b.label))
+        {
+            std::string how = b.oldEncrypted ? "OpenSSL's own, \"Proc-Type: 4,ENCRYPTED\""
+                              : b.label == "ENCRYPTED PRIVATE KEY" ? oldEncryption(b.der, false) : "";
+            return how.empty() ? "" : oldKeyText(how);
+        }
+    }
+    return "";
+}
+
 // The certificates (and the private key, if asked for and there is one) in
 // a file: PEM (any number), DER (one), or PKCS#12 with its password.
 static bool loadCertificates(const std::string &data, const char *password,
@@ -6722,6 +6938,11 @@ static bool loadCertificates(const std::string &data, const char *password,
         ERR_clear_error();
         if (key != nullptr)
         {
+            why = oldPemKey(pemBlocks(data));
+            if (!why.empty())
+            {
+                return false;
+            }
             b = BIO_new_mem_buf(data.data(), (int)data.size());
             *key = PEM_read_bio_PrivateKey(b, nullptr, nullptr, (void *)password);
             BIO_free(b);
@@ -6757,6 +6978,13 @@ static bool loadCertificates(const std::string &data, const char *password,
     {
         ERR_clear_error();
         why = "not a certificate file (PEM, DER or PKCS#12)";
+        return false;
+    }
+    std::string how = oldEncryption(data, true);
+    if (!how.empty())
+    {
+        PKCS12_free(p12);
+        why = oldPkcs12Text(how);
         return false;
     }
     EVP_PKEY *k = nullptr;
@@ -8512,130 +8740,9 @@ static void schNegotiated(Sch *c, std::string &alpn, std::string &serverName)
 // PEM (certificates, and a key: PKCS#8, encrypted or not, PKCS#1 RSA or SEC1
 // EC), DER (one certificate), PKCS#12 with its password; the same texts.
 
-// A PEM file's blocks: the label ("CERTIFICATE"), the bytes, and whether it
-// is a key encrypted in OpenSSL's old way (a "Proc-Type: 4,ENCRYPTED" header).
-struct PemBlock
-{
-    std::string label;
-    std::string der;
-    bool oldEncrypted = false;
-};
-
-static int base64Value(char c)
-{
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static std::vector<PemBlock> pemBlocks(const std::string &data)
-{
-    std::vector<PemBlock> blocks;
-    size_t at = 0;
-    for (;;)
-    {
-        size_t begin = data.find("-----BEGIN ", at);
-        if (begin == std::string::npos)
-        {
-            break;
-        }
-        size_t labelEnd = data.find("-----", begin + 11);
-        if (labelEnd == std::string::npos)
-        {
-            break;
-        }
-        PemBlock b;
-        b.label = data.substr(begin + 11, labelEnd - begin - 11);
-        std::string endLine = "-----END " + b.label + "-----";
-        size_t end = data.find(endLine, labelEnd + 5);
-        if (end == std::string::npos)
-        {
-            break;
-        }
-        at = end + endLine.size();
-        // The body: header lines ("Name: value") are left out, the rest
-        // is base64.
-        unsigned bits = 0;
-        int nbits = 0;
-        size_t line = labelEnd + 5;
-        while (line < end)
-        {
-            size_t eol = data.find('\n', line);
-            if (eol == std::string::npos || eol > end)
-            {
-                eol = end;
-            }
-            std::string text = data.substr(line, eol - line);
-            line = eol + 1;
-            if (text.find(':') != std::string::npos)
-            {
-                b.oldEncrypted = b.oldEncrypted || text.find("ENCRYPTED") != std::string::npos;
-                continue;
-            }
-            for (char c : text)
-            {
-                int v = base64Value(c);
-                if (v < 0)
-                {
-                    continue;                  // '=', spaces, CR
-                }
-                bits = (bits << 6) | (unsigned)v;
-                nbits += 6;
-                if (nbits >= 8)
-                {
-                    nbits -= 8;
-                    b.der.push_back((char)((bits >> nbits) & 0xFF));
-                }
-            }
-        }
-        blocks.push_back(b);
-    }
-    return blocks;
-}
-
 static bool isCertificateLabel(const std::string &label)
 {
     return label == "CERTIFICATE" || label == "X509 CERTIFICATE";
-}
-
-// (derTlv: see "Online checking and missing intermediates")
-
-// Reads one DER element at p (of what is left, n): its tag, its contents
-// (offset and size), and where the next element starts. False if malformed.
-static bool derNext(const std::string &d, size_t p, unsigned char &tag, size_t &start, size_t &size, size_t &next)
-{
-    if (p + 2 > d.size())
-    {
-        return false;
-    }
-    tag = (unsigned char)d[p];
-    size_t len = (unsigned char)d[p + 1];
-    size_t q = p + 2;
-    if (len & 0x80)
-    {
-        size_t k = len & 0x7F;
-        if (k == 0 || k > 4 || k > d.size() - q)
-        {
-            return false;
-        }
-        len = 0;
-        for (size_t i = 0; i < k; i++)
-        {
-            len = (len << 8) | (unsigned char)d[q + i];
-        }
-        q += k;
-    }
-    if (len > d.size() - q)            // (no q + len: it could wrap)
-    {
-        return false;
-    }
-    start = q;
-    size = len;
-    next = q + len;
-    return true;
 }
 
 static const char OID_RSA[] = "\x2A\x86\x48\x86\xF7\x0D\x01\x01\x01";     // 1.2.840.113549.1.1.1
@@ -8693,6 +8800,12 @@ static bool pkcs8Of(const PemBlock &k, std::string &out)
 // friendly names (probes/schannel, "keys"). nullptr and why if it cannot be.
 static HCERTSTORE importPkcs12(const std::string &data, const char *password, bool exportable, std::string &why)
 {
+    std::string how = oldEncryption(data, true);
+    if (!how.empty())
+    {
+        why = oldPkcs12Text(how);
+        return nullptr;
+    }
     CRYPT_DATA_BLOB blob = { (DWORD)data.size(), (BYTE *)data.data() };
     DWORD flags = PKCS12_NO_PERSIST_KEY | (exportable ? PKCS12_ALWAYS_CNG_KSP | CRYPT_EXPORTABLE : 0);
     std::wstring pw = wide(password);
@@ -9191,8 +9304,7 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
                 id.cert = c;
             }
         }
-        else if (keyBlock == nullptr && (b.label == "PRIVATE KEY" || b.label == "ENCRYPTED PRIVATE KEY" ||
-                                         b.label == "RSA PRIVATE KEY" || b.label == "EC PRIVATE KEY"))
+        else if (keyBlock == nullptr && isKeyLabel(b.label))
         {
             keyBlock = &b;
         }
@@ -9208,10 +9320,9 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
         return false;
     }
     std::string pkcs8;
-    if (keyBlock->oldEncrypted)
+    why = oldPemKey(blocks);
+    if (!why.empty())
     {
-        why = "cannot read the private key: encrypted in OpenSSL's old way"
-              " (make it PKCS#8, \"openssl pkcs8 -topk8\", or PKCS#12)";
         return false;
     }
     if (!pkcs8Of(*keyBlock, pkcs8))
@@ -13484,7 +13595,10 @@ static int bindOnEvery(const std::vector<Found> &found, int portNumber, int back
             if (fd != BAD_SOCKET)
             {
                 prepareSocket(fd);
-                if (ai->family == AF_INET6 && v4)
+                // With IPv4 addresses beside it; and a datagram socket on "::",
+                // which is every address of IPv6, the same on every system.
+                if (ai->family == AF_INET6 &&
+                    (v4 || (backlog < 0 && IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)&sa)->sin6_addr))))
                 {
                     int one = 1;
                     setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&one, sizeof(one));
@@ -14122,6 +14236,7 @@ static int ensureHelper(Sock *s);
 #endif
 
 static int socketFamily(sock_t fd);
+static bool boundToEvery(sock_t fd);
 
 // Asks the system for the destination of every datagram fd gets: a socket
 // of IPv6 for IPv6's, and for IPv4's if it takes IPv4 (where the system
@@ -14635,8 +14750,9 @@ RexxMethod4(RexxArrayObject, udp_open, CSTRING, port, CSTRING, address, logical_
         }
 #endif
     }
-    // On every address: where each datagram was sent to (P26)
-    s->wantDest = address[0] == '\0';
+    // On every address ("0.0.0.0" and "::" too, each of its family: Rony,
+    // 19/12/2026): where each datagram was sent to (P26)
+    s->wantDest = address[0] == '\0' || boundToEvery(s->fd);
     for (sock_t fd : allSockets(s))
     {
 #ifdef MCAST_FILTER
@@ -14824,6 +14940,34 @@ static bool udpSelfRefused(sock_t fd, const struct sockaddr_storage &bound, sock
     return true;
 }
 
+// An error that the socket has pending is of the peer it was connected to:
+// another connect, or a disconnect, leaves it behind.
+static void forgetError(Sock *s)
+{
+    for (sock_t fd : allSockets(s))
+    {
+        if (fd != BAD_SOCKET)
+        {
+            int e = 0;
+            socklen_type len = sizeof(e);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&e, &len);
+#ifdef _WIN32
+            // Windows has it in the queue, among the datagrams: those at the
+            // head go; a datagram (WSAEMSGSIZE: one byte does not hold it) stays.
+            char c;
+            for (int i = 0; i < 64; i++)
+            {
+                if (recv(fd, &c, 1, MSG_PEEK) != SOCKET_ERROR || WSAGetLastError() != WSAECONNRESET)
+                {
+                    break;
+                }
+                recv(fd, &c, 1, 0);
+            }
+#endif
+        }
+    }
+}
+
 RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, port, double, left)
 {
     Sock *s = (Sock *)cself;
@@ -14839,6 +14983,7 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     {
         return bad;
     }
+    forgetError(s);
     if (!s->listeners.empty())
     {
         // On a name: the socket of the peer's family is connected and, from
@@ -15025,6 +15170,7 @@ RexxMethod1(RexxArrayObject, udp_disconnect, CSELF, cself)
     {
         return closedResult(context);
     }
+    forgetError(s);
 #ifdef __FreeBSD__
     // FreeBSD 14 takes a disconnected UDP socket out of its lookup table
     // and does not put it back: it sends, and receives nothing ever again,
@@ -15776,7 +15922,17 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
             e = WSAECONNREFUSED;     // the "port unreachable" that Linux and macOS call so
         }
 #endif
-        return errorResult(context, e);
+        RexxArrayObject r = errorResult(context, e);
+#ifdef __linux__
+        // Linux takes the error off the socket in a peek too; the other
+        // systems leave it for the receive that follows (measured, CI,
+        // 19/12/2026). Here oosockets.cls keeps it.
+        if (peek)
+        {
+            context->ArrayPut(r, context->String("TAKEN"), 7);
+        }
+#endif
+        return r;
     }
 }
 
@@ -19473,9 +19629,9 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         context->ArrayPut(r, context->String("SOCKET"), 1);
         return r;
     }
-    // on every address (P26); an adopted socket, if it is bound to every
-    // address of its family
-    bool every = handle[0] != '\0' ? boundToEvery(fds[0]) : address[0] == '\0';
+    // on every address (P26), or on every one of its family ("0.0.0.0",
+    // "::", an adopted socket bound so)
+    bool every = boundToEvery(fds[0]);
     for (sock_t fd : fds)
     {
         datagramBuffers(fd);
