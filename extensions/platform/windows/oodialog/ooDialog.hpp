@@ -993,7 +993,7 @@ typedef struct _pspCSelf {
     pCPlainBaseDialog       pcpbd;
     pCDynamicDialog         pcdd;             // DynmicDialog CSelf, may be null.
     RexxObjectPtr           rexxSelf;
-    HPROPSHEETPAGE          hPropSheetPage;   // If added to existing property sheet.
+    HPROPSHEETPAGE          hPropSheetPage;   // While it is being added to an existing property sheet.
     PROPSHEETPAGE          *psp;              // Allocated prop sheet page struct, needs to be freed.
     HWND                    hPage;            // Dialog handle of page.
     void                   *cppPropSheet;     // PropertySheetDialog CSelf.

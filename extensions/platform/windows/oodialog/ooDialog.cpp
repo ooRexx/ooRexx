@@ -301,11 +301,10 @@ void delPageDialog(pCPropertySheetPage pcpsp)
         pcpsp->headerSubTitle = NULL;
     }
 
-    if ( ! pcpsp->inRemovePage && pcpsp->hPropSheetPage != NULL )
+    // A page that was added to a property sheet is destroyed by the property sheet.
+    // Only the memory allocated for it here is left.
+    if ( ! pcpsp->inRemovePage )
     {
-        DestroyPropertySheetPage(pcpsp->hPropSheetPage);
-        pcpsp->hPropSheetPage = NULL;
-
         safeLocalFree(pcpsp->psp);
         pcpsp->psp = NULL;
     }

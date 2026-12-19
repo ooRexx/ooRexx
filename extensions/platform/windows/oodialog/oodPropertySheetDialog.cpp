@@ -2343,7 +2343,7 @@ PROPSHEETPAGE *getPSPMemory(RexxMethodContext *c, pCPropertySheetDialog pcpsd, p
 
     *abortDialog = false;
 
-    if ( pcpsd->pageCount > MAXPROPPAGES )
+    if ( pcpsd->pageCount >= MAXPROPPAGES )
     {
         userDefinedMsgException(c->threadContext, TOO_MANY_PROPSHEET_PAGES, MAXPROPPAGES);
         goto done_out;
@@ -2351,7 +2351,8 @@ PROPSHEETPAGE *getPSPMemory(RexxMethodContext *c, pCPropertySheetDialog pcpsd, p
 
     if ( index < 1 || index > pcpsd->pageCount )
     {
-        wrongRangeException(c->threadContext, 1, 1, pcpsd->pageCount, index);
+        // only insertPage() can have a wrong index, its second argument
+        wrongRangeException(c->threadContext, 2, 1, pcpsd->pageCount, index);
         goto done_out;
     }
 
@@ -2386,6 +2387,7 @@ done_out:
  * added to a property sheet.
  *
  *
+ * @param c
  * @param pcpsd
  * @param ppcpsp
  * @param index   Zero-based index of the page.
@@ -2397,8 +2399,19 @@ done_out:
  *           context.  (The thread context could also be copied from one of the
  *           other pages.)
  */
-void updatePageCSelf(pCPropertySheetDialog pcpsd, pCPropertySheetPage pcpsp, uint32_t index)
+void updatePageCSelf(RexxMethodContext *c, pCPropertySheetDialog pcpsd, pCPropertySheetPage pcpsp, uint32_t index)
 {
+    // The pages given to init() are in the array that it keeps in a variable.  Do
+    // the same with this one, or the garbage collector can reclaim it while the
+    // property sheet uses it.
+    RexxObjectPtr added = c->GetObjectVariable("ADDEDPAGES");
+    if ( added == NULLOBJECT || ! c->IsArray(added) )
+    {
+        added = c->NewArray(0);
+        c->SetObjectVariable("ADDEDPAGES", added);
+    }
+    c->ArrayAppend((RexxArrayObject)added, pcpsp->rexxSelf);
+
     pcpsp->pageNumber = index;
     pcpsp->rexxPropSheet = pcpsd->rexxSelf;
     pcpsp->cppPropSheet = pcpsd;
@@ -2861,7 +2874,7 @@ RexxMethod3(RexxObjectPtr, psdlg_addPage, RexxObjectPtr, _page, OPTIONAL_logical
     pcpsp->psp = psp;
     abortDialog = false;
 
-    updatePageCSelf(pcpsd, pcpsp, count);
+    updatePageCSelf(context, pcpsd, pcpsp, count);
 
     pcpsd->cppPages[count] = pcpsp;
     pcpsd->rexxPages[count] = _page;
@@ -2886,6 +2899,10 @@ RexxMethod3(RexxObjectPtr, psdlg_addPage, RexxObjectPtr, _page, OPTIONAL_logical
         systemServiceExceptionCode(context->threadContext, API_FAILED_MSG, "PropSheet_AddPage");
         goto err_out;
     }
+
+    // The page now belongs to the property sheet, which destroys it: it must not
+    // be destroyed here too.
+    pcpsp->hPropSheetPage = NULL;
 
     PropSheet_RecalcPageSizes(pcpsd->hDlg);
 
@@ -3339,7 +3356,7 @@ RexxMethod4(RexxObjectPtr, psdlg_insertPage, RexxObjectPtr, _page, uint32_t, ind
 
     pCPropertySheetPage pcpsp = NULL;
 
-    PROPSHEETPAGE *psp = getPSPMemory(context, pcpsd, &pcpsp, _page, max, &abortDialog);
+    PROPSHEETPAGE *psp = getPSPMemory(context, pcpsd, &pcpsp, _page, index, &abortDialog);
     if ( psp == NULL )
     {
         goto err_out;
@@ -3349,16 +3366,13 @@ RexxMethod4(RexxObjectPtr, psdlg_insertPage, RexxObjectPtr, _page, uint32_t, ind
     abortDialog = false;
 
     index--;
-    updatePageCSelf(pcpsd, pcpsp, index);
+    updatePageCSelf(context, pcpsd, pcpsp, index);
 
-    if ( index + 1 < max )
+    for ( uint32_t i = max; i > index; i-- )
     {
-        for ( uint32_t i = max - 1, j = max; i >= index; i--, j-- )
-        {
-            pcpsd->rexxPages[j] = pcpsd->rexxPages[i];
-            pcpsd->cppPages[j] = pcpsd->cppPages[i];
-            pcpsd->cppPages[j]->pageNumber = j;
-        }
+        pcpsd->rexxPages[i] = pcpsd->rexxPages[i - 1];
+        pcpsd->cppPages[i] = pcpsd->cppPages[i - 1];
+        pcpsd->cppPages[i]->pageNumber = i;
     }
 
     pcpsd->cppPages[index] = pcpsp;
@@ -3384,6 +3398,10 @@ RexxMethod4(RexxObjectPtr, psdlg_insertPage, RexxObjectPtr, _page, uint32_t, ind
         systemServiceExceptionCode(context->threadContext, API_FAILED_MSG, "PropSheet_InsertPage");
         goto err_out;
     }
+
+    // The page now belongs to the property sheet, which destroys it: it must not
+    // be destroyed here too.
+    pcpsp->hPropSheetPage = NULL;
 
     PropSheet_RecalcPageSizes(pcpsd->hDlg);
 
@@ -3602,33 +3620,25 @@ RexxMethod2(RexxObjectPtr, psdlg_removePage, OPTIONAL_uint32_t, index, CSELF, pC
     index--;
     pCPropertySheetPage pcpspRemove = pcpsd->cppPages[index];
 
-    if ( index + 1 < max )
+    for ( uint32_t i = index; i + 1 < max; i++ )
     {
-        for ( uint32_t i = index, j = index + 1; i > max - 1; i++, j++ )
-        {
-            pcpsd->rexxPages[i] = pcpsd->rexxPages[j];
-            pcpsd->cppPages[i] = pcpsd->cppPages[j];
-            pcpsd->cppPages[i]->pageNumber = i;
-        }
+        pcpsd->rexxPages[i] = pcpsd->rexxPages[i + 1];
+        pcpsd->cppPages[i] = pcpsd->cppPages[i + 1];
+        pcpsd->cppPages[i]->pageNumber = i;
     }
 
-    pcpsd->rexxPages[max] = NULL;
-    pcpsd->cppPages[max] = NULL;
+    pcpsd->rexxPages[max - 1] = NULL;
+    pcpsd->cppPages[max - 1] = NULL;
     pcpsd->pageCount--;
 
     pcpspRemove->inRemovePage = true;
 
+    // This destroys the page.
     PropSheet_RemovePage(pcpsd->hDlg, index, NULL);
     PropSheet_RecalcPageSizes(pcpsd->hDlg);
 
-    if ( pcpspRemove->hPropSheetPage != NULL )
-    {
-        DestroyPropertySheetPage(pcpspRemove->hPropSheetPage);
-        pcpspRemove->hPropSheetPage = NULL;
-
-        safeLocalFree(pcpspRemove->psp);
-        pcpspRemove->psp = NULL;
-    }
+    safeLocalFree(pcpspRemove->psp);
+    pcpspRemove->psp = NULL;
 
     pcpspRemove->inRemovePage = false;
 
