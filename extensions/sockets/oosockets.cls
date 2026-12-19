@@ -186,7 +186,7 @@
   -- the order given.
   addresses = .nil
   if host~isA(.Collection) then do
-    addresses = host~makeArray
+    addresses = itemsOf(host)
     if addresses~items == 0 then raise syntax 88.917 array("host", "must not be an empty collection")
     do i = 1 to addresses~items
       a = addresses[i]
@@ -260,6 +260,7 @@ halted:
     and, once TLS is on, past TLS (in the clear, which breaks the
     connection). */
 ::method handle unguarded
+  use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
@@ -267,6 +268,7 @@ halted:
 /** handles: an Array of the system's sockets (see handle): one for a
     TCPSocket; empty once closed. */
 ::method handles unguarded
+  use strict arg
   return self~nHandles
 
 /** detach: the handle (see handle), which the TCPSocket gives up without
@@ -276,6 +278,7 @@ halted:
     has TLS on (its state cannot go with the handle): 48.3. */
 ::method detach unguarded
   expose closed st desc buffer tls name
+  use strict arg
   signal on halt name halted
   self~enterRead
   do
@@ -364,6 +367,7 @@ halted:
     NOTREADY, and "". */
 ::method readUrgent unguarded
   expose name closed st desc
+  use strict arg
   self~noTlsForUrgent("readUrgent")
   if closed then do
     st = "NOTREADY"; desc = "NOTREADY:closed"
@@ -382,6 +386,7 @@ halted:
     SIOCATMARK says that instead). If it fails, NOTREADY, and .false. */
 ::method atUrgentMark unguarded
   expose name closed st desc buffer
+  use strict arg
   self~noTlsForUrgent("atUrgentMark")
   if closed then do
     st = "NOTREADY"; desc = "NOTREADY:closed"
@@ -395,6 +400,7 @@ halted:
 /** .false (the default): an urgent byte is read apart, by readUrgent.
     .true: it stays in the stream, at its place (SO_OOBINLINE). */
 ::attribute urgentInline get unguarded
+  use strict arg
   r = self~nUrgentInline(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
@@ -470,7 +476,8 @@ halted:
   use strict arg start = .nil, length = 1
   if start \== .nil then
     raise syntax 93.958
-  if \length~dataType("W") | length < 0 then
+  if \isWhole(length) then raise syntax 93.906 array("length", length)
+  if length < 0 then
     raise syntax 93.906 array("length", length)
   if length == 0 then return ""
   self~enterRead                             -- see ReadGate
@@ -501,7 +508,8 @@ halted:
   expose buffer atEnd closed name readTimeout
   signal on halt name halted
   use strict arg max = 65536
-  if \max~dataType("W") | max < 1 then
+  if \isWhole(max) then raise syntax 93.907 array("max", max)
+  if max < 1 then
     raise syntax 93.907 array("max", max)
   self~enterRead                             -- see ReadGate
   do
@@ -514,6 +522,7 @@ halted:
       self~endOfStream
       raise notready description(name) additional(self) return ""
     end
+    if buffer~length < max then buffer ||= self~arrivedSince(max - buffer~length, .false)
     data = buffer~left(min(max, buffer~length)); buffer = buffer~substr(data~length + 1)
     self~ready
   finally
@@ -535,7 +544,8 @@ halted:
   expose buffer atEnd closed name readTimeout
   signal on halt name halted
   use strict arg max = 65536
-  if \max~dataType("W") | max < 1 then
+  if \isWhole(max) then raise syntax 93.907 array("max", max)
+  if max < 1 then
     raise syntax 93.907 array("max", max)
   self~enterRead                             -- see ReadGate
   do
@@ -555,6 +565,7 @@ halted:
       raise notready description(name) additional(self) return ""
     end
     data = buffer~left(min(max, buffer~length))
+    if data~length < max then data ||= self~arrivedSince(max - data~length, .true)
     self~ready
   finally
     self~leaveRead
@@ -570,6 +581,7 @@ halted:
     select then says it is ready: Rony, 4/12/2026). */
 ::method chars unguarded
   expose buffer atEnd closed st inputShut
+  use strict arg
   if inputShut then return 0
   if closed, self~readBusy then return 0
   if buffer \== "" then return buffer~length
@@ -591,6 +603,7 @@ halted:
     none have arrived, and at the end. Never waits: while a read waits in
     another activity, 0 (what arrives is that read's). */
 ::method available unguarded
+  use strict arg
   return self~look("A")
 
 -- chars, lines and available: what has arrived comes into the buffer,
@@ -668,6 +681,7 @@ halted:
     nothing was kept); else NOTREADY, and the description. */
 ::method flush unguarded
   expose desc name
+  use strict arg
   signal on halt name halted
   if self~sendKept then return "READY:"
   raise notready description(name) additional(self) return (desc)
@@ -685,6 +699,7 @@ halted:
     ("NOTREADY:TIMEOUT", or the error's description). */
 ::method close unguarded
   expose closed st desc name linger
+  use strict arg
   signal on halt name halted
   lingering = .false
   sent = .true
@@ -728,6 +743,7 @@ halted:
     reading the end of the stream. "READY:". Harmless on a closed socket. */
 ::method abort unguarded
   expose closed st desc
+  use strict arg
   -- The state first: a read or a write waiting in another activity fails
   -- once the socket goes (nAbort), and says so (ERROR:); set after it, the
   -- state could come last and hide that (Windows, bugs chain, 10/12/2026).
@@ -741,6 +757,7 @@ halted:
     end of the stream); this end can still read. */
 ::method shutdownOutput unguarded
   expose name
+  use strict arg
   signal on halt name halted
   if \self~sendKept then
     raise notready description(name) additional(self) return (1)
@@ -778,30 +795,36 @@ halted:
 
 ::method state unguarded
   expose st
+  use strict arg
   return st
 
 /** As for streams: "READY:", "NOTREADY:EOF", "NOTREADY:TIMEOUT",
     "ERROR:ECONNRESET connection reset by peer", "UNKNOWN:" once closed. */
 ::method description unguarded
   expose desc
+  use strict arg
   return desc
 
 ::method remoteAddress unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method remotePort unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[3]
   return 0
 
 ::method localAddress unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method localPort unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
@@ -834,6 +857,7 @@ halted:
     number of bytes, or to .false (which sends what was kept). 1 and 0
     are .true and .false. */
 ::attribute bufferOutput get unguarded
+  use strict arg
   return self~keepSize > 0
 ::attribute bufferOutput set unguarded
   expose name
@@ -842,7 +866,7 @@ halted:
   select
     when value == .true then size = 65536
     when value == .false then size = 0
-    when value~dataType("W"), value > 0 then size = value + 0
+    when isWhole(value), value > 0 then size = value + 0
     otherwise
       raise syntax 88.917 array("bufferOutput", "must be .true, .false or a positive whole number of bytes; found" value)
   end
@@ -863,6 +887,7 @@ halted:
     system's default) when the system may wait briefly to join them
     (Nagle's algorithm). */
 ::attribute noDelay get unguarded
+  use strict arg
   r = self~nNoDelay(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
@@ -884,6 +909,7 @@ halted:
     keepAliveCount, each the system's own until it is set (typically the
     first probe after two hours). 1 and 0 are .true and .false. */
 ::attribute keepAlive get unguarded
+  use strict arg
   r = self~nKeepAlive(-1)
   if r[1] \== "OK" then return .false
   return r[2] == 1
@@ -904,6 +930,7 @@ halted:
     one socket (OpenBSD), SYNTAX 48.3 (ENOPROTOOPT). */
 ::attribute keepAliveIdle get unguarded
   expose keepIdle
+  use strict arg
   return keepIdle
 ::attribute keepAliveIdle set unguarded
   expose keepIdle
@@ -925,6 +952,7 @@ bad:
     keepAlive, which turns the probes on. */
 ::attribute keepAliveInterval get unguarded
   expose keepInterval
+  use strict arg
   return keepInterval
 ::attribute keepAliveInterval set unguarded
   expose keepInterval
@@ -944,6 +972,7 @@ bad:
     .nil while it is the system's own. As keepAliveInterval. */
 ::attribute keepAliveCount get unguarded
   expose keepCount
+  use strict arg
   return keepCount
 ::attribute keepAliveCount set unguarded
   expose keepCount
@@ -984,6 +1013,7 @@ bad:
     set: every system has its limits, and Linux reports twice the size
     asked for. 0 on a closed socket. */
 ::attribute receiveBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -995,6 +1025,7 @@ bad:
 /** The size in bytes of the system's buffer for what is sent (SO_SNDBUF);
     as receiveBufferSize. */
 ::attribute sendBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -1035,6 +1066,7 @@ halted:
 /** .true once TLS has started (TLSSocket, or startTLS). */
 ::method secure unguarded
   expose tls
+  use strict arg
   return tls
 
 /** The TLS protocol in use ("TLSv1.3", "TLSv1.2"); "" without TLS. On a
@@ -1043,6 +1075,7 @@ halted:
     readTimeout, and if it fails NOTREADY is raised and "" returned. */
 ::method protocol unguarded
   expose name
+  use strict arg
   signal on halt name halted
   if \self~handshakeMade then
     raise notready description(name) additional(self) return ("")
@@ -1054,6 +1087,7 @@ halted:
     As protocol on an accepted socket whose handshake has not been made. */
 ::method cipher unguarded
   expose name
+  use strict arg
   signal on halt name halted
   if \self~handshakeMade then
     raise notready description(name) additional(self) return ("")
@@ -1067,6 +1101,7 @@ halted:
     whose handshake has not been made. */
 ::method applicationProtocol unguarded
   expose name
+  use strict arg
   signal on halt name halted
   if \self~handshakeMade then
     raise notready description(name) additional(self) return ("")
@@ -1083,6 +1118,7 @@ halted:
     the client wanted. */
 ::method serverName unguarded
   expose name
+  use strict arg
   signal on halt name halted
   if \self~handshakeMade then
     raise notready description(name) additional(self) return (self~nTLSInfo[6])
@@ -1100,6 +1136,7 @@ halted:
     see the chapter.) */
 ::method acceptedIssuers unguarded
   expose tls
+  use strict arg
   if \tls then return .array~new
   return issuerNames(self~nAcceptedIssuers)
 
@@ -1114,6 +1151,7 @@ halted:
     there once the socket is closed. */
 ::method peerCertificate unguarded
   expose name
+  use strict arg
   signal on halt name halted
   chain = self~peerChain
   if chain == .nil then
@@ -1130,6 +1168,7 @@ halted:
     others helped. As peerCertificate otherwise. */
 ::method peerCertificates unguarded
   expose name
+  use strict arg
   signal on halt name halted
   chain = self~peerChain
   if chain == .nil then
@@ -1145,6 +1184,7 @@ halted:
     socket is closed. */
 ::method stapledResponse unguarded
   expose name
+  use strict arg
   signal on halt name halted
   all = self~stapledAll
   if all == .nil then
@@ -1161,6 +1201,7 @@ halted:
     with OpenSSL 3.6 or later only). As stapledResponse otherwise. */
 ::method stapledResponses unguarded
   expose name
+  use strict arg
   signal on halt name halted
   all = self~stapledAll
   if all == .nil then
@@ -1320,13 +1361,15 @@ halted:
 
 ::method string unguarded
   expose name
+  use strict arg
   return name
 
 -- select: ready without asking the system?
 ::method readyNow package unguarded
-  expose buffer atEnd closed st inputShut
+  expose buffer atEnd closed st inputShut late
   use arg mode
   if atEnd | closed | inputShut | st == "ERROR" then return .true
+  if var("late"), late \== .nil then return .true
   if mode == "U" then return .false          -- the system's to say (P5)
   if mode \== "W", self~readBusy then return .false  -- what arrives is that read's
   if mode == "R" then return buffer \== ""
@@ -1428,6 +1471,38 @@ halted:
 halted:
   raise propagate
 
+-- What has arrived (up to max bytes) and is not in the buffer yet, for read
+-- and, left where it is, for peek (looking .true); "" if nothing has. Never
+-- waits. An error is kept for the next read (late): what came before it is
+-- returned first. Called by who holds the read gate.
+::method arrivedSince private unguarded
+  expose atEnd closed inputShut late
+  use arg max, looking
+  if atEnd | closed | inputShut then return ""
+  if var("late"), late \== .nil then return ""
+  if looking then r = self~nPeek(max, 0)
+  else r = self~nRecv(max, 0)
+  select case r[1]
+    when "OK" then return r[2]
+    when "EOF" then atEnd = .true
+    when "TIMEOUT", "AGAIN", "REVOCATION" then nop
+    otherwise late = r
+  end
+  return ""
+
+-- Is there an error that arrivedSince, or a poll, met? The system tells it
+-- once; the read that comes next says it, and the state is its. A poll
+-- (poll .true) leaves it for that read.
+::method lateFailure private unguarded
+  expose late
+  use arg poll
+  if \var("late") then return .false
+  if late == .nil then return .false
+  r = late
+  if \poll then late = .nil
+  self~failed(r)
+  return .true
+
 -- Reads what arrives into the buffer. "OK", "EOF", "TIMEOUT" or "ERROR";
 -- the state is set for the last three, but a poll (chars and lines, which
 -- only look: timeout 0, poll .true) leaves it alone when nothing has come.
@@ -1435,7 +1510,7 @@ halted:
 -- description, as with any other timeout. Called only by who holds the
 -- read gate (ReadGate), so the buffer is its own.
 ::method fill private unguarded
-  expose buffer atEnd closed st desc inputShut
+  expose buffer atEnd closed st desc inputShut late
   signal on halt name halted
   use arg timeout, poll = .false
   if closed then do
@@ -1446,6 +1521,7 @@ halted:
     self~discardInput
     return "EOF"
   end
+  if self~lateFailure(poll) then return "ERROR"
   if timeout == .nil then timeout = -1
   -- About to wait: what was kept goes out first (it may be the request
   -- whose reply this read is waiting for).
@@ -1481,6 +1557,7 @@ halted:
       return "TIMEOUT"
     end
     otherwise
+      if poll then late = r                  -- the next read says it: see lateFailure
       self~failed(r)
       return "ERROR"
   end
@@ -1502,6 +1579,7 @@ halted:
     self~discardInput
     return .array~of("EOF")
   end
+  if self~lateFailure(.false) then return .array~of("ERROR")
   if timeout == .nil then timeout = -1
   if self~keptLength > 0 then                -- as fill: what was kept goes first
     if \self~sendKept then do
@@ -1655,8 +1733,13 @@ halted:
   end
 
 ::method failed private unguarded
-  expose st desc
+  expose closed st desc
   use arg r
+  -- closed by this program, while this call waited in another activity
+  if closed | r[3] == "EBADF" | r[3] == "ENOTSOCK" then do
+    st = "NOTREADY"; desc = "NOTREADY:closed"
+    return
+  end
   st = "ERROR"; desc = ("ERROR:" || r[3] r[2])~strip
 
 -- A server's read, write or handshake that answers "REVOCATION" waits for
@@ -1696,7 +1779,7 @@ halted:
         -- "onoff seconds", as the system's structure
         if \value~isA(.String) then signal badLinger
         parse var value onOff seconds rest
-        if rest \== "" | \onOff~dataType("W") | \seconds~dataType("W") then signal badLinger
+        if rest \== "" | \onOff~dataType("W") | \seconds~dataType("N") then signal badLinger
         if onOff < 0 | seconds < 0 then signal badLinger
         select
           when onOff = 0 then self~linger = .nil
@@ -1724,7 +1807,7 @@ halted:
   end
   return .nil
 badLinger:
-  raise syntax 88.917 array("value", "of SO_LINGER must be two whole numbers, on or off (1 or 0) and the seconds; found" value)
+  raise syntax 88.917 array("value", "of SO_LINGER must be two numbers, on or off (1 or 0) and the seconds; found" value)
 
 -- The attribute an option's name is (read on a closed socket, the name
 -- answers as the attribute); "" for the others.
@@ -2033,6 +2116,7 @@ halted:
     the others .nil. As annotation and annotations: option is one, by its
     name; options is all. */
 ::method options unguarded
+  use strict arg
   self~optionsHere("options")
   closed = self~nOption("SO_TYPE", 0, 0)[1] \== "OK"
   all = .StringTable~new
@@ -2263,6 +2347,7 @@ halted:
 ::method init
   expose trusts minVersion maxVersion clientCertificate pins identities protocols lists version lastLook ocspStapling -
          ocspMaxAge onlineRevocation onlineRevocationTimeout fetchIntermediates
+  use strict arg
   trusts = .array~new                        -- each a Directory: file, password, ders; its file's state
   minVersion = "1.2"
   maxVersion = "1.3"
@@ -2683,6 +2768,7 @@ halted:
     file, those last read well). */
 ::method revocationLists
   expose lists
+  use strict arg
   self~refresh
   all = .array~new
   do e over lists
@@ -2699,6 +2785,7 @@ halted:
     none. A file that later reads well takes its text off. */
 ::method problems
   expose trusts identities lists
+  use strict arg
   self~refresh
   texts = .array~new
   do group over .array~of(trusts, identities, lists)
@@ -2805,6 +2892,7 @@ halted:
     For TLS and DTLS alike (DTLSSocket, DTLSServerSocket). */
 ::attribute protocols get
   expose protocols
+  use strict arg
   return protocols~copy
 ::attribute protocols set
   expose protocols
@@ -2823,6 +2911,7 @@ halted:
 /** The certificates trusted, as an array of DER strings (a copy). */
 ::method trusted
   expose trusts
+  use strict arg
   all = .array~new
   do e over trusts
     do d over e~ders
@@ -2868,6 +2957,7 @@ halted:
 /** The fingerprints pinned, as an array (a copy). */
 ::method pins
   expose pins
+  use strict arg
   return pins~copy
 
 -- Whether a client may go on with the server whose certificates r has (a
@@ -2967,7 +3057,7 @@ halted:
 ::attribute ocspMaxAge set
   expose ocspMaxAge
   use strict arg value
-  if \value~dataType("W") then
+  if \isWhole(value) then
     raise syntax 88.905 array("ocspMaxAge", value)
   if value < 1 then
     raise syntax 88.905 array("ocspMaxAge", value)
@@ -3073,6 +3163,7 @@ halted:
     where it is set. */
 ::method string
   expose minVersion maxVersion clientCertificate pins identities protocols lists ocspStapling onlineRevocation
+  use strict arg
   signal on novalue name plain               -- asked for before init has ended
   versions = minVersion
   if maxVersion \== minVersion then versions ||= "-"maxVersion
@@ -3183,6 +3274,7 @@ notOne:
     name against), and its mail addresses and URIs. */
 ::method names
   expose names
+  use strict arg
   return names~copy
 
 /** isShortLived: whether the certificate is a short-lived subscriber
@@ -3194,11 +3286,13 @@ notOne:
     "hard", one that names no source of it is accepted. */
 ::method isShortLived
   expose der
+  use strict arg
   return self~nShortLived(der)
 
 /** The certificate as PEM: base64 between BEGIN and END CERTIFICATE lines. */
 ::method pem
   expose der
+  use strict arg
   nl = "0a"x
   b64 = der~encodeBase64~translate("", "0d0a"x)~space(0)
   out = "-----BEGIN CERTIFICATE-----" || nl
@@ -3210,6 +3304,7 @@ notOne:
 /** The subject, so that say c shows whom it is for. */
 ::method string
   expose subject
+  use strict arg
   return subject
 
 -- Reads the fields from der (X.509, RFC 5280): .false if it is not one.
@@ -3376,6 +3471,7 @@ notOne:
 
 /** How many certificates it names. */
 ::method count
+  use strict arg
   return self~nCount
 
 /** entry(serial): what the list says of the certificate with this serial
@@ -3421,6 +3517,7 @@ notOne:
 /** The list as PEM, between BEGIN and END X509 CRL lines. */
 ::method pem
   expose der
+  use strict arg
   nl = "0a"x
   b64 = der~encodeBase64~translate("", "0d0a"x)~space(0)
   out = "-----BEGIN X509 CRL-----" || nl
@@ -3432,6 +3529,7 @@ notOne:
 /** "revocation list of" its issuer. */
 ::method string
   expose issuer
+  use strict arg
   return "revocation list of" issuer
 
 -- Reads the header (RFC 5280, 5.1): .false if it is not a list.
@@ -3548,6 +3646,7 @@ notOne:
     another sign for it), an Array of Certificate objects (a copy). */
 ::method certificates
   expose certificates
+  use strict arg
   return certificates~copy
 
 /** What it says, an Array (a copy) of Directories, one per certificate it
@@ -3560,6 +3659,7 @@ notOne:
     and issuerKeyHash (hexadecimal), which say whose certificate it is. */
 ::method responses
   expose responses
+  use strict arg
   out = .array~new
   do d over responses
     out~append(d~copy)
@@ -3632,6 +3732,7 @@ notOne:
 /** "OCSP response of" its responder. */
 ::method string
   expose responder status
+  use strict arg
   if status \== "successful" then return "OCSP response:" status
   return "OCSP response of" responder
 
@@ -3776,14 +3877,16 @@ notOne:
 -- one it does not know.
 ::routine oidText
   use arg v
-  first = v~left(1)~c2d
-  out = first % 40 || "." || first // 40
+  numeric digits max(20, v~length * 3)       -- an arc may be a UUID, of 128 bits
+  out = ""
   n = 0
-  do i = 2 to v~length
+  do i = 1 to v~length
     b = v~subchar(i)~c2d
     n = n * 128 + b // 128
     if b < 128 then do
-      out = out || "." || n
+      -- the first number is 40 times the first arc (0, 1 or 2), and the second
+      if out == "" then out = min(n % 40, 2)"."n - 40 * min(n % 40, 2)
+      else out = out"."n
       n = 0
     end
   end
@@ -3939,20 +4042,7 @@ notOne:
     when "2B0601040182373C020101" then return "jurisdictionL"
     otherwise nop
   end
-  -- the first byte is 40 * first + second; then base 128, the last byte of
-  -- each number without the top bit
-  first = oid~subchar(1)~c2d
-  text = min(first % 40, 2)"."first - 40 * min(first % 40, 2)
-  n = 0
-  do i = 2 to oid~length
-    b = oid~subchar(i)~c2d
-    n = n * 128 + b // 128
-    if b < 128 then do
-      text = text"."n
-      n = 0
-    end
-  end
-  return text
+  return oidText(oid)
 
 -- An attribute's value as RFC 4514 writes it: its text in UTF-8, the
 -- characters with a meaning there escaped, and the control characters
@@ -4103,7 +4193,8 @@ notOne:
     raise syntax 88.903 array("port", port)
   if port < 0 | port > 65535 then
     raise syntax 88.907 array("port", 0, 65535, port)
-  if \backlog~dataType("W") | backlog < 0 then
+  if \isWhole(backlog) then raise syntax 88.904 array("backlog", backlog)
+  if backlog < 0 then
     raise syntax 88.904 array("backlog", backlog)
   port = port + 0
   closed = .false; acceptTimeout = .nil
@@ -4145,6 +4236,7 @@ halted:
     with several addresses, or on every address where that is two sockets
     (OpenBSD, DragonFly), the first one's: see handles. */
 ::method handle unguarded
+  use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
@@ -4153,6 +4245,7 @@ halted:
     for each address of a name (or two for every address on OpenBSD and
     DragonFly, where no socket takes IPv6 and IPv4); empty once closed. */
 ::method handles unguarded
+  use strict arg
   return self~nHandles
 
 /** detach: the handle, which the server gives up without closing it (see
@@ -4160,6 +4253,7 @@ halted:
     on several sockets (see handles), a SYNTAX condition, 48.3. */
 ::method detach unguarded
   expose closed where
+  use strict arg
   signal on halt name halted
   self~enterRead                             -- not under an accept
   do
@@ -4186,6 +4280,7 @@ halted:
 
 ::method accept unguarded
   expose closed acceptTimeout where
+  use strict arg
   signal on halt name halted
   if closed then
     raise syntax (errorCode(self)) additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
@@ -4213,6 +4308,7 @@ halted:
 
 ::method close unguarded
   expose closed
+  use strict arg
   self~nClose
   closed = .true
   return "READY:"
@@ -4237,11 +4333,13 @@ halted:
   return closed
 
 ::method localAddress unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method localPort unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
@@ -4267,6 +4365,7 @@ halted:
     start with these sizes. Reading gives what the system says (see
     TCPSocket~receiveBufferSize); 0 on a closed server socket. */
 ::attribute receiveBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -4275,6 +4374,7 @@ halted:
   self~bufferSize("R", checkBufferSize(value, "TCPServerSocket~receiveBufferSize="))
 
 ::attribute sendBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -4342,6 +4442,7 @@ halted:
 
 ::method string unguarded
   expose port
+  use strict arg
   return "a TCPServerSocket on port" port
 
 
@@ -4388,6 +4489,7 @@ halted:
     staples (TLSOptions~certificate's "fetch") are fetched again when they
     are due, and used from then on. */
 ::method accept unguarded
+  use strict arg
   self~acceptWaiting
   forward class (super)
 
@@ -4428,6 +4530,7 @@ halted:
   return self~new(r[2], options)
 
 ::method string unguarded
+  use strict arg
   return "a TLSServerSocket on port" self~localPort
 
 
@@ -4526,16 +4629,19 @@ halted:
     when the connection was made. A system that does not tell it: a SYNTAX
     condition, 48.3. */
 ::method peerProcess unguarded
+  use strict arg
   return self~peerCredential("P")
 
 /** peerUser: the name of the peer's user ("josep"; on Windows
     "DOMAIN\josep"), where the system has no name for its id: the id. */
 ::method peerUser unguarded
+  use strict arg
   return self~peerCredential("U")
 
 /** peerUserId: the id of the peer's user: on Unix its uid, a whole
     number; on Windows its SID ("S-1-5-21-..."). */
 ::method peerUserId unguarded
+  use strict arg
   return self~peerCredential("I")
 
 ::method peerCredential private unguarded
@@ -4566,35 +4672,44 @@ halted:
 -- this kind of socket's (Rony, 9/12/2026: .false for noDelay would say
 -- that small writes wait); 88.938 to set them.
 ::attribute noDelay get unguarded
+  use strict arg
   return .nil
 ::attribute noDelay set unguarded
   raise syntax 88.938 array("noDelay", "a UnixSocket", "a TCPSocket")
 ::attribute keepAlive get unguarded
+  use strict arg
   return .nil
 ::attribute keepAlive set unguarded
   raise syntax 88.938 array("keepAlive", "a UnixSocket", "a TCPSocket")
 ::attribute keepAliveIdle get unguarded
+  use strict arg
   return .nil
 ::attribute keepAliveIdle set unguarded
   raise syntax 88.938 array("keepAliveIdle", "a UnixSocket", "a TCPSocket")
 ::attribute keepAliveInterval get unguarded
+  use strict arg
   return .nil
 ::attribute keepAliveInterval set unguarded
   raise syntax 88.938 array("keepAliveInterval", "a UnixSocket", "a TCPSocket")
 ::attribute keepAliveCount get unguarded
+  use strict arg
   return .nil
 ::attribute keepAliveCount set unguarded
   raise syntax 88.938 array("keepAliveCount", "a UnixSocket", "a TCPSocket")
 -- TCP's urgent data (P5), the same
 ::attribute urgentInline get unguarded
+  use strict arg
   return .nil
 ::attribute urgentInline set unguarded
   raise syntax 88.938 array("urgentInline", "a UnixSocket", "a TCPSocket")
 ::method sendUrgent unguarded
+  use strict arg byte = .nil
   raise syntax 88.938 array("sendUrgent", "a UnixSocket", "a TCPSocket")
 ::method readUrgent unguarded
+  use strict arg
   raise syntax 88.938 array("readUrgent", "a UnixSocket", "a TCPSocket")
 ::method atUrgentMark unguarded
+  use strict arg
   raise syntax 88.938 array("atUrgentMark", "a UnixSocket", "a TCPSocket")
 
 -- option's names of TCP and IP are not a UnixSocket's, on any system
@@ -4649,7 +4764,8 @@ halted:
   path = checkPath(path)
   if replace \== .true & replace \== .false then
     raise syntax 88.927 array("replace", replace)
-  if \backlog~dataType("W") | backlog < 0 then
+  if \isWhole(backlog) then raise syntax 88.904 array("backlog", backlog)
+  if backlog < 0 then
     raise syntax 88.904 array("backlog", backlog)
   r = self~nUnixListen(unixName(path), unixAbstract(path), replace, backlog)
   if r[1] \== "OK" then
@@ -4697,6 +4813,7 @@ halted:
 
 ::method string unguarded
   expose path
+  use strict arg
   return "a UnixServerSocket on" unixShown(path)
 
 
@@ -4820,6 +4937,7 @@ halted:
 /** receive: waits for the next datagram and returns it as a .Datagram.
     With a receiveTimeout that expires, returns .nil. */
 ::method receive unguarded
+  use strict arg
   signal on halt name halted
   return self~take(.false)
 halted:
@@ -4829,6 +4947,7 @@ halted:
     returns it again. Waits as receive does; .nil when receiveTimeout
     expires. */
 ::method peek unguarded
+  use strict arg
   signal on halt name halted
   return self~take(.true)
 halted:
@@ -4906,10 +5025,12 @@ halted:
 /** .true once connect has been made, until disconnect. */
 ::method connected unguarded
   expose peer
+  use strict arg
   return peer \== .nil
 
 ::method close unguarded
   expose closed
+  use strict arg
   closed = .true                -- first: a receive it wakes must see it
   self~nClose
   return "READY:"
@@ -4934,6 +5055,7 @@ halted:
     FreeBSD, OpenBSD, DragonFly, Solaris, illumos), the first one's: see
     handles. */
 ::method handle unguarded
+  use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
@@ -4942,6 +5064,7 @@ halted:
     of a name (or two for every address on NetBSD, macOS, FreeBSD,
     OpenBSD, DragonFly, Solaris and illumos); empty once closed. */
 ::method handles unguarded
+  use strict arg
   return self~nHandles
 
 /** detach: the handle, which the UDPSocket gives up without closing it: it
@@ -4949,6 +5072,7 @@ halted:
     SYNTAX condition, 48.3. */
 ::method detach unguarded
   expose closed port
+  use strict arg
   signal on halt name halted
   self~enterRead                             -- not under a receive
   do
@@ -4986,12 +5110,14 @@ halted:
     none does (an empty datagram is 0 too). Never waits; while a receive
     waits in another activity, 0 (the datagram is that receive's). */
 ::method available unguarded
+  use strict arg
   if self~readBusy then return 0
   return self~nAvailable[2]
 
 /** .true when datagrams may be sent to broadcast addresses
     (255.255.255.255, or a network's own); .false, the default. */
 ::attribute broadcast get unguarded
+  use strict arg
   r = self~nBroadcast(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
@@ -5009,6 +5135,7 @@ halted:
     TCPSocket~receiveBufferSize); 0 on a closed socket. A new UDPSocket has
     room for at least 131072 bytes. */
 ::attribute receiveBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -5022,6 +5149,7 @@ halted:
 /** The size in bytes of the system's buffer for what is sent (SO_SNDBUF).
     On some systems (macOS) a datagram cannot be bigger than it. */
 ::attribute sendBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -5033,11 +5161,13 @@ halted:
   if r[1] \== "OK" then self~raiseError(r, "", "")
 
 ::method localAddress unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method localPort unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
@@ -5053,17 +5183,20 @@ halted:
 
 /** The connected peer's address and port ("" and 0 if not connected). */
 ::method remoteAddress unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method remotePort unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[3]
   return 0
 
 ::method string unguarded
   expose port
+  use strict arg
   return "a UDPSocket on port" port
 
 /** readable([timeout [, mode]]): .true when a datagram is waiting to be
@@ -5240,10 +5373,13 @@ halted:
     connected to a path has a peer the systems do not tell (48.3); one not
     connected has none (88.938). Each datagram's sender: Datagram's. */
 ::method peerProcess unguarded
+  use strict arg
   return self~peerCredential("P", "peerProcess")
 ::method peerUser unguarded
+  use strict arg
   return self~peerCredential("U", "peerUser")
 ::method peerUserId unguarded
+  use strict arg
   return self~peerCredential("I", "peerUserId")
 
 ::method peerCredential private unguarded
@@ -5333,27 +5469,32 @@ halted:
 
 ::method connected unguarded
   expose peerPath
+  use strict arg
   return peerPath \== .nil
 
 ::method close unguarded
   expose closed
+  use strict arg
   closed = .true
   forward class (super)
 
 ::method detach unguarded
   expose closed
+  use strict arg
   h = self~detach:super
   closed = .true
   return h
 
 -- Broadcast is an IP socket's: .nil, as in options; 88.938 to set it.
 ::attribute broadcast get unguarded
+  use strict arg
   return .nil
 ::attribute broadcast set unguarded
   raise syntax 88.938 array("broadcast", "a UnixDatagramSocket", "a UDPSocket")
 
 ::method string unguarded
   expose path
+  use strict arg
   if path == "" then return "a UnixDatagramSocket without a path"
   return "a UnixDatagramSocket on" unixShown(path)
 
@@ -5491,7 +5632,7 @@ halted:
 ::attribute timeToLive set unguarded
   expose timeToLive
   use strict arg value
-  if \value~dataType("W") then
+  if \isWhole(value) then
     raise syntax 88.903 array("timeToLive", value)
   if value < 0 | value > 255 then
     raise syntax 88.907 array("timeToLive", 0, 255, value)
@@ -5522,6 +5663,7 @@ halted:
   networkInterface = value
 
 ::method string unguarded
+  use strict arg
   return "a MulticastSocket on port" self~localPort
 
 ::method sharesPort private unguarded
@@ -5704,12 +5846,14 @@ halted:
     accepted, its server's socket, which all its clients share. What is
     written to it directly goes past DTLS, in the clear. */
 ::method handle unguarded
+  use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
 
 /** handles: an Array of the system's sockets (see handle). */
 ::method handles unguarded
+  use strict arg
   return self~nHandles
 
 /** send(data): data as one datagram, encrypted, to the peer. On a client
@@ -5746,6 +5890,7 @@ halted:
 /** receive: waits for the next datagram and returns it as a .Datagram.
     With a receiveTimeout that expires, returns .nil. */
 ::method receive unguarded
+  use strict arg
   signal on halt name halted
   return self~take(.false)
 halted:
@@ -5757,6 +5902,7 @@ halted:
     the handshake, as the first receive does; once the peer has closed the
     connection, peek raises what receive raises. */
 ::method peek unguarded
+  use strict arg
   signal on halt name halted
   return self~take(.true)
 halted:
@@ -5794,6 +5940,7 @@ halted:
 /** close: tells the peer (close_notify) and closes. */
 ::method close unguarded
   expose closed
+  use strict arg
   self~keepPeer                 -- peerCertificate still answers once closed
   closed = .true
   self~nClose
@@ -5822,6 +5969,7 @@ halted:
     shares its DTLSServerSocket's socket, and its sizes are set there (a
     SYNTAX condition, 88.938, says so). 0 on a closed DTLSSocket. */
 ::attribute receiveBufferSize get unguarded
+  use strict arg
   self~optionsHere("receiveBufferSize")
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
@@ -5835,6 +5983,7 @@ halted:
   if r[1] \== "OK" then self~raiseError(r)
 
 ::attribute sendBufferSize get unguarded
+  use strict arg
   self~optionsHere("sendBufferSize")
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
@@ -5849,12 +5998,14 @@ halted:
 
 /** .true: a DTLSSocket is always secure. */
 ::method secure unguarded
+  use strict arg
   return .true
 
 /** The protocol in use ("DTLSv1.3", "DTLSv1.2"). On a client a DTLSServerSocket
     accepted, waits for its handshake to end, as peerCertificate does (at
     most receiveTimeout; a failed handshake is a SYNTAX condition, 48.4). */
 ::method protocol unguarded
+  use strict arg
   signal on halt name halted
   self~handshakeMade
   return self~nInfo[2]
@@ -5863,6 +6014,7 @@ halted:
 
 /** The cipher suite in use ("ECDHE-RSA-AES256-GCM-SHA384"); as protocol. */
 ::method cipher unguarded
+  use strict arg
   signal on halt name halted
   self~handshakeMade
   return self~nInfo[3]
@@ -5873,6 +6025,7 @@ halted:
     TLSOptions~protocols), as a TCPSocket's; "" when none was. As
     protocol. */
 ::method applicationProtocol unguarded
+  use strict arg
   signal on halt name halted
   self~handshakeMade
   return self~nInfo[4]
@@ -5884,6 +6037,7 @@ halted:
     chosen for; on a client's, the one it sent (none for an address). As
     protocol. */
 ::method serverName unguarded
+  use strict arg
   signal on halt name halted
   self~handshakeMade
   return self~nInfo[5]
@@ -5895,6 +6049,7 @@ halted:
     Certificate's subject; as a TCPSocket's. Empty on a client a
     DTLSServerSocket accepted. */
 ::method acceptedIssuers unguarded
+  use strict arg
   return issuerNames(self~nAcceptedIssuers)
 
 /** peerCertificate: the certificate the other end presented in the
@@ -5905,6 +6060,7 @@ halted:
     failed handshake is a SYNTAX condition, 48.4). Still there once the
     socket is closed. */
 ::method peerCertificate unguarded
+  use strict arg
   signal on halt name halted
   chain = self~peerChain
   if chain~items == 0 then return .nil
@@ -5915,6 +6071,7 @@ halted:
 /** peerCertificates: an array of the certificates the other end presented,
     its own first; as a TCPSocket's. */
 ::method peerCertificates unguarded
+  use strict arg
   signal on halt name halted
   return self~peerChain~copy
 halted:
@@ -5923,6 +6080,7 @@ halted:
 /** stapledResponse, stapledResponses: as a TCPSocket's (a client that asked
     for stapling: TLSOptions~ocspStapling). */
 ::method stapledResponse unguarded
+  use strict arg
   signal on halt name halted
   all = self~stapledAll
   if all~items == 0 then return .nil
@@ -5931,6 +6089,7 @@ halted:
   raise propagate
 
 ::method stapledResponses unguarded
+  use strict arg
   signal on halt name halted
   return self~stapledAll~copy
 halted:
@@ -6023,22 +6182,26 @@ halted:
   end
 
 ::method localAddress unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method localPort unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
 
 /** The peer's address and port. */
 ::method remoteAddress unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method remotePort unguarded
+  use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[3]
   return 0
@@ -6046,6 +6209,7 @@ halted:
 /** host:port, as given or as accepted ("[::1]:4433" for IPv6). */
 ::method string unguarded
   expose host port
+  use strict arg
   return hostAndPort(host, port)
 
 /** readable([timeout [, mode]]): .true when a datagram is waiting to be
@@ -6232,12 +6396,14 @@ halted:
     on NetBSD, macOS, FreeBSD, DragonFly, Solaris and illumos, the first
     one's: see handles. */
 ::method handle unguarded
+  use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
 
 /** handles: an Array of the system's sockets the server receives on. */
 ::method handles unguarded
+  use strict arg
   return self~nHandles
 
 /** accept: waits for a client (one that has sent the cookie back) and
@@ -6247,6 +6413,7 @@ halted:
     fetched again when they are due, for the clients from then on. */
 ::method accept unguarded
   expose port closed acceptTimeout options
+  use strict arg
   signal on halt name halted
   if closed then
     raise syntax 48.4 additional (failureItems("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
@@ -6295,6 +6462,7 @@ halted:
 /** close: stops the server; the connections it accepted end with it. */
 ::method close unguarded
   expose closed
+  use strict arg
   closed = .true
   self~nClose
   return "READY:"
@@ -6314,11 +6482,13 @@ halted:
   return closed
 
 ::method localAddress unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
 
 ::method localPort unguarded
+  use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
@@ -6346,6 +6516,7 @@ halted:
     receiving buffer is what decides how many datagrams can wait before the
     system drops what comes. 0 on a closed server. */
 ::attribute receiveBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -6354,6 +6525,7 @@ halted:
   self~bufferSize("R", checkBufferSize(value, "DTLSServerSocket~receiveBufferSize="))
 
 ::attribute sendBufferSize get unguarded
+  use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
@@ -6419,6 +6591,7 @@ halted:
 
 ::method string unguarded
   expose port
+  use strict arg
   return "a DTLSServerSocket on port" port
 
 
@@ -6458,6 +6631,7 @@ halted:
     When it runs out: 48.3 (48.4 from a TLS or DTLS class) "timed out". */
 ::attribute lookupTimeout get class unguarded
   expose limit
+  use strict arg
   return limit
 
 ::attribute lookupTimeout set class unguarded
@@ -6481,6 +6655,7 @@ halted:
   signal on halt name halted
   use strict arg host, timeout = .nil
   host = host~string
+  if host == "" then raise syntax 88.908 array("host")
   left = lookupTimeout(timeout, "Network~resolve")
   r = self~nResolve(host, left)
   loop while r[1] == "LOOKUP"                -- see "Lookups" in oosockets.cpp
@@ -6557,7 +6732,7 @@ halted:
   if \value~isA(.Collection) then
     raise syntax 88.917 array("nameServers", "must be .nil or an Array of name servers; found" value)
   list = .array~new
-  items = value~makeArray
+  items = itemsOf(value)
   if items~items == 0 then
     raise syntax 88.917 array("nameServers", "must not be an empty collection")
   do i = 1 to items~items
@@ -6593,7 +6768,7 @@ halted:
   use strict arg value
   if value \== .nil then do
     -- one rule for 0 and below (Rony, 10/12/2026)
-    if value~dataType("N"), value <= 0 then
+    if value~isA(.String), value~dataType("N"), value <= 0 then
       raise syntax 88.917 array("nameServerTimeout", "must be .nil or a number of seconds above 0; found" value)
     value = checkTimeout(value, "Network~nameServerTimeout=", "value")
   end
@@ -6719,7 +6894,7 @@ halted:
   if left >= 0, (.DateTime~new - started)~totalSeconds >= left then last = .nil
   if last == .nil then last = .array~of("TIMEOUT")
   if last[1] == "TIMEOUT" then
-    raise syntax 48.3 additional (failureItems("timed out ("name")", "ETIMEDOUT", 0, "", "DNS"))
+    raise syntax 48.3 additional (failureItems("timed out ("name")", "ETIMEDOUT", 0, "", "SOCKET"))
   if last[1] == "ERROR" then                -- the socket's own, which says the server
     raise syntax 48.3 additional (failureItems(last[2], last[3], last[4], last[5], last[6]))
   raise syntax 48.3 additional (failureItems(dnsErrorText(last[1]) "("name")", last[1], last[2], "", "DNS"))
@@ -6813,7 +6988,7 @@ halted:
   use arg sockets, timeout, mode, who
   if \sockets~isA(.Collection) then
     raise syntax 88.917 array("sockets", "must be an array or another collection; found" sockets)
-  list = sockets~makeArray
+  list = itemsOf(sockets)
   timeout = checkTimeout(timeout, who, "timeout")
   -- A word, of which the first letter counts, as in Rexx's own functions
   -- (Rony's R1, 18/12/2026).
@@ -6922,6 +7097,7 @@ halted:
 
 ::method string
   expose name
+  use strict arg
   return name
 
 
@@ -6952,6 +7128,7 @@ halted:
 /** The data, so that say d shows it. */
 ::method string
   expose data
+  use strict arg
   return data
 
 /* ---- who sent it: a UnixDatagramSocket's datagram (P16's (b)) ------------ */
@@ -6972,16 +7149,19 @@ halted:
     datagram's sender (macOS, OpenBSD): a SYNTAX condition, 48.3. A datagram
     of IP, or one a program made: 88.938. */
 ::method peerProcess unguarded
+  use strict arg
   return self~senderValue("P", "peerProcess")
 
 /** peerUser: the name of its sender's user (where the system has no name
     for its id: the id). */
 ::method peerUser unguarded
+  use strict arg
   return self~senderValue("U", "peerUser")
 
 /** peerUserId: the id of its sender's user, a whole number: the real user
     id on every system (a connection's peer: the effective one). */
 ::method peerUserId unguarded
+  use strict arg
   return self~senderValue("I", "peerUserId")
 
 ::method senderValue private unguarded
@@ -7003,6 +7183,7 @@ halted:
 
 ::method makeString
   expose data
+  use strict arg
   return data
 
 
@@ -7051,10 +7232,12 @@ halted:
 
 ::method string
   expose data
+  use strict arg
   return data
 
 ::method makeString
   expose data
+  use strict arg
   return data
 
 
@@ -7120,6 +7303,8 @@ halted:
           end
           else do
             if i == n then return .nil
+            -- a digit begins "\DDD", three of them (RFC 1035, 5.1)
+            if d~left(1)~verify("0123456789") == 0 then return .nil
             label ||= name~subchar(i + 1)
             i += 1
           end
@@ -7187,8 +7372,9 @@ halted:
     end
     when rcode == 3 then return .array~of("NXDOMAIN")
     otherwise
-      names = .array~of("FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED")
-      if rcode <= 5 then return .array~of(names[rcode], rcode)
+      names = .array~of("FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", -
+                        "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "DSOTYPENI")
+      if rcode <= names~items then return .array~of(names[rcode], rcode)
       return .array~of("RCODE" rcode, rcode)
   end
 halted:
@@ -7417,15 +7603,59 @@ halted:
       data = data~strip("L")
     end
     otherwise                                -- RFC 3597, 5: the generic form
-      data = "\#" size
-      if size > 0 then data = data rdata~c2x
+      full = dnsUncompressed(code, msg, at, size)
+      if full == .nil then return .nil
+      v~rdata = full
+      data = "\#" full~length
+      if full~length > 0 then data = data full~c2x
   end
   return .DNSRecord~new(name, type, ttl, data, v)
+
+-- The data of a record (at, size bytes of msg) of a type asked for by its
+-- number, with the names in it in full. Those that a server may have
+-- compressed: RFC 1035's types, and the others that RFC 3597, 4 lists. Any
+-- other type's data is returned as it is; .nil for data that cannot be read.
+::routine dnsUncompressed
+  use arg code, msg, at, size
+  -- how many bytes come before the names, how many strings after those
+  -- (each with its length), and how many names; what follows stays as it is
+  select case code
+    when 3, 4, 7, 8, 9 then parse value "0 0 1" with skip strings names     -- MD, MF, MB, MG, MR
+    when 6, 14, 17 then parse value "0 0 2" with skip strings names         -- SOA, MINFO, RP
+    when 18, 21 then parse value "2 0 1" with skip strings names            -- AFSDB, RT
+    when 24 then parse value "18 0 1" with skip strings names               -- SIG
+    when 26 then parse value "2 0 2" with skip strings names                -- PX
+    when 30 then parse value "0 0 1" with skip strings names                -- NXT
+    when 35 then parse value "4 3 1" with skip strings names                -- NAPTR
+    otherwise return msg~substr(at, size)
+  end
+  stop = at + size
+  pos = at + skip
+  do strings
+    if pos >= stop then return .nil
+    pos += msg~subchar(pos)~c2d + 1
+  end
+  if pos >= stop then return .nil
+  out = msg~substr(at, pos - at)
+  do names
+    if pos >= stop then return .nil
+    n = dnsName(msg, pos)
+    if n == .nil then return .nil
+    if n[2] > stop then return .nil
+    full = dnsEncode(n[1])
+    if full == .nil then return .nil
+    out ||= full
+    pos = n[2]
+  end
+  return out || msg~substr(pos, stop - pos)
 
 -- 16 bytes of an IPv6 address as text (RFC 5952: lower case, no leading
 -- zeros, the longest run of two or more zero groups as "::").
 ::routine ipv6Text
   use arg bytes
+  -- an IPv4-mapped address, its end as IPv4 writes it (RFC 5952, 5)
+  if bytes~left(12) == "00000000000000000000FFFF"x then
+    return "::ffff:" || bytes~subchar(13)~c2d"."bytes~subchar(14)~c2d"."bytes~subchar(15)~c2d"."bytes~subchar(16)~c2d
   groups = .array~new
   do i = 1 to 15 by 2
     groups~append(bytes~substr(i, 2)~c2x~strip("L", "0")~lower)
@@ -8488,7 +8718,9 @@ halted:
 ::routine checkTimeout
   use arg value, who, what
   if value == .nil then return .nil
-  if \value~dataType("N") then
+  ok = value~isA(.String)
+  if ok then ok = value~dataType("N")
+  if \ok then
     raise syntax 88.917 array(argumentName(who, what), "must be .nil or a number of seconds; found" value)
   if value < 0 then
     raise syntax 88.925 array(argumentName(who, what), value)
@@ -8501,6 +8733,19 @@ halted:
   use arg who, what
   if what \== "value" then return what
   return who~substr(who~pos("~") + 1)~strip("T", "=")
+
+-- Is value a whole number? (.nil, an array, have no dataType method.)
+::routine isWhole
+  use arg value
+  if \value~isA(.String) then return .false
+  return value~dataType("W")
+
+-- The items of a collection, in its order: those of a Directory, a Stem or
+-- any other with indexes of its own are its items, not its indexes.
+::routine itemsOf
+  use arg collection
+  if collection~isA(.OrderedCollection) then return collection~makeArray
+  return collection~allItems
 
 -- A buffer size: a positive whole number of bytes.
 ::routine checkBufferSize

@@ -2779,19 +2779,55 @@ static std::string attributeNameOf(const std::string &oid)
     {
         return "";
     }
-    unsigned first = (unsigned char)oid[0];
-    unsigned a = std::min(first / 40, 2u);
-    std::string text = std::to_string(a) + "." + std::to_string(first - 40 * a);
-    unsigned long long n = 0;
-    for (size_t i = 1; i < oid.size(); i++)
+    // Each number in base 128, the last byte without the top bit; in
+    // decimal digits (the last first), since one may be a UUID, of 128 bits.
+    std::string text;
+    std::string n = "0";
+    for (unsigned char c : oid)
     {
-        unsigned b = (unsigned char)oid[i];
-        n = n * 128 + (b & 127);
-        if (b < 128)
+        unsigned carry = c & 127;
+        for (char &d : n)
         {
-            text += "." + std::to_string(n);
-            n = 0;
+            unsigned v = (unsigned)(d - '0') * 128 + carry;
+            d = (char)('0' + v % 10);
+            carry = v / 10;
         }
+        for (; carry > 0; carry /= 10)
+        {
+            n += (char)('0' + carry % 10);
+        }
+        if (c >= 128)
+        {
+            continue;
+        }
+        if (text.empty())
+        {
+            // 40 times the first arc (0, 1 or 2), and the second
+            unsigned a = 2;
+            if (n.size() < 3)
+            {
+                a = std::min((unsigned)atoi(std::string(n.rbegin(), n.rend()).c_str()) / 40, 2u);
+            }
+            int borrow = (int)(40 * a);
+            for (char &d : n)
+            {
+                int v = (d - '0') - borrow % 10;
+                borrow /= 10;
+                if (v < 0)
+                {
+                    v += 10;
+                    borrow++;
+                }
+                d = (char)('0' + v);
+            }
+            while (n.size() > 1 && n.back() == '0')
+            {
+                n.pop_back();
+            }
+            text = std::to_string(a);
+        }
+        text += "." + std::string(n.rbegin(), n.rend());
+        n = "0";
     }
     return text;
 }
@@ -11881,7 +11917,7 @@ RexxMethod1(RexxObjectPtr, socket_adopt, POINTER, p)
 // the seconds left after SLICE_MS. nPeek(max, timeout): the same, but the
 // bytes stay where they are, for the next read (MSG_PEEK; over TLS,
 // SSL_peek_ex or Schannel's decrypted bytes): P6.
-static RexxArrayObject recvOrPeek(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
+static RexxArrayObject recvOrPeekStep(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
 {
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
@@ -11938,6 +11974,24 @@ static RexxArrayObject recvOrPeek(RexxMethodContext *context, Sock *s, size_t ma
             return errorResult(context, err);
         }
     }
+}
+
+// The same, but a wait that ended because this program closed the socket in
+// another activity says so, over TLS too: the shutdown before the close wakes
+// it with the end of the stream on macOS and the BSDs (measured, CI,
+// 19/12/2026), and with other errors elsewhere.
+static RexxArrayObject recvOrPeek(RexxMethodContext *context, Sock *s, size_t max, double timeout, bool peek)
+{
+    RexxArrayObject r = recvOrPeekStep(context, s, max, timeout, peek);
+    if (s != nullptr && s->closing)
+    {
+        RexxObjectPtr status = context->ArrayAt(r, 1);
+        if (status == NULLOBJECT || strcmp(context->ObjectToStringValue(status), "OK") != 0)
+        {
+            return closedResult(context);
+        }
+    }
+    return r;
 }
 
 RexxMethod3(RexxArrayObject, socket_recv, CSELF, cself, size_t, max, double, timeout)
