@@ -333,7 +333,7 @@ halted:
     ok = self~sendKept("HELD")
     if ok then do
       if closed then do
-        st = "NOTREADY"; desc = "NOTREADY:closed"
+        self~stopped("closed")
         ok = .false
       end
       else do
@@ -346,7 +346,7 @@ halted:
         select
           when r[1] == "OK" then nop
           when r[1] == "TIMEOUT" then do
-            st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"; ok = .false
+            self~stopped("TIMEOUT"); ok = .false
           end
           otherwise
             self~failed(r); ok = .false
@@ -370,7 +370,7 @@ halted:
   use strict arg
   self~noTlsForUrgent("readUrgent")
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     raise notready description(name) additional(self) return ("")
   end
   r = self~nReadUrgent
@@ -389,7 +389,7 @@ halted:
   use strict arg
   self~noTlsForUrgent("atUrgentMark")
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     raise notready description(name) additional(self) return (.false)
   end
   r = self~nAtMark
@@ -719,9 +719,11 @@ halted:
       when r[1] == "OK" then nop
       when r[1] == "TIMEOUT" then do
         sent = .false; failure = "NOTREADY:TIMEOUT"
+        self~stopped("TIMEOUT")
       end
       otherwise
         sent = .false; failure = ("ERROR:" || r[3] r[2])~strip
+        self~failedWith(r)
     end
   end
   self~nClose
@@ -784,7 +786,7 @@ halted:
   signal on halt name halted
   use strict arg
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     raise notready description(name) additional(self) return (1)
   end
   inputShut = .true             -- a read under way sees it within a slice
@@ -804,6 +806,19 @@ halted:
   expose desc
   use strict arg
   return desc
+
+/** failure: why the last read or write (or close, with linger) that raised
+    NOTREADY could not go on, as an Array: the items that the additional
+    array of a SYNTAX condition of ooSockets has (the text, the error's
+    name, its number, the system's text, the layer, and the kind of
+    failure, "TIMEOUT", "CLOSED", "CERTIFICATE"...; five more for a revoked
+    certificate). What works afterwards does not take it back. .nil while
+    there was none. */
+::method failure unguarded
+  expose lastFailure
+  use strict arg
+  if \var("lastFailure") then return .nil
+  return lastFailure~copy
 
 ::method remoteAddress unguarded
   use strict arg
@@ -1271,15 +1286,17 @@ halted:
   select
     when r[1] == "OK" then return .true
     when r[1] == "TIMEOUT" then do
-      st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+      self~stopped("TIMEOUT")
     end
     -- as a read's: "ERROR:TLS handshake failed: ..."
     when r[6] == "SOCKET" then self~failed(r)
     when r[2]~abbrev("handshake failed: ") then do
       st = "ERROR"; desc = "ERROR:TLS" r[2]
+      self~failedWith(r)
     end
     otherwise
       st = "ERROR"; desc = "ERROR:TLS handshake failed:" r[2]
+      self~failedWith(r)
   end
   return .false
 halted:
@@ -1514,7 +1531,7 @@ halted:
   signal on halt name halted
   use arg timeout, poll = .false
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return "ERROR"
   end
   if inputShut then do
@@ -1552,7 +1569,7 @@ halted:
     end
     when r[1] == "TIMEOUT" then do
       if \poll then do
-        st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+        self~stopped("TIMEOUT")
       end
       return "TIMEOUT"
     end
@@ -1572,7 +1589,7 @@ halted:
   signal on halt name halted
   use arg max, timeout
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return .array~of("ERROR")
   end
   if inputShut then do
@@ -1602,7 +1619,7 @@ halted:
       return r
     end
     when r[1] == "TIMEOUT" then do
-      st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+      self~stopped("TIMEOUT")
       return r
     end
     otherwise
@@ -1620,7 +1637,7 @@ halted:
   signal on halt name halted
   use arg data
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return .false
   end
   self~drainInput                            -- see shutdownInput
@@ -1634,7 +1651,7 @@ halted:
     self~leaveWrite
   end
   if r == .nil then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return .false
   end
   return self~sent(r)
@@ -1651,7 +1668,7 @@ halted:
   use arg how = "WAIT"
   if self~keptLength == 0 then return .true
   if closed then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return .false
   end
   timeout = writeTimeout
@@ -1693,7 +1710,7 @@ halted:
     return .true
   end
   if r[1] == "TIMEOUT" then do
-    st = "NOTREADY"; desc = "NOTREADY:TIMEOUT"
+    self~stopped("TIMEOUT")
     return .false
   end
   self~failed(r)
@@ -1703,9 +1720,30 @@ halted:
   expose st desc
   st = "READY"; desc = "READY:"
 
+-- A read found nothing more: the end of the stream, or, if it had not come,
+-- the socket closed by this program.
 ::method endOfStream private unguarded
+  expose atEnd closed
+  if closed, \atEnd then self~stopped("closed")
+  else self~stopped("EOF")
+
+-- The state after a read or a write that could not go on: why is "EOF",
+-- "TIMEOUT" or "closed" (by this program).
+::method stopped private unguarded
   expose st desc
-  st = "NOTREADY"; desc = "NOTREADY:EOF"
+  use arg why
+  st = "NOTREADY"; desc = "NOTREADY:"why
+  select case why
+    when "EOF" then self~failedWith(.array~of("ERROR", "end of the stream", "EOF", 0, "", "SOCKET"))
+    when "TIMEOUT" then self~failedWith(.array~of("ERROR", "timed out", "ETIMEDOUT", 0, "", "SOCKET"))
+    otherwise self~failedWith(.array~of("ERROR", "the socket is closed", "EBADF", 0, "", "SOCKET"))
+  end
+
+-- What failure answers from now on: r, a result of the native layer's.
+::method failedWith private unguarded
+  expose lastFailure
+  use arg r
+  lastFailure = withMore(failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]), r)
 
 -- After shutdownInput: what has arrived is taken in and dropped, without
 -- waiting, unless a read under way in another activity is doing it.
@@ -1737,10 +1775,11 @@ halted:
   use arg r
   -- closed by this program, while this call waited in another activity
   if closed | r[3] == "EBADF" | r[3] == "ENOTSOCK" then do
-    st = "NOTREADY"; desc = "NOTREADY:closed"
+    self~stopped("closed")
     return
   end
   st = "ERROR"; desc = ("ERROR:" || r[3] r[2])~strip
+  self~failedWith(r)
 
 -- A server's read, write or handshake that answers "REVOCATION" waits for
 -- the checks after its handshake (see "Checks after the handshake" in
@@ -8291,14 +8330,49 @@ halted:
 -- error's name, its number, the system's text, the layer), and the kind of
 -- failure (Rony's R7, 18/12/2026), one of a few words, the same on every
 -- system, for a program that tries again after some failures and not after
--- others. From the error's name and, for a certificate, also our own text
+-- others. An alert of the other end's about our certificate: see alertOf.
+-- Else from the error's name and, for a certificate, also our own text
 -- (a pin has no name, a server's handshake always the name "TLS").
 ::routine failureItems
   use arg text, name, number, system, layer
   if text~pos("it is not in UTF-8") > 0 then text = shownBytes(text)
   if "X509_V_ERR_HOSTNAME_MISMATCH ERRSECHOSTNAMEMISMATCH CERT_E_CN_NO_MATCH"~wordPos(name~string~upper) > 0 then
     text = withASCII(text)
-  return .array~of(text, name, number, system, layer, failureKind(text~string, name~string~upper, layer))
+  alert = alertOf(name~string, number)
+  if alert \== "" then do                     -- the other end did not take our certificate
+    if alert \== "SCHANNEL" then name = alert
+    if alert == "TLS_ALERT_CERTIFICATE_REVOKED" | number == 2148081680 then kind = "REVOKED"
+    else kind = "CERTIFICATE"
+  end
+  else kind = failureKind(text~string, name~string~upper, layer)
+  return .array~of(text, name, number, system, layer, kind)
+
+-- The alert about this end's certificate that an error of TLS's stands for
+-- (Rony, 18/12/2026), or "". OpenSSL's number is 1000 and the alert's;
+-- Windows has a status for several alerts ("SCHANNEL": no name of its own).
+::routine alertOf
+  use arg name, number
+  numeric digits 12
+  if name == "SSL_ERROR_SSL" | name == "TLS" then
+    select case number
+      when 1042 then return "TLS_ALERT_BAD_CERTIFICATE"
+      when 1043 then return "TLS_ALERT_UNSUPPORTED_CERTIFICATE"
+      when 1044 then return "TLS_ALERT_CERTIFICATE_REVOKED"
+      when 1045 then return "TLS_ALERT_CERTIFICATE_EXPIRED"
+      when 1046 then return "TLS_ALERT_CERTIFICATE_UNKNOWN"
+      when 1048 then return "TLS_ALERT_UNKNOWN_CA"
+      when 1116 then return "TLS_ALERT_CERTIFICATE_REQUIRED"
+      otherwise nop
+    end
+  if name == "TLS" | name~startsWith("SEC_E_") | name == "SECURITY_STATUS" then
+    select case number
+      when 2148074277 then return "SCHANNEL"       -- SEC_E_UNTRUSTED_ROOT: unknown_ca
+      when 2148074279 then return "SCHANNEL"       -- SEC_E_CERT_UNKNOWN: bad, unsupported, unknown
+      when 2148074280 then return "SCHANNEL"       -- SEC_E_CERT_EXPIRED: expired
+      when 2148081680 then return "SCHANNEL"       -- CRYPT_E_REVOKED: revoked
+      otherwise nop
+    end
+  return ""
 
 -- "... (möller.example, port 443)", the certificate is not for that name:
 -- with the form that was compared, "(möller.example = xn--mller-jua.example,

@@ -332,6 +332,7 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define X509_V_ERR_CERT_REVOKED                      23
 #define X509_V_ERR_INVALID_PURPOSE                   26
 #define X509_V_ERR_CERT_UNTRUSTED                    27
+#define X509_V_ERR_CERT_REJECTED                     28
 #define X509_V_ERR_APPLICATION_VERIFICATION          50
 #define X509_V_ERR_HOSTNAME_MISMATCH                 62
 #define X509_V_ERR_IP_ADDRESS_MISMATCH               64
