@@ -1375,6 +1375,7 @@ halted:
   where = "(" || host || ", port" peerPort")"
   if peerPort == "" then where = "(" || unixShown(host) || ")"   -- a UnixSocket (P16)
   call clientStaples options, where
+  if peerPort \== "" then call checkServerName host, where
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
@@ -5693,6 +5694,7 @@ halted:
 ::method adopt class
   signal on halt name halted
   use strict arg handle, host = .nil, options = .nil, connectTimeout = .nil
+  if host \== .nil then call checkServerName host~string, "("host~string")"
   return self~new(.DTLSAdopted~new(checkHandle(handle)), host, options, connectTimeout)
 halted:
   raise propagate
@@ -6434,6 +6436,8 @@ halted:
 ::method nResolve  class private unguarded external "LIBRARY oosockets socket_resolve"
 ::method nHostName class private unguarded external "LIBRARY oosockets socket_hostname"
 ::method nCanonicalName class private unguarded external "LIBRARY oosockets socket_canonname"
+::method nToASCII   class package unguarded external "LIBRARY oosockets network_to_ascii"
+::method nToUnicode class private unguarded external "LIBRARY oosockets network_to_unicode"
 ::method nInterfaces class private unguarded external "LIBRARY oosockets socket_interfaces"
 ::method nLocalAddresses class private unguarded external "LIBRARY oosockets socket_local_addresses"
 ::method nLocalHostName class private unguarded external "LIBRARY oosockets socket_local_host_name"
@@ -6646,7 +6650,9 @@ halted:
     its name, and any other ("SOA" is 6, "CAA" 257) gives records whose
     type is "TYPE" and the number and whose data is RFC 3597's generic
     form, "\# 4 C0000201", with the bytes in rdata. For "PTR" the name may
-    be an address (192.0.2.1 asks for 1.2.0.192.in-addr.arpa). The name
+    be an address (192.0.2.1 asks for 1.2.0.192.in-addr.arpa). A name with
+    characters that are not ASCII is converted, as a host's (toASCII); to
+    ask for the bytes themselves, write them as "\DDD". The name
     servers are nameServers', asked one after the other, over UDP (TCP when
     the answer does not fit), as often and for as long as
     nameServerAttempts and nameServerTimeout say (by default resolv.conf's
@@ -6676,7 +6682,10 @@ halted:
     reverse = reverseName(name)
     if reverse \== .nil then qname = reverse
   end
-  encoded = dnsEncode(qname)
+  ascii = self~nToASCII(qname)
+  if ascii[1] \== "OK" then
+    raise syntax 88.917 array("name", "must be a domain name:" ascii[2]"; found" name)
+  encoded = dnsEncode(ascii[2])
   if encoded == .nil then
     raise syntax 88.917 array("name", "must be a domain name; found" name)
   setup = self~dnsSetup(name)
@@ -6716,6 +6725,28 @@ halted:
   raise syntax 48.3 additional (failureItems(dnsErrorText(last[1]) "("name")", last[1], last[2], "", "DNS"))
 halted:
   raise propagate
+
+/** toASCII(name) (R3): the form of a host name that the DNS, SNI and
+    certificates have: a name with characters that are not ASCII, in
+    UTF-8, converted by Unicode's UTS #46 to lowercase and "xn--" labels
+    ("xn--mller-kva.example"); any other as it is, not checked. Every
+    method that takes a host name converts it so; this is for a program
+    that needs the name itself. A name that has no such form: 88.917,
+    which says why. */
+::method toASCII class unguarded
+  use strict arg name
+  name = name~string
+  if name == "" then raise syntax 88.908 array("name")
+  r = self~nToASCII(name)
+  if r[1] == "OK" then return r[2]
+  raise syntax 88.917 array("name", "must be a host name:" r[2]"; found" name)
+
+/** toUnicode(name) (R3): a host name to show to people: its "xn--" labels
+    as the characters they stand for, in UTF-8. A name that has none, or
+    that has one that is not valid, is returned as it is. */
+::method toUnicode class unguarded
+  use strict arg name
+  return self~nToUnicode(name~string)
 
 /** localHostName (P11): this machine's name, as the system has it
     (gethostname). */
@@ -7555,8 +7586,8 @@ halted:
   return names
 
 -- certificate's names: a string or an array of them, each a DNS name,
--- "*." and a name for any one label before it; lowercase, without a dot
--- at the end.
+-- "*." and a name for any one label before it; in its ASCII form (R3),
+-- lowercase, without a dot at the end.
 ::routine sniNames
   use arg value, what
   if value~isA(.Array) then items = value~allItems
@@ -7564,6 +7595,11 @@ halted:
   names = .array~new
   do item over items
     n = item~string~lower~strip("T", ".")
+    any = ""
+    if n~left(2) == "*." then parse var n any +2 n
+    r = .Network~nToASCII(n)
+    if r[1] == "OK" then n = any || r[2]
+    else n = ""
     ok = n \== "" & n~length <= 253
     if ok then do
       rest = n
@@ -8379,6 +8415,14 @@ halted:
 
 -- The names of option that are TCP's and IP's, not a Unix domain socket's
 -- (P16).
+-- The name a server's certificate must have, where nothing is looked up
+-- (startTLS, adopt): one that is no host name is refused as a lookup would.
+::routine checkServerName
+  use arg host, where
+  r = .Network~nToASCII(host)
+  if r[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems("not a host name:" r[2] where, "EAI_NONAME", 0, "", "TLS"))
+
 -- A client's own end (P7): "" for .nil, 0 for .nil.
 ::routine checkLocalAddress
   use arg localAddress

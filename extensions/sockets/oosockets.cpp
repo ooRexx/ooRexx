@@ -177,6 +177,7 @@
 
 #include "ossl_decl.h"                      // OpenSSL's interface, without its headers
 #include "ossl.h"                           // OpenSSL loaded when first used
+#include "idna.h"                           // internationalized host names (R3)
 
 #ifdef __APPLE__
   #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
@@ -294,7 +295,8 @@ struct Question
     bool reverse = false;              // getnameinfo of sa; else getaddrinfo
     bool hasHost = false;
     bool hasPort = false;
-    std::string host;
+    std::string host;                  // in its ASCII form (idna.h)
+    int badName = 0;                   // why it has none (IdnaError)
     std::string port;
     int socktype = 0;
     int protocol = 0;
@@ -719,6 +721,13 @@ static RexxArrayObject errorResult(RexxMethodContext *context, int code)
 // a text of its own, so that it does not read like a resolver's failure.
 static const int LOOKUP_TOO_MANY = -21212122;
 static const int MAX_LOOKUPS = 64;
+// The rc of a lookup never made, of a name that cannot be one (R3): this
+// less what is wrong with it (IdnaError). EAI_NONAME to the program.
+static const int LOOKUP_BAD_NAME = -21213000;
+static bool isBadName(int code)
+{
+    return code < LOOKUP_BAD_NAME && code > LOOKUP_BAD_NAME - 1000;
+}
 
 // getaddrinfo's own errors
 static RexxArrayObject gaiErrorResult(RexxMethodContext *context, int code)
@@ -735,6 +744,11 @@ static RexxArrayObject gaiErrorResult(RexxMethodContext *context, int code)
 #endif
         return errorArray(context, "too many lookups under way (" + std::to_string(MAX_LOOKUPS) + ")", "EAI_AGAIN",
                           EAI_AGAIN, sys, "SOCKET");
+    }
+    if (isBadName(code))
+    {
+        return errorArray(context, std::string("not a host name: ") + idnaErrorText(LOOKUP_BAD_NAME - code), "EAI_NONAME",
+                          EAI_NONAME, "", "SOCKET");
     }
     switch (code)
     {
@@ -1216,6 +1230,12 @@ static int lookupStep(const Question &question, bool wait, bool hasDeadline, Clo
     std::shared_ptr<Lookup> l = std::make_shared<Lookup>();
     l->q = question;
     const Question &q = l->q;
+    if (q.badName != 0)
+    {
+        l->rc = LOOKUP_BAD_NAME - q.badName;
+        out = l;
+        return 1;
+    }
     if (!q.reverse)
     {
         // What asks nobody: no host, or an address.
@@ -1334,14 +1354,18 @@ static int lookupStep(const Question &question, bool wait, bool hasDeadline, Clo
 }
 
 // The question of a getaddrinfo. host nullptr: none (with AI_PASSIVE, every
-// address).
+// address). Every name a program gives is asked for through here, and is
+// made ASCII here (R3).
 static Question addressQuestion(const char *host, const char *port, int socktype, int protocol, int flags,
                                 bool retryPlain = false)
 {
     Question q;
     memset(&q.sa, 0, sizeof(q.sa));
     q.hasHost = host != nullptr;
-    q.host = host != nullptr ? host : "";
+    if (host != nullptr)
+    {
+        q.badName = idnaToAscii(host, q.host);
+    }
     q.hasPort = port != nullptr;
     q.port = port != nullptr ? port : "";
     q.socktype = socktype;
@@ -1913,12 +1937,21 @@ static std::string alpnChoose(const std::vector<std::string> &ours, const std::v
     return "";
 }
 
-// A host name as SNI sends it and a certificate has it: without the dot
-// a fully qualified name may end with ("www.example.org."), which RFC 6066
-// (3) leaves out of SNI and certificates never have.
+// Whether host is an IP address, not a name.
+static bool isAddress(const std::string &host);
+
+// A host name as SNI sends it and a certificate has it: in its ASCII form
+// (R3), and without the dot a fully qualified name may end with
+// ("www.example.org."), which RFC 6066 (3) leaves out of SNI and
+// certificates never have. (A name that has no ASCII form stays as it is,
+// and no certificate is for it; oosockets.cls refuses it before.)
 static std::string sniName(const std::string &h)
 {
-    std::string n = h;
+    std::string n;
+    if (idnaToAscii(h, n) != IDNA_OK)
+    {
+        n = h;
+    }
     while (n.size() > 1 && n.back() == '.')
     {
         n.pop_back();
@@ -5782,7 +5815,8 @@ static bool systemTrust(const std::vector<X509 *> &chain, const std::string &hos
             CFRelease(c);
         }
     }
-    CFStringRef h = CFStringCreateWithCString(nullptr, host.c_str(), kCFStringEncodingUTF8);
+    std::string asked = isAddress(host) ? host : sniName(host);
+    CFStringRef h = CFStringCreateWithCString(nullptr, asked.c_str(), kCFStringEncodingUTF8);
     SecPolicyRef policy = client ? SecPolicyCreateSSL(false, nullptr) : SecPolicyCreateSSL(true, h);
     SecTrustRef trust = nullptr;
     bool ok = false;
@@ -5946,7 +5980,6 @@ static void windowsTrustError(DWORD code, TrustError &why)
     }
 }
 
-static bool isAddress(const std::string &host);
 
 // Whether the certificate names the IP address host among its alternative
 // names (Windows' SSL policy only matches DNS names).
@@ -11135,7 +11168,12 @@ static HostLookup hostLookup(const char *host, const char *port)
     hints.ai_family = AF_UNSPEC;
     hints.ai_flags = AI_NUMERICHOST;
     struct addrinfo *list = nullptr;
-    if (getaddrinfo(host, nullptr, &hints, &list) == 0)
+    if (q.badName != 0)
+    {
+        h.q[0] = q;                    // nothing to ask: see lookupStep
+        return h;
+    }
+    if (getaddrinfo(q.host.c_str(), nullptr, &hints, &list) == 0)
     {
         freeaddrinfo(list);
         h.q[0] = q;                    // an address: nothing to split
@@ -13124,6 +13162,25 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
     context->ArrayAppendString(r, host.c_str(), host.size());
     context->ArrayAppend(r, context->WholeNumber(port));
     return r;
+}
+
+// Network~toASCII(name): "OK" and the name's ASCII form, or "ERROR" and what
+// is wrong with it (R3: idna.h).
+RexxMethod1(RexxArrayObject, network_to_ascii, RexxStringObject, name)
+{
+    std::string out;
+    int errors = idnaToAscii(std::string(context->StringData(name), context->StringLength(name)), out);
+    std::string what = errors != IDNA_OK ? idnaErrorText(errors) : out;
+    RexxArrayObject r = statusResult(context, errors != IDNA_OK ? "ERROR" : "OK");
+    context->ArrayAppend(r, context->String(what.c_str(), what.size()));
+    return r;
+}
+
+// Network~toUnicode(name): the name to show.
+RexxMethod1(RexxStringObject, network_to_unicode, RexxStringObject, name)
+{
+    std::string out = idnaToUnicode(std::string(context->StringData(name), context->StringLength(name)));
+    return context->String(out.c_str(), out.size());
 }
 
 // Network~resolve(host [, timeout]): the host's addresses as strings, IPv6
@@ -21889,6 +21946,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_local_addresses, socket_local_addresses),
     REXX_METHOD(socket_local_host_name, socket_local_host_name),
     REXX_METHOD(network_dns_setup, network_dns_setup),
+    REXX_METHOD(network_to_ascii, network_to_ascii),
+    REXX_METHOD(network_to_unicode, network_to_unicode),
     REXX_METHOD(socket_connect_more, socket_connect_more),
     REXX_METHOD(socket_tls_more, socket_tls_more),
     REXX_METHOD(socket_adopt,    socket_adopt),
