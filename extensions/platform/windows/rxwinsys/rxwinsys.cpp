@@ -574,6 +574,19 @@ size_t RexxEntry WSRegistryKey(const char *funcname, size_t argc, CONSTRXSTRING 
              &ftLastWriteTime     // address of buffer for last write time
             )) == ERROR_SUCCESS)
             {
+                // The class can have up to 255 characters, so the result may
+                // not fit in the default return string buffer.
+                size_t size = strlen(Class) + 80;
+                if ( size > STR_BUFFER )
+                {
+                    retstr->strptr = (char *)RexxAllocateMemory(size);
+                    if ( retstr->strptr == NULL )
+                    {
+                        retstr->strlength = 0;
+                        return 40;
+                    }
+                }
+
                 if (FileTimeToSystemTime(&ftLastWriteTime, &stTime))
                 {
 
@@ -600,6 +613,12 @@ size_t RexxEntry WSRegistryKey(const char *funcname, size_t argc, CONSTRXSTRING 
         char Name[256];
         char sname[64];
         SHVBLOCK shvb;
+
+        // leave room for the period, the index, and the ending null
+        if (argc < 3 || argv[2].strlength == 0 || argv[2].strlength > sizeof(sname) - 12)
+        {
+            RETERR;
+        }
 
         GET_HKEY(argv[1].strptr, hk);
         do
@@ -744,7 +763,10 @@ size_t RexxEntry WSRegistryValue(const char *funcname, size_t argc, CONSTRXSTRIN
                             NULL,        // NULL to get the size
                             &cbData) == ERROR_SUCCESS) // address of data buffer size
         {
-            valData = (char *)GlobalAlloc(GPTR, cbData);
+            // A string in the registry may have no ending null, and a number may
+            // have fewer bytes than it should: the memory is zeroed, so some
+            // extra bytes are enough for both.
+            valData = (char *)GlobalAlloc(GPTR, cbData + sizeof(DWORD));
 
             if (!valData)
             {
@@ -834,6 +856,7 @@ size_t RexxEntry WSRegistryValue(const char *funcname, size_t argc, CONSTRXSTRIN
                 }
                 if ((valType == REG_MULTI_SZ) ||
                     (valType == REG_BINARY) ||
+                    (valType == REG_LINK) ||
                     (valType == REG_RESOURCE_LIST) ||
                     (valType == REG_FULL_RESOURCE_DESCRIPTOR) ||
                     (valType == REG_RESOURCE_REQUIREMENTS_LIST) ||
@@ -865,8 +888,16 @@ size_t RexxEntry WSRegistryValue(const char *funcname, size_t argc, CONSTRXSTRIN
         char sname[300];
         SHVBLOCK shvb;
 
+        // leave room for the period, the index, the longest tail, and the ending
+        // null
+        if (argc < 3 || argv[2].strlength == 0 || argv[2].strlength > sizeof(sname) - 17)
+        {
+            RETERR;
+        }
+
         GET_HKEY(argv[1].strptr, hk);
-        valData = (char *)GlobalAlloc(GPTR, initData);
+        // see QUERY, above, for the extra bytes
+        valData = (char *)GlobalAlloc(GPTR, initData + sizeof(DWORD));
         if (!valData)
         {
             RETERR
@@ -900,7 +931,7 @@ size_t RexxEntry WSRegistryValue(const char *funcname, size_t argc, CONSTRXSTRIN
             {
                 GlobalFree(valData);
                 initData = cbData;
-                valData = (char *)GlobalAlloc(GPTR, cbData);
+                valData = (char *)GlobalAlloc(GPTR, cbData + sizeof(DWORD));
                 if (!valData) RETERR
                     ndx--;                      /* try to get the previous one again */
                 cbValue = sizeof(Name);
@@ -916,6 +947,9 @@ size_t RexxEntry WSRegistryValue(const char *funcname, size_t argc, CONSTRXSTRIN
 
             if (retcode == ERROR_SUCCESS)
             {
+                // the previous value may have been longer
+                memset(valData + cbData, 0, sizeof(DWORD));
+
                 sprintf(pTail, "%d.Name", ndx);
                 SET_VARIABLE(sname, Name, 2);
 

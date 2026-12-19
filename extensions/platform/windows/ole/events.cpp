@@ -296,8 +296,6 @@ STDMETHODIMP OLEObjectEvent::Invoke(DISPID dispIdMember, REFIID riid, LCID lcid,
             // does argument count match? does object have method?
             if ( (pList->iParmCount == cArgs) && context->HasMethod(self, pList->pszFuncName))
             {
-                char upperBuffer[128];
-
                 // The VARIANT of each parameter, in the event's order. COM
                 // gives the named arguments first (rgdispidNamedArgs: their
                 // positions), then the positional ones, last first.
@@ -354,9 +352,16 @@ STDMETHODIMP OLEObjectEvent::Invoke(DISPID dispIdMember, REFIID riid, LCID lcid,
 
                     context->ArrayPut(rxArray, rxResult, i + 1);
                 }
-                strcpy(upperBuffer,pList->pszFuncName);
-                strupr(upperBuffer);
-                rxResult = context->SendMessage(self, upperBuffer, rxArray);
+                char *upperName = strdup(pList->pszFuncName);
+                if ( upperName == NULL )
+                {
+                    free(ppArg);
+                    context->DetachThread();
+                    return E_OUTOFMEMORY;
+                }
+                strupr(upperName);
+                rxResult = context->SendMessage(self, upperName, rxArray);
+                free(upperName);
 
                 // if method returned something, see if out paramters can be filled in
                 // otherwise ignore them

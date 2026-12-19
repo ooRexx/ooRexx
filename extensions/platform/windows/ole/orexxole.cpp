@@ -832,6 +832,42 @@ PSZ pszUnicodeToAnsi(LPOLESTR pszU)
 }
 
 
+/**
+ * Converts a Unicode string to ANSI, in a buffer of a fixed size.  The string is
+ * cut if it does not fit.
+ *
+ * @param pszBuffer  The buffer.  It is always terminated.
+ * @param size       The size of the buffer.
+ * @param pszU       The string.  If it is null, the text is "(null)".
+ */
+static void unicodeToBuffer(char *pszBuffer, size_t size, LPCOLESTR pszU)
+{
+    if (pszU == NULL)
+    {
+        pszU = OLESTR("(null)");
+    }
+
+    if (WideCharToMultiByte(CP_ACP, 0, pszU, -1, pszBuffer, (int)size, NULL, NULL) == 0)
+    {
+        /* it does not fit: each character gives at least one byte, so convert
+           only as many as can fit, and fewer if some give more than one */
+        size_t len = wcslen(pszU);
+        int chars = (int)(len < size ? len : size - 1);
+        int bytes = 0;
+        while (chars > 0)
+        {
+            bytes = WideCharToMultiByte(CP_ACP, 0, pszU, chars, pszBuffer, (int)size - 1, NULL, NULL);
+            if (bytes != 0)
+            {
+                break;
+            }
+            chars /= 2;
+        }
+        pszBuffer[bytes] = 0x00;
+    }
+}
+
+
 PSZ pszStringDupe(const char *pszOrig)
 {
     PSZ   pszCopy = NULL;
@@ -2736,12 +2772,12 @@ POLEFUNCINFO2 GetEventInfo(ITypeInfo *pTypeInfo, RexxObjectPtr self, POLECLASSIN
                     BSTR bString;
                     char szBuffer[2048];
 
-                    pbStrings=new BSTR[pFuncDesc->cParams + 1];  // one more for method name
+                    pbStrings=new BSTR[pFuncDesc->cParams + 1]();  // one more for method name; null if it has no name
                     hResult = pTypeInfo->GetNames(pFuncDesc->memid,pbStrings,pFuncDesc->cParams+1,&uFlags);
 
                     //if ((hResult != S_OK) || uFlags != pFuncDesc->cParams+1) fprintf(stderr,"autsch\n");
 
-                    sprintf(szBuffer,"%S",pbStrings[0]);
+                    unicodeToBuffer(szBuffer,sizeof(szBuffer),pbStrings[0]);
 
                     if (pClsInfo)
                     {
@@ -2753,7 +2789,8 @@ POLEFUNCINFO2 GetEventInfo(ITypeInfo *pTypeInfo, RexxObjectPtr self, POLECLASSIN
                                 if ( (pFuncInfo->pszFuncName != NULL) &&
                                      (!stricmp(pFuncInfo->pszFuncName,szBuffer)) )
                                 {
-                                    sprintf(szBuffer,"OLEEvent_%S",pbStrings[0]);
+                                    strcpy(szBuffer,"OLEEvent_");
+                                    unicodeToBuffer(szBuffer+9,sizeof(szBuffer)-9,pbStrings[0]);
                                     pFuncInfo = NULL;
                                 }
                                 else
@@ -2794,7 +2831,7 @@ POLEFUNCINFO2 GetEventInfo(ITypeInfo *pTypeInfo, RexxObjectPtr self, POLECLASSIN
 
                     if (hResult == S_OK)
                     {
-                        sprintf(szBuffer,"%S",bString);
+                        unicodeToBuffer(szBuffer,sizeof(szBuffer),bString);
                         SysFreeString(bString);
                         pEventList->pszDocString = (PSZ) ORexxOleAlloc(1+strlen(szBuffer));
                         strcpy(pEventList->pszDocString, szBuffer);
@@ -2819,7 +2856,7 @@ POLEFUNCINFO2 GetEventInfo(ITypeInfo *pTypeInfo, RexxObjectPtr self, POLECLASSIN
 
                         if (pbStrings[j+1])
                         {
-                            sprintf(szBuffer,"%S",pbStrings[j+1]);
+                            unicodeToBuffer(szBuffer,sizeof(szBuffer),pbStrings[j+1]);
                             SysFreeString(pbStrings[j+1]);
                         }
                         else
@@ -2830,6 +2867,7 @@ POLEFUNCINFO2 GetEventInfo(ITypeInfo *pTypeInfo, RexxObjectPtr self, POLECLASSIN
                         pEventList->pszName[j] = (PSZ) ORexxOleAlloc(1+strlen(szBuffer));
                         strcpy(pEventList->pszName[j], szBuffer);
                     }
+                    delete []pbStrings;
                 }
                 pTypeInfo->ReleaseFuncDesc(pFuncDesc);
             }
@@ -3065,7 +3103,7 @@ RexxMethod4(int,                             // Return type
         if (FAILED(hResult))
         {
             char errmsg[256];
-            sprintf(errmsg, "an external security manager denies creation of %s",pszArg);
+            snprintf(errmsg, sizeof(errmsg), "an external security manager denies creation of %s",pszArg);
             context->RaiseException1(Rexx_Error_System_service_service, context->NewStringFromAsciiz(errmsg));
             return 0;
         }
@@ -3273,7 +3311,7 @@ RexxMethod4(int,                             // Return type
     if (FAILED(hResult))
     {
         char errmsg[256];
-        sprintf(errmsg, "an external security manager denies usage of %s",pszArg);
+        snprintf(errmsg, sizeof(errmsg), "an external security manager denies usage of %s",pszArg);
         rexx_exception1(Error_System_service_service, ooRexxString(errmsg));
     }
 #endif
@@ -4992,7 +5030,6 @@ RexxMethod1(RexxObjectPtr, OLEObject_GetConst, OPTIONAL_CSTRING, constName)
     }
     else
     {
-        char upperBuffer[256]="!";
         pConstInfo = pClsInfo->pConstInfo;
         RexxStemObject rxResult = context->NewStem(NULL);
 
@@ -5001,15 +5038,23 @@ RexxMethod1(RexxObjectPtr, OLEObject_GetConst, OPTIONAL_CSTRING, constName)
             /* hide constants that start with _ (MS convention) */
             if (pConstInfo->pszConstName[0] != '_')
             {
-                strcpy(upperBuffer+1,pConstInfo->pszConstName);
-                strupr(upperBuffer);
-
                 rxTemp = Variant2Rexx(context->threadContext, &pConstInfo->sValue);
                 if ( rxTemp == NULLOBJECT )
                 {
                     return NULLOBJECT;
                 }
-                context->SetStemElement(rxResult, upperBuffer, rxTemp);
+
+                char *upperName = (char *)ORexxOleAlloc(strlen(pConstInfo->pszConstName) + 2);
+                if ( upperName == NULL )
+                {
+                    context->RaiseException0(Rexx_Error_System_resources);
+                    return NULLOBJECT;
+                }
+                upperName[0] = '!';
+                strcpy(upperName+1,pConstInfo->pszConstName);
+                strupr(upperName);
+                context->SetStemElement(rxResult, upperName, rxTemp);
+                ORexxOleFree(upperName);
             }
             pConstInfo = pConstInfo->pNext;
         }
@@ -5092,7 +5137,8 @@ void InsertTypeInfo(RexxMethodContext *context, ITypeInfo *pTypeInfo, TYPEATTR *
                 szBuffer[0] = szSmallBuffer[0] = 0x00;
                 (*pIndex)++;
 
-                pbStrings=new BSTR[pFuncDesc->cParams + 1];  // one more for method name
+                pbStrings=new BSTR[pFuncDesc->cParams + 1]();  // one more for method name
+                uFlags = 0;
                 // get names of parameters
                 // if it fails, then output will place "<unnamed>" as the name(s)
                 hResult = pTypeInfo->GetNames(pFuncDesc->memid,pbStrings,pFuncDesc->cParams+1,&uFlags);
@@ -5132,7 +5178,7 @@ void InsertTypeInfo(RexxMethodContext *context, ITypeInfo *pTypeInfo, TYPEATTR *
                 if (bName)
                 {
                     // store name
-                    sprintf(szBuffer,"%S",bName);
+                    unicodeToBuffer(szBuffer,sizeof(szBuffer),bName);
                     sprintf(szSmallBuffer,"%d.!NAME",*pIndex);
                     context->SetStemElement(RxResult, szSmallBuffer, context->NewStringFromAsciiz(szBuffer));
 
@@ -5146,7 +5192,7 @@ void InsertTypeInfo(RexxMethodContext *context, ITypeInfo *pTypeInfo, TYPEATTR *
                 // store doc string
                 if (bDocString)
                 {
-                    sprintf(szBuffer,"%S",bDocString);
+                    unicodeToBuffer(szBuffer,sizeof(szBuffer),bDocString);
                     sprintf(szSmallBuffer,"%d.!DOC",*pIndex);
                     context->SetStemElement(RxResult, szSmallBuffer, context->NewStringFromAsciiz(szBuffer));
                 }
@@ -5184,7 +5230,7 @@ void InsertTypeInfo(RexxMethodContext *context, ITypeInfo *pTypeInfo, TYPEATTR *
                     // display name
                     if (i+1 < (int) uFlags)
                     {
-                        sprintf(szBuffer,"%S",pbStrings[i+1]);
+                        unicodeToBuffer(szBuffer,sizeof(szBuffer),pbStrings[i+1]);
                     }
                     else
                     {
@@ -5347,12 +5393,12 @@ RexxMethod1(RexxObjectPtr,                // Return type
 
                 if (bName)
                 {
-                    sprintf(pszInfoBuffer,"%S",bName);
+                    unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bName);
                     context->SetStemElement(RxResult, "!LIBNAME", context->NewStringFromAsciiz(pszInfoBuffer));
                 }
                 if (bDoc)
                 {
-                    sprintf(pszInfoBuffer,"%S",bDoc);
+                    unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bDoc);
                     context->SetStemElement(RxResult, "!LIBDOC", context->NewStringFromAsciiz(pszInfoBuffer));
                 }
                 SysFreeString(bName);
@@ -5379,12 +5425,12 @@ RexxMethod1(RexxObjectPtr,                // Return type
 
                 if (bName)
                 {
-                    sprintf(pszInfoBuffer,"%S",bName);
+                    unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bName);
                     context->SetStemElement(RxResult, "!COCLASSNAME", context->NewStringFromAsciiz(pszInfoBuffer));
                 }
                 if (bDoc)
                 {
-                    sprintf(pszInfoBuffer,"%S",bDoc);
+                    unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bDoc);
                     context->SetStemElement(RxResult, "!COCLASSDOC", context->NewStringFromAsciiz(pszInfoBuffer));
                 }
 
@@ -5699,9 +5745,9 @@ RexxMethod2(RexxObjectPtr,                      // Return type
                     fprintf(stderr, "... orexxole.cpp %d %s: %s \n", __LINE__, __FUNCTION__, szTmpBuf );
                 }
 
-                sprintf(pszInfoBuffer,"%S",bName);
+                unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bName);
                 context->SetStemElement(RxStem, "!LIBNAME", context->NewStringFromAsciiz(pszInfoBuffer));
-                sprintf(pszInfoBuffer,"%S",bDoc);
+                unicodeToBuffer(pszInfoBuffer,sizeof(pszInfoBuffer),bDoc);
                 context->SetStemElement(RxStem, "!LIBDOC", context->NewStringFromAsciiz(pszInfoBuffer));
 
                 SysFreeString(bName);
@@ -5729,10 +5775,10 @@ RexxMethod2(RexxObjectPtr,                      // Return type
                         fprintf(stderr, "... orexxole.cpp %d %s: %s \n", __LINE__, __FUNCTION__, szTmpBuf );
                     }
 
-                    sprintf(pszInfoBuffer,"%S",bName);
+                    unicodeToBuffer(pszInfoBuffer,1024,bName);
                     sprintf(pszInfoBuffer+1024,"!LIBNAME.%d",iTypeIndex);
                     context->SetStemElement(RxStem, pszInfoBuffer+1024, context->NewStringFromAsciiz(pszInfoBuffer));
-                    sprintf(pszInfoBuffer,"%S",bDoc);
+                    unicodeToBuffer(pszInfoBuffer,1024,bDoc);
                     sprintf(pszInfoBuffer+1024,"!LIBDOC.%d",iTypeIndex);
                     context->SetStemElement(RxStem, pszInfoBuffer+1024, context->NewStringFromAsciiz(pszInfoBuffer));
 
