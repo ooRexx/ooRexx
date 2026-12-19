@@ -144,7 +144,7 @@
 
 ::method recalcPageSizes unguarded
     use strict arg
-    return self~sendWinIntMsg(self~PSM_RECALCPAGESIZES, 0, 0) != 0
+    return self~sendWinIntMsg(self~PSM_RECALCPAGESIZES, 0, 0) <> 0
 
 ::method restartWindows unguarded
     use strict arg

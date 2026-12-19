@@ -458,7 +458,7 @@
 ::method addStyle unguarded external "LIBRARY oodialog e_style"
 ::method canUndo unguarded
     use strict arg
-    return self~sendWinIntMsg(self~EM_CANUNDO, 0, 0) != 0
+    return self~sendWinIntMsg(self~EM_CANUNDO, 0, 0) <> 0
 
 ::method clearText unguarded
     use strict arg
@@ -601,7 +601,7 @@
 
 ::method undo unguarded
     use strict arg
-    return self~sendWinIntMsg(self~EM_UNDO, 0, 0) != 0
+    return self~sendWinIntMsg(self~EM_UNDO, 0, 0) <> 0
 
 ::method wantReturn unguarded
   use strict arg mthName = 'onReturn'
@@ -790,7 +790,7 @@
 
 ::method setMonthDelta unguarded
    use strict arg amount
-   return self~sendWinIntMsg(self~MCM_SETMAXTODAYWIDTH, amount, 0)
+   return self~sendWinIntMsg(self~MCM_SETMONTHDELTA, amount, 0)
 
 ::method setRange unguarded external "LIBRARY oodialog mc_setRange"
 ::method setSelectionRange unguarded external "LIBRARY oodialog mc_setSelectionRange"
