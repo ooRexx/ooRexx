@@ -43,7 +43,13 @@
 // FIFO, a socket or a character device cannot seek, and Node answers
 // ESPIPE, so that nothing is read (CHARS and LINES on a FIFO, bug #2223's
 // tests).  Here FS.open marks such a stream as not seekable, and Node then
-// reads and writes it where it is.
+// reads and writes it where it is.  The type is looked up in the mode:
+// Node's isFIFO() and isSocket() are always false on Windows.
+//
+// On Windows the mode of a pipe is its type alone, with no permissions, and
+// a stream that nobody can read never has data: LINES and CHARS of a named
+// pipe (\\.\pipe\...) were always 0, although LINEIN read it.  Here FS.fstat
+// gives a pipe (or a socket) with no permissions its user's, as Unix does.
 //
 // NODERAWFS's open also cuts each part of a name at 255 characters, the
 // parts split at '/' only: on Windows a name written with '\' is then one
@@ -61,8 +67,18 @@ addToLibrary({
   $orxNodeStreams__postset: 'addOnPreRun(orxNodeStreams);',
   $orxNodeStreams: () => {
     var open = FS.open;
+    var fstat = FS.fstat;
     var windows = process.platform === 'win32';
     var backslash = String.fromCharCode(92);
+    var isPipe = (mode) => (mode & 0xF000) === 0x1000 || (mode & 0xF000) === 0xC000;  // S_IFIFO, S_IFSOCK
+    FS.fstat = (...args) => {
+      var st = fstat(...args);
+      if (windows && isPipe(st.mode) && (st.mode & 0x1FF) === 0)
+      {
+        st.mode |= 0x180;                                // 0600
+      }
+      return st;
+    };
     FS.open = (...args) => {
       if (windows && typeof args[0] === 'string' && args[0].indexOf(backslash) >= 0)
       {
@@ -74,7 +90,7 @@ addToLibrary({
         try
         {
           var st = require('fs').fstatSync(stream.nfd);
-          if (st.isFIFO() || st.isSocket() || st.isCharacterDevice())
+          if (isPipe(st.mode) || st.isCharacterDevice())
           {
             stream.seekable = false;
           }
