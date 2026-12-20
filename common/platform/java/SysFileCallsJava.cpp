@@ -507,10 +507,13 @@ static int rxj_open(const char *path, int flags, mode_t mode)
         }
         errno = e;
     }
+    struct stat target;
     if (fd < 0 && errno == EIO && orx_wasi_windows() && (flags & O_ACCMODE) != O_RDONLY &&
-        orx_wasi_access(path, F_OK) == 0 && orx_wasi_access(path, W_OK) != 0)
+        rxj_stat(path, &target, 1) == 0 && (target.st_mode & S_IWUSR) == 0)
     {
-        errno = EACCES;                /* a read-only file, not one in use */
+        /* a read-only file, not one in use: what a link names, as open() (access()
+           is for the link itself) */
+        errno = EACCES;
         return fd;
     }
     if (fd < 0)

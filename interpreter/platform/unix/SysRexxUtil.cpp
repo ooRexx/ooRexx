@@ -1724,6 +1724,24 @@ RexxRoutine1(RexxStringObject, SysGetKey, OPTIONAL_CSTRING, echoArg)
         }
     }
 
+#if defined(ORX_WASM)
+    // on a Windows host a key is what _getch() gives, as natively there: the
+    // first part of an extended key (F1) is a null, which is no end of string
+    if (hostFileNames() != NULL && orxWasmReadKey != NULL && isatty(STDIN_FILENO))
+    {
+        int key = orxWasmReadKey(echo ? 1 : 0);
+        if (key >= 0)
+        {
+            char character = (char)key;
+            return context->NewString(&character, 1);
+        }
+        if (key == -1)
+        {
+            return context->NullString();
+        }
+    }
+#endif
+
     char buffer[4];
 
     getkey(buffer, echo);         /* call the complicated part  */
