@@ -64,6 +64,9 @@
 /*                  Language Association, as the rest of ooRexx (RFE #878)    */
 /* 20261122         The colours of a style patch are #rrggbb when they are    */
 /*                  opaque, #rrggbbaa otherwise (CSSColor)                    */
+/* 20261220         ResetBlockIDs: the block ids start again with each        */
+/*                  document, also in a process that builds many (a batch of  */
+/*                  md2html, a web server that keeps its processes)           */
 /*                                                                            */
 /******************************************************************************/
 
@@ -355,8 +358,10 @@ If \.environment~hasIndex( HTML.Highlighter ) Then
 -- Block ids have to be unique within the page, and a driver instance only    --
 -- knows about its own block, so the counter cannot live in the instance. It  --
 -- lives in .environment, the same place the driver system already keeps its  --
--- cross-instance state (see .CSS.Cache in Drivers.cls). One process builds   --
--- one document, so one counter per process is exactly the right scope.       --
+-- cross-instance state (see .CSS.Cache in Drivers.cls). A process may build  --
+-- many documents (a batch of md2html; a web server whose processes serve     --
+-- many pages, like mod_orx), so whoever begins a document calls              --
+-- ResetBlockIDs, and its ids start again at rx1: FencedCode does it.         --
 --                                                                            --
 -- Public because FencedCode draws from it too: when it cuts one emitted      --
 -- block into the N blocks of a program= listing, the slices after the first  --
@@ -370,6 +375,9 @@ If \.environment~hasIndex( HTML.Highlighter ) Then
     Else n = 1
  .environment~Rexx.Parser.BlockID = n
   Return n
+
+::Routine ResetBlockIDs Public
+ .environment~Rexx.Parser.BlockID = 0
 
 --------------------------------------------------------------------------------
 -- EscapeHTML -- shared HTML-escaping for Highlight, ProseMention and, across --

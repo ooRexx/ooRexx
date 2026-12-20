@@ -138,6 +138,10 @@
 /*                  98.959: the .900 subcodes are for users' programs, not    */
 /*                  for what ships with ooRexx (bug #2203). What a            */
 /*                  DocumentError says is the message of the condition        */
+/* 20261220         A call of FencedCode is one document: its block ids start */
+/*                  again at rx1 (ResetBlockIDs), and do not depend on what   */
+/*                  the process built before (bug found by RexxHTTP, under    */
+/*                  mod_orx)                                                  */
 /*                                                                            */
 /******************************************************************************/
 
@@ -313,6 +317,9 @@ End
 ::Routine FencedCode Public
 
   Use Strict Arg filename, source, defaultStyle = "dark", defaultOptions. = 0
+
+  -- One call is one document: its block ids (rx1, rx2...) start again here
+  Call ResetBlockIDs
 
   tab = "09"X
 
