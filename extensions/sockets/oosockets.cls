@@ -5050,7 +5050,8 @@ halted:
   select
     when r[1] == "OK" then do
       d = .Datagram~new(r[2], r[3], r[4], r[5])
-      if r~items > 5 then d~sender(r[6], r[7], r[8])  -- a UnixDatagramSocket's
+      if r~items == 7 then d~ipHeader(r[6], r[7])     -- a RawSocket's
+      if r~items == 8 then d~sender(r[6], r[7], r[8])  -- a UnixDatagramSocket's
       return d
     end
     when r[1] == "TIMEOUT" then return .nil
@@ -5655,6 +5656,292 @@ halted:
   use arg path
   if path == "" then return "a Unix domain socket without a path"
   return unixShown(path)
+
+
+/*============================================================================*/
+/* RawSocket: the packets of one IP protocol (P12)                            */
+/*============================================================================*/
+
+/* new(protocol [, family]): a socket that sends and receives the packets of
+   an IP protocol itself, with no UDP or TCP between: "ICMP" (ping's),
+   "ICMPV6", "IGMP", "TCP", "UDP", or a protocol's number, from 1 to 254;
+   over "IPv4" or "IPv6" (the protocol's own, ICMPV6's is IPv6; else IPv4).
+   A UDPSocket in everything else (receiveTimeout, peek, available, select,
+   the options), without ports: send and connect take a host alone.
+
+   s = .RawSocket~new("ICMP")
+   s~receiveTimeout = 3
+   s~send("0800 0000 1234 0001"x || "hello", "example.com")   -- an echo
+   d = s~receive                   -- d~data, d~header, d~hopLimit, d~address
+
+   It receives every packet of its protocol that comes to the machine, not
+   only the answers to its own. The systems give raw sockets to an
+   administrator only (Windows: ICMP and ICMPV6 to everybody); else a SYNTAX
+   condition, 48.3: "Socket error: permission denied (raw sockets need
+   administrator rights)".
+
+   Only Linux gives a raw socket the TCP and UDP packets that arrive.
+   Elsewhere send works (but TCP's on Windows 10 and 11), and receive and
+   peek are a SYNTAX condition, 48.3, that says so. See "RawSocket" in
+   oosockets.cpp.                                                          */
+
+::class RawSocket public subclass UDPSocket
+
+::method nRawOpen       private external "LIBRARY oosockets raw_open"
+::method nRawAdoptHandle class private external "LIBRARY oosockets raw_adopt_handle"
+::method nRawInfo       private unguarded external "LIBRARY oosockets raw_info"
+::method nRawHeader     private unguarded external "LIBRARY oosockets raw_header"
+::method nRawConnect    private external "LIBRARY oosockets raw_connect"
+::method nRawDisconnect private external "LIBRARY oosockets raw_disconnect"
+::method nRawSend       private unguarded external "LIBRARY oosockets raw_send"
+::method nRawReceive    private unguarded external "LIBRARY oosockets raw_receive"
+::method nRawAvailable  private unguarded external "LIBRARY oosockets raw_available"
+::method optionWho  private unguarded
+  return "RawSocket"
+
+::method init
+  expose protocol family hears peer closed
+  closed = .false; peer = .nil
+  if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt
+    use strict arg pointer
+    self~init:super(pointer)
+  end
+  else do
+    use strict arg protocol, family = .nil
+    number = checkProtocol(protocol)
+    family = checkProtocolFamily(number, family)
+    r = self~nRawOpen(number, family~right(1))
+    if r[1] \== "OK" then do
+      text = r[2]
+      if failureKind(r[2], r[3], r[6]) \== "PERMISSION" then
+        text = text "(" || protocolShown(number) "over" family || ")"
+      raise syntax 48.3 additional (failureItems(text, r[3], r[4], r[5], r[6]))
+    end
+    self~init:super(r[2])
+  end
+  r = self~nRawInfo
+  protocol = r[2]
+  family = "IPv"r[3]
+  hears = r[5] == 1
+  if r[6] \== "" then peer = r[6]
+
+/** The protocol's number (1: ICMP), and the family, "IPv4" or "IPv6". */
+::attribute protocol get unguarded
+::attribute family get unguarded
+
+/** send(data, host): data as one packet of the protocol to host (a name or
+    an address of the socket's family). On a connected socket, send(data).
+    The system writes the IP header, unless headerIncluded. ICMP's checksum
+    (the third and fourth bytes) is filled in if it is 0, ICMPV6's always;
+    the other protocols' is the program's. */
+::method send unguarded
+  expose peer
+  signal on halt name halted
+  if peer == .nil then do
+    use strict arg data, host
+    host = host~string
+    if host == "" then
+      raise syntax 88.908 array("host")
+  end
+  else do
+    if arg() > 1 then
+      raise syntax 88.938 array("A host", "a RawSocket connected to" peer, "send(data)")
+    use strict arg data
+    host = ""
+  end
+  self~checkOpen
+  data = data~string
+  left = -1
+  if host \== "" then left = .Network~lookupLeft
+  limit = -1
+  if self~sendTimeout \== .nil then limit = self~sendTimeout
+  r = self~nRawSend(data, host, left, limit)
+  loop while r[1] == "LOOKUP" | r[1] == "AGAIN"
+    if r[1] == "LOOKUP" then left = r[2]     -- a name's lookup: see "Lookups" in oosockets.cpp
+    else limit = r[2]                        -- the buffer is full: see "HALT" there
+    r = self~nRawSend(data, host, left, limit)
+  end
+  if r[1] == "OK" then return
+  if r[1] == "WRONG" then raise syntax 88.917 array("data", r[2])
+  self~raiseError(r, host)
+halted:
+  raise propagate
+
+-- receive, peek and available are UDPSocket's, on these.
+::method nReceive private unguarded
+  use arg timeout
+  return self~nRawReceive(timeout, .false)
+::method nPeek private unguarded
+  use arg timeout
+  return self~nRawReceive(timeout, .true)
+::method nAvailable private unguarded
+  return self~nRawAvailable
+
+/** headerIncluded: .true, the data that send takes begins with the IP
+    header, the program's own; .false, the default, the system writes it.
+    The header's length is filled in, and IPv4's checksum; its destination is
+    the host's (zeros: filled in), and IPv4's source too, if it is 0.0.0.0.
+    The rest goes out as it is written, or the send is a SYNTAX condition,
+    48.3, that names what this system cannot send. What receive gives does
+    not change. */
+::attribute headerIncluded get unguarded
+  use strict arg
+  return self~nRawInfo[4] == 1
+::attribute headerIncluded set unguarded
+  use strict arg value
+  if value \== .true & value \== .false then
+    raise syntax 88.927 array("headerIncluded", value)
+  self~checkOpen
+  r = self~nRawHeader(value)
+  if r[1] \== "OK" then self~raiseError(r, "")
+
+/** connect(host): from now on send(data) goes there, and only its packets
+    are received. */
+::method connect
+  expose peer
+  signal on halt name halted
+  use strict arg host
+  host = host~string
+  if host == "" then
+    raise syntax 88.908 array("host")
+  self~checkOpen
+  r = self~nRawConnect(host, .Network~lookupLeft)
+  loop while r[1] == "LOOKUP"
+    r = self~nRawConnect(host, r[2])
+  end
+  if r[1] \== "OK" then self~raiseError(r, host)
+  peer = host
+  return
+halted:
+  raise propagate
+
+/** disconnect: undoes connect. Nothing to undo: nothing done. */
+::method disconnect
+  expose peer closed
+  use strict arg
+  if peer == .nil then return
+  if \closed then do
+    r = self~nRawDisconnect
+    if r[1] \== "OK" then self~raiseError(r, "")
+  end
+  peer = .nil
+
+::method connected unguarded
+  expose peer
+  use strict arg
+  return peer \== .nil
+
+::method close unguarded
+  expose closed
+  use strict arg
+  closed = .true
+  forward class (super)
+
+::method detach unguarded
+  expose closed
+  use strict arg
+  h = self~detach:super
+  closed = .true
+  return h
+
+/** adopt(handle, protocol) (class method): a RawSocket of a raw socket that
+    the program got from elsewhere (see UDPSocket~adopt), and its protocol,
+    which not every system tells. */
+::method adopt class
+  use strict arg handle, protocol
+  number = checkProtocol(protocol)
+  handle = checkHandle(handle)
+  r = self~nRawAdoptHandle(handle, number)
+  call adoptFailed r, handle, "a raw socket of" protocolShown(number)
+  return self~new(r[2])
+
+/** The connected peer's address, "" if there is none. */
+::method remoteAddress unguarded
+  use strict arg
+  return self~nRawInfo[6]
+
+-- IP's own packets have no ports.
+::method localPort unguarded
+  use strict arg
+  return 0
+::method remotePort unguarded
+  use strict arg
+  return 0
+
+::method string unguarded
+  expose protocol family
+  use strict arg
+  return "a RawSocket for" protocolShown(protocol) "over" family
+
+-- Where the system gives it nothing, receive does not wait: it says so.
+::method readyNow package unguarded
+  expose hears
+  use arg mode
+  if \hears, mode == "R" | mode == "L" then return .true
+  forward class (super)
+
+/** options (class method): as UDPSocket's. */
+::method options class
+  use strict arg
+  all = self~options:super
+  all["SO_TYPE"] = "RAW"
+  return all
+
+::method optionWhere private unguarded
+  expose protocol family peer
+  if peer \== .nil then return "(" || peer || "," protocolShown(protocol) || ")"
+  return "(" || protocolShown(protocol) "over" family || ")"
+
+::method checkOpen private unguarded
+  expose closed
+  if closed then
+    raise syntax 48.3 additional (failureItems("the raw socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET"))
+
+::method raiseError private unguarded
+  expose protocol
+  use arg r, host = ""
+  self~checkOpen
+  if host \== "" then where = "(" || host || "," protocolShown(protocol) || ")"
+  else where = self~optionWhere
+  if r[1] == "TIMEOUT" then
+    raise syntax 48.3 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "SOCKET"))
+  raise syntax 48.3 additional (failureItems(r[2] where, r[3], r[4], r[5], r[6]))
+
+-- A protocol's number, from its name or number.
+::routine checkProtocol
+  use arg protocol
+  if protocol~isA(.String) then do
+    at = "ICMP IGMP TCP UDP ICMPV6"~caselessWordPos(protocol~strip)
+    if at > 0, protocol~words == 1 then return "1 2 6 17 58"~word(at)
+    if protocol~dataType("W"), protocol >= 1, protocol <= 254 then return protocol + 0
+  end
+  raise syntax 88.917 array("protocol", -
+    'must be "ICMP", "ICMPV6", "IGMP", "TCP", "UDP" or a number from 1 to 254; found' protocol)
+
+-- The family of a protocol's socket. ICMP and IGMP are IPv4's, ICMPV6 IPv6's.
+::routine checkProtocolFamily
+  use arg number, family
+  own = ""
+  if number == 1 | number == 2 then own = "IPv4"
+  if number == 58 then own = "IPv6"
+  if family == .nil then do
+    if own == "" then return "IPv4"
+    return own
+  end
+  select case family~string~upper
+    when "IPV4" then given = "IPv4"
+    when "IPV6" then given = "IPv6"
+    otherwise raise syntax 88.916 array("family", '"IPv4", "IPv6"', family)
+  end
+  if own \== "", given \== own then
+    raise syntax 88.917 array("family", "must be" own "for" protocolShown(number)"; found" family)
+  return given
+
+::routine protocolShown
+  use arg number
+  at = "1 2 6 17 58"~wordPos(number)
+  if at == 0 then return "protocol" number
+  return "ICMP IGMP TCP UDP ICMPV6"~word(at)
 
 
 /*============================================================================*/
@@ -7236,9 +7523,9 @@ halted:
 
 /** new(data, address, port [, localAddress]) */
 ::method init
-  expose data address port localAddress sender
+  expose data address port localAddress sender header hopLimit
   use strict arg data, address, port, localAddress = ""
-  sender = .nil
+  sender = .nil; header = ""; hopLimit = .nil
 
 /** The bytes received. */
 ::attribute data get
@@ -7251,6 +7538,17 @@ halted:
     datagram), or where it does not say, "::" or "0.0.0.0", as its
     localAddress. "" for a Datagram a program made without it. */
 ::attribute localAddress get
+/** Of a packet a RawSocket received: its IPv4 header, the bytes as they were
+    on the wire ("" over IPv6, whose header no system gives), and the hop
+    limit it came with (IPv4's time to live; .nil if the system did not say).
+    Of any other datagram, "" and .nil. */
+::attribute header get
+::attribute hopLimit get
+-- set by RawSocket's receive and peek
+::method ipHeader package
+  expose header hopLimit
+  use arg header, hops
+  if hops \== "" then hopLimit = hops
 
 /** The data, so that say d shows it. */
 ::method string
@@ -9043,7 +9341,7 @@ halted:
 ::routine classShown
   use arg socket
   names = "TCPSocket TLSSocket UnixSocket TCPServerSocket TLSServerSocket UnixServerSocket UDPSocket" -
-          "UnixDatagramSocket MulticastSocket DTLSSocket DTLSServerSocket"
+          "UnixDatagramSocket RawSocket MulticastSocket DTLSSocket DTLSServerSocket"
   class = socket~class
   loop while class \== .nil
     do name over names~makeArray(" ")

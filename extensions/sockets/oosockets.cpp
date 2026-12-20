@@ -498,6 +498,15 @@ struct Sock : PeerCheck
     bool unixTargetAbstract = false;   // ... an abstract name (Linux), without its NUL
     bool unixWaiting = false;          // its connect is under way (EINPROGRESS)
     bool unixDgram = false;            // a UnixDatagramSocket's (P16's rest)
+    // A RawSocket's (P12): its IP protocol, its family, headerIncluded.
+    int rawProtocol = -1;
+    int rawFamily = 0;
+    std::atomic<bool> rawHeader{false};
+    // Its peer, once connected, under mu. The system's socket is not (see
+    // "RawSocket"), but one adopted that was (rawBySystem).
+    struct sockaddr_storage rawPeer;
+    socklen_type rawPeerLen = 0;
+    bool rawBySystem = false;
     bool dgramCreds = false;           // ... that asked the system for each datagram's sender (b)
     // One end of a pair (UnixSocket~pair): the process and user that made
     // it, the peer's credentials where the system does not tell them
@@ -17350,6 +17359,1066 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
 }
 
 /*----------------------------------------------------------------------------*/
+/* RawSocket (P12; Rony, 1 and 18/12/2026)                                    */
+/*                                                                            */
+/* A socket of one IP protocol, of one family. What the systems do with it    */
+/* differs (measured: branches p12-raw-probe and p12-capture-probe), and is   */
+/* made the same here:                                                        */
+/*                                                                            */
+/* - IPv4: every system gives the header before the data, with ip_len and    */
+/*   ip_off altered on some (macOS, NetBSD, DragonFly: the machine's order,   */
+/*   the length without the header; Solaris, illumos: the length without it). */
+/*   receive gives the data and, apart, the header as it was on the wire.     */
+/*   IPv6: no system gives the header.                                        */
+/* - headerIncluded, IPv4: IP_HDRINCL, the two fields in the order the system */
+/*   wants. IPv6: IPV6_HDRINCL on Linux and Windows; elsewhere the fields of  */
+/*   the program's header by RFC 3542's ancillary data, and what cannot be    */
+/*   said that way is an error that names it.                                 */
+/* - A packet that the system would change without a word (more fragments on   */
+/*   Solaris, the traffic class on DragonFly, the flow label on macOS and the */
+/*   BSDs), or drop (a source not the machine's, on a desktop Windows), is an */
+/*   error too.                                                               */
+/* - ICMP's checksum, if it is 0, is filled in (ICMPv6's: the system does).   */
+/* - macOS, the BSDs, Solaris and illumos give a raw socket none of the TCP   */
+/*   and UDP packets that arrive, and Windows only those that no socket of    */
+/*   the machine takes (measured: branch raw-windows-probe, Windows 11 and */
+/*   Server 2022, 2025): receive is an error that says so.                    */
+/* - connect is ours: the peer is remembered, and what comes from others is   */
+/*   dropped. Linux takes a raw socket that is disconnected out of its table  */
+/*   for good (it receives nothing any more), and tells no raw socket's peer. */
+/*----------------------------------------------------------------------------*/
+
+#if defined(__APPLE__) || defined(__NetBSD__) || defined(__DragonFly__)
+  #define RAW_MACHINE_ORDER 1            // ip_len and ip_off in the machine's order
+#endif
+#ifndef __linux__
+  #define RAW_NO_TCP_UDP 1
+#endif
+// No IPV6_HDRINCL: RFC 3542. (OOSOCKETS_RAW_FIELDS: to compile it elsewhere,
+// for a check.)
+#if (!defined(_WIN32) && !defined(__linux__)) || defined(OOSOCKETS_RAW_FIELDS)
+  #define RAW_HEADER6_BY_FIELDS 1
+#endif
+#if defined(__linux__) && !defined(IPV6_HDRINCL)
+  #define IPV6_HDRINCL 36                // linux/in6.h's, since Linux 4.15
+#endif
+
+static const int RAW_ICMP = 1;
+static const int RAW_TCP = 6;
+static const int RAW_UDP = 17;
+static const int RAW_ICMPV6 = 58;
+
+// The errors' numbers, by the system's name.
+#ifdef _WIN32
+  #define RAW_EOPNOTSUPP WSAEOPNOTSUPP
+  #define RAW_EMSGSIZE WSAEMSGSIZE
+  #define RAW_EAFNOSUPPORT WSAEAFNOSUPPORT
+  #define RAW_EADDRNOTAVAIL WSAEADDRNOTAVAIL
+#else
+  #define RAW_EOPNOTSUPP EOPNOTSUPP
+  #define RAW_EMSGSIZE EMSGSIZE
+  #define RAW_EAFNOSUPPORT EAFNOSUPPORT
+  #define RAW_EADDRNOTAVAIL EADDRNOTAVAIL
+#endif
+
+static RexxArrayObject rawUnsupported(RexxMethodContext *context, const std::string &text)
+{
+    return errorArray(context, text, "EOPNOTSUPP", RAW_EOPNOTSUPP, "", "SOCKET");
+}
+
+#ifdef _WIN32
+// A client edition of Windows (10, 11), whose raw sockets are limited.
+static bool rawDesktop()
+{
+    static const bool desktop = []()
+    {
+        OSVERSIONINFOEXW v;
+        memset(&v, 0, sizeof(v));
+        v.dwOSVersionInfoSize = sizeof(v);
+        v.wProductType = VER_NT_WORKSTATION;
+        return VerifyVersionInfoW(&v, VER_PRODUCT_TYPE, VerSetConditionMask(0, VER_PRODUCT_TYPE, VER_EQUAL)) != 0;
+    }();
+    return desktop;
+}
+#endif
+
+// Why this system gives the socket nothing to receive; "" where it does.
+static std::string rawDeaf(const Sock *s)
+{
+    const char *name = s->rawProtocol == RAW_TCP ? "TCP" : s->rawProtocol == RAW_UDP ? "UDP" : "";
+#if defined(RAW_NO_TCP_UDP)
+    bool deaf = name[0] != '\0';
+#else
+    bool deaf = false;
+#endif
+    return deaf ? std::string("this system does not give a raw socket the ") + name + " packets that arrive" : "";
+}
+
+// The Internet checksum (RFC 1071), in the machine's order: sum, what has
+// been added before (a pseudo-header).
+static unsigned long rawAdd(const unsigned char *p, size_t n, unsigned long sum)
+{
+    for (size_t i = 0; i + 1 < n; i += 2)
+    {
+        sum += (unsigned long)(p[i] << 8 | p[i + 1]);
+        if (sum > 0xffff)
+        {
+            sum = (sum & 0xffff) + 1;
+        }
+    }
+    if (n % 2 == 1)
+    {
+        sum += (unsigned long)(p[n - 1] << 8);
+    }
+    while (sum > 0xffff)
+    {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    return sum;
+}
+
+static void rawPut16(unsigned char *p, unsigned value)
+{
+    p[0] = (unsigned char)(value >> 8);
+    p[1] = (unsigned char)value;
+}
+
+// What a raw socket asks of the system when it is made (or adopted).
+static void rawPrepare(Sock *s)
+{
+    prepareSocket(s->fd);
+    datagramBuffers(s->fd);
+    if (s->rawFamily == AF_INET6)
+    {
+        int one = 1;
+        wantDestination(s->fd);
+#ifdef _WIN32
+        setsockopt(s->fd, IPPROTO_IPV6, IPV6_HOPLIMIT, (const char *)&one, sizeof(one));
+#else
+        setsockopt(s->fd, IPPROTO_IPV6, IPV6_RECVHOPLIMIT, (const char *)&one, sizeof(one));
+#endif
+    }
+    setBlocking(s->fd, false);
+}
+
+// nRawOpen(protocol, family): family 4 or 6. "OK" and a pointer for init.
+RexxMethod2(RexxArrayObject, raw_open, int, protocol, int, family)
+{
+    int af = family == 6 ? AF_INET6 : AF_INET;
+    sock_t fd = socket(af, SOCK_RAW, protocol);
+    if (fd == BAD_SOCKET)
+    {
+        int e = lastError();
+#ifdef _WIN32
+        bool denied = e == WSAEACCES;
+#else
+        bool denied = e == EACCES || e == EPERM;
+#endif
+        if (denied)
+        {
+            return errorArray(context, "permission denied (raw sockets need administrator rights)", errInfo(e).name, e,
+                              systemText(e), "SOCKET");
+        }
+        return errorResult(context, e);
+    }
+#ifdef _WIN32
+    // Windows receives on a raw socket only once it is bound (or has sent).
+    // TCP's cannot be on a desktop Windows, and receives nothing there.
+    struct sockaddr_storage any;
+    memset(&any, 0, sizeof(any));
+    any.ss_family = (ADDRESS_FAMILY)af;
+    if (bind(fd, (struct sockaddr *)&any, af == AF_INET6 ? (int)sizeof(struct sockaddr_in6) : (int)sizeof(struct sockaddr_in)) != 0
+        && !(protocol == RAW_TCP && rawDesktop()))
+    {
+        int e = lastError();
+        closesock(fd);
+        return errorResult(context, e);
+    }
+#endif
+    Sock *s = new Sock(fd);
+    s->rawProtocol = protocol;
+    s->rawFamily = af;
+    rawPrepare(s);
+    return statusResult(context, "OK", context->NewPointer(s));
+}
+
+// nRawAdoptHandle(handle, protocol): as nAdoptHandle; the family is the
+// socket's own, and so is the protocol where the system tells it.
+RexxMethod2(RexxArrayObject, raw_adopt_handle, CSTRING, handle, int, protocol)
+{
+    sock_t fd;
+    if (!parseHandle(handle, fd))
+    {
+        return statusResult(context, "WRONG", context->String("not a handle"));
+    }
+    HandleKind k;
+    int err = handleKind(fd, k);
+    if (err != 0)
+    {
+        RexxArrayObject r = errorResult(context, err);
+#ifdef _WIN32
+        if (err == WSAENOTSOCK)
+#else
+        if (err == EBADF || err == ENOTSOCK)
+#endif
+        {
+            context->ArrayPut(r, context->String("not a socket"), 2);
+        }
+        return r;
+    }
+    if ((k.family != AF_INET && k.family != AF_INET6) || k.type != SOCK_RAW)
+    {
+        std::string what = handleWords(k);
+        return statusResult(context, "WRONG", context->String(what.c_str(), what.size()));
+    }
+#ifdef SO_PROTOCOL
+    int its = 0;                             // FreeBSD and OpenBSD say 0
+    socklen_type len = sizeof(its);
+    if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, (char *)&its, &len) == 0 && its != 0 && its != protocol)
+    {
+        std::string what = "a raw socket of protocol " + std::to_string(its);
+        return statusResult(context, "WRONG", context->String(what.c_str(), what.size()));
+    }
+#endif
+    Sock *s = new Sock(fd);
+    s->rawProtocol = protocol;
+    s->rawFamily = k.family;
+    s->rawPeerLen = sizeof(s->rawPeer);
+    memset(&s->rawPeer, 0, sizeof(s->rawPeer));
+    s->connected = k.connected && getpeername(fd, (struct sockaddr *)&s->rawPeer, &s->rawPeerLen) == 0;
+    s->rawBySystem = s->connected;
+    int on = 0;
+    socklen_type onLen = sizeof(on);
+    if (k.family == AF_INET)
+    {
+        s->rawHeader = getsockopt(fd, IPPROTO_IP, IP_HDRINCL, (char *)&on, &onLen) == 0 && on != 0;
+    }
+#ifndef RAW_HEADER6_BY_FIELDS
+    else
+    {
+        s->rawHeader = getsockopt(fd, IPPROTO_IPV6, IPV6_HDRINCL, (char *)&on, &onLen) == 0 && on != 0;
+    }
+#endif
+    rawPrepare(s);
+    return statusResult(context, "OK", context->NewPointer(s));
+}
+
+// nRawInfo: "OK", the protocol, the family (4 or 6), headerIncluded, whether
+// the system gives the socket something to receive, and the peer's address
+// ("": not connected).
+RexxMethod1(RexxArrayObject, raw_info, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr)
+    {
+        return closedResult(context);
+    }
+    std::string peer;
+    int port = 0;
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        if (s->connected && s->fd != BAD_SOCKET)
+        {
+            addressText((struct sockaddr *)&s->rawPeer, peer, port);
+        }
+    }
+    RexxArrayObject r = context->NewArray(6);
+    context->ArrayAppendString(r, "OK", 2);
+    context->ArrayAppend(r, context->WholeNumber(s->rawProtocol));
+    context->ArrayAppend(r, context->WholeNumber(s->rawFamily == AF_INET6 ? 6 : 4));
+    context->ArrayAppend(r, context->WholeNumber(s->rawHeader ? 1 : 0));
+    context->ArrayAppend(r, context->WholeNumber(rawDeaf(s).empty() ? 1 : 0));
+    context->ArrayAppendString(r, peer.c_str(), peer.size());
+    return r;
+}
+
+// nRawHeader(on): headerIncluded.
+RexxMethod2(RexxArrayObject, raw_header, CSELF, cself, logical_t, on)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    int value = on ? 1 : 0;
+    int rc = 0;
+    if (s->rawFamily == AF_INET)
+    {
+        rc = setsockopt(s->fd, IPPROTO_IP, IP_HDRINCL, (const char *)&value, sizeof(value));
+    }
+#ifndef RAW_HEADER6_BY_FIELDS
+    else
+    {
+        rc = setsockopt(s->fd, IPPROTO_IPV6, IPV6_HDRINCL, (const char *)&value, sizeof(value));
+    }
+#endif
+    if (rc != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    s->rawHeader = on != 0;
+    return statusResult(context, "OK");
+}
+
+// The host's first address of the socket's family; nullptr, or an error
+// result, or "LOOKUP".
+static RexxArrayObject rawTarget(RexxMethodContext *context, Sock *s, const char *host, double left,
+                                 struct sockaddr_storage &to, socklen_type &toLen)
+{
+    bool hasDeadline = left >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? left : 0);
+    std::shared_ptr<Lookup> list;
+    int step = lookupStep(addressQuestion(host, "0", SOCK_DGRAM, IPPROTO_UDP, 0), true, hasDeadline, deadline, list);
+    if (step != 1)
+    {
+        return lookupWaits(context, step, hasDeadline, deadline);
+    }
+    if (list->rc != 0)
+    {
+        return gaiErrorResult(context, list->rc);
+    }
+    for (const Found &f : list->found)
+    {
+        if (f.family == s->rawFamily)
+        {
+            memset(&to, 0, sizeof(to));
+            memcpy(&to, &f.addr, f.len);
+            toLen = f.len;
+            return nullptr;
+        }
+    }
+    return errorArray(context, std::string("no ") + (s->rawFamily == AF_INET6 ? "IPv6" : "IPv4") + " address",
+                      "EAFNOSUPPORT", RAW_EAFNOSUPPORT, "", "SOCKET");
+}
+
+// nRawConnect(host): from now on send goes there, and only its packets are
+// received.
+RexxMethod3(RexxArrayObject, raw_connect, CSELF, cself, CSTRING, host, double, left)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    struct sockaddr_storage to;
+    socklen_type toLen = 0;
+    RexxArrayObject bad = rawTarget(context, s, host, left, to, toLen);
+    if (bad != nullptr)
+    {
+        return bad;
+    }
+    if (s->rawBySystem && connect(s->fd, (struct sockaddr *)&to, toLen) != 0)
+    {
+        return errorResult(context, lastError());
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    s->rawPeer = to;
+    s->rawPeerLen = toLen;
+    s->connected = true;
+    return statusResult(context, "OK");
+}
+
+RexxMethod1(RexxArrayObject, raw_disconnect, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    if (s->rawBySystem)
+    {
+        int e = disconnectOnly(s->fd);
+        if (e != 0)
+        {
+            return errorResult(context, e);
+        }
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    s->rawBySystem = false;
+    s->connected = false;
+    return statusResult(context, "OK");
+}
+
+// Whether a packet is for the socket: any, or, once it is connected, one
+// from its peer.
+static bool rawFromPeer(Sock *s, const struct sockaddr_storage &from)
+{
+    std::lock_guard<std::mutex> guard(s->mu);
+    if (!s->connected)
+    {
+        return true;
+    }
+    return s->rawFamily == AF_INET6
+           ? memcmp(&((const struct sockaddr_in6 *)&from)->sin6_addr, &((const struct sockaddr_in6 *)&s->rawPeer)->sin6_addr, 16) == 0
+           : memcmp(&((const struct sockaddr_in *)&from)->sin_addr, &((const struct sockaddr_in *)&s->rawPeer)->sin_addr, 4) == 0;
+}
+
+// Whether a packet for the socket (or an error) waits; those of others than
+// its peer, before it, go. At most 64 at a time.
+static bool rawKeepsNext(Sock *s)
+{
+    for (int i = 0; i < 64; i++)
+    {
+        struct sockaddr_storage from;
+        socklen_type len = sizeof(from);
+        memset(&from, 0, sizeof(from));
+        char c;
+        if (recvfrom(s->fd, &c, 1, MSG_PEEK, (struct sockaddr *)&from, &len) < 0)
+        {
+            int e = lastError();
+            if (interrupted(e))
+            {
+                continue;
+            }
+            if (wouldBlock(e))
+            {
+                return false;
+            }
+            if (e != RAW_EMSGSIZE)           // Windows: more than one byte
+            {
+                return true;
+            }
+        }
+        if (rawFromPeer(s, from))
+        {
+            return true;
+        }
+        recv(s->fd, &c, 1, 0);
+    }
+    return false;
+}
+
+// A packet to send, made ready: its bytes (without the IPv6 header where it
+// goes by fields) and, then, the ancillary data.
+struct RawPacket
+{
+    std::string bytes;
+#ifdef RAW_HEADER6_BY_FIELDS
+    std::vector<char> control;           // whole control messages (CMSG_SPACE)
+    size_t controlLen = 0;
+
+    void field(int type, const void *value, size_t size)
+    {
+        size_t at = controlLen;
+        controlLen += CMSG_SPACE(size);
+        control.resize(controlLen, 0);
+        struct cmsghdr h;
+        memset(&h, 0, sizeof(h));
+        h.cmsg_level = IPPROTO_IPV6;
+        h.cmsg_type = type;
+        h.cmsg_len = CMSG_LEN(size);
+        memcpy(&control[at], &h, sizeof(h));
+        memcpy(&control[at] + (CMSG_LEN(0)), value, size);
+    }
+#endif
+};
+
+static RexxArrayObject rawWrong(RexxMethodContext *context, const std::string &text)
+{
+    return statusResult(context, "WRONG", context->String(text.c_str(), text.size()));
+}
+
+#ifdef _WIN32
+// The source of the program's header: filled in if it is zeros (Windows
+// leaves it so; the others fill IPv4's in); on a desktop Windows, one that
+// is not the machine's is an error (a packet from it is dropped, and the
+// send says nothing: rony/p12-desktop-windows). 0, or an error's code.
+static int rawSource(unsigned char *source, const struct sockaddr_storage &to, socklen_type toLen)
+{
+    bool six = to.ss_family == AF_INET6;
+    size_t n = six ? 16 : 4;
+    static const unsigned char zeros[16] = {0};
+    bool none = memcmp(source, zeros, n) == 0;
+    if (six ? (none || !rawDesktop()) : (!none && !rawDesktop()))
+    {
+        return 0;                        // "::" is a source of its own (RFC 4861)
+    }
+    sock_t probe = socket(to.ss_family, SOCK_DGRAM, IPPROTO_UDP);
+    if (probe == INVALID_SOCKET)
+    {
+        return lastError();
+    }
+    int err = 0;
+    struct sockaddr_storage a;
+    memset(&a, 0, sizeof(a));
+    if (none)
+    {
+        a = to;
+        ((struct sockaddr_in *)&a)->sin_port = htons(7);
+        int len = sizeof(a);
+        if (connect(probe, (struct sockaddr *)&a, toLen) != 0 || getsockname(probe, (struct sockaddr *)&a, &len) != 0)
+        {
+            err = lastError();
+        }
+        else
+        {
+            memcpy(source, &((struct sockaddr_in *)&a)->sin_addr, 4);
+        }
+    }
+    else
+    {
+        a.ss_family = to.ss_family;
+        if (six)
+        {
+            memcpy(&((struct sockaddr_in6 *)&a)->sin6_addr, source, 16);
+            ((struct sockaddr_in6 *)&a)->sin6_scope_id = ((const struct sockaddr_in6 *)&to)->sin6_scope_id;
+        }
+        else
+        {
+            memcpy(&((struct sockaddr_in *)&a)->sin_addr, source, 4);
+        }
+        if (bind(probe, (struct sockaddr *)&a, toLen) != 0)
+        {
+            err = lastError();
+        }
+    }
+    closesock(probe);
+    return err;
+}
+#endif
+
+// The destination of the program's header is the host's: filled in if it is
+// zeros. false: another one.
+static bool rawDestination(unsigned char *destination, const struct sockaddr_storage &to)
+{
+    static const unsigned char zeros[16] = {0};
+    size_t n = to.ss_family == AF_INET6 ? 16 : 4;
+    const void *its = n == 16 ? (const void *)&((const struct sockaddr_in6 *)&to)->sin6_addr
+                              : (const void *)&((const struct sockaddr_in *)&to)->sin_addr;
+    if (memcmp(destination, zeros, n) == 0)
+    {
+        memcpy(destination, its, n);
+    }
+    return memcmp(destination, its, n) == 0;
+}
+
+// The program's IPv4 header, as the system wants it. nullptr, or a result.
+static RexxArrayObject rawHeader4(RexxMethodContext *context, RawPacket &packet, const struct sockaddr_storage &to,
+                                  socklen_type toLen)
+{
+    (void)toLen;
+    unsigned char *p = (unsigned char *)&packet.bytes[0];
+    size_t size = packet.bytes.size();
+    if (size < 20 || (p[0] >> 4) != 4 || (p[0] & 15) < 5 || (size_t)(p[0] & 15) * 4 > size)
+    {
+        return rawWrong(context, "must begin with an IPv4 header (headerIncluded is .true)");
+    }
+    if (!rawDestination(p + 16, to))
+    {
+        return rawWrong(context, "must have the host's address, or 0.0.0.0, as its header's destination");
+    }
+#ifdef _WIN32
+    int err = rawSource(p + 12, to, toLen);
+    if (err == WSAEADDRNOTAVAIL)
+    {
+        return errorArray(context, "this edition of Windows sends only from the machine's own addresses", "EADDRNOTAVAIL",
+                          err, systemText(err), "SOCKET");
+    }
+    if (err != 0)
+    {
+        return errorResult(context, err);
+    }
+#endif
+#ifdef __sun
+    if ((p[6] & 0x20) != 0)
+    {
+        return rawUnsupported(context, "this system does not send the header's \"more fragments\" flag");
+    }
+#endif
+    rawPut16(p + 2, (unsigned)size);         // as Linux, whatever the program wrote
+#ifdef RAW_MACHINE_ORDER
+    unsigned short length = (unsigned short)size;
+    unsigned short offset = (unsigned short)(p[6] << 8 | p[7]);
+    memcpy(p + 2, &length, 2);
+    memcpy(p + 6, &offset, 2);
+#endif
+    return nullptr;
+}
+
+// The program's IPv6 header. Where there is no IPV6_HDRINCL, taken to
+// pieces: RFC 3542.
+static RexxArrayObject rawHeader6(RexxMethodContext *context, Sock *s, RawPacket &packet, struct sockaddr_storage &to,
+                                  socklen_type toLen)
+{
+    (void)toLen;
+    (void)s;
+    unsigned char *p = (unsigned char *)&packet.bytes[0];
+    size_t size = packet.bytes.size();
+    if (size < 40 || (p[0] >> 4) != 6)
+    {
+        return rawWrong(context, "must begin with an IPv6 header (headerIncluded is .true)");
+    }
+    if (!rawDestination(p + 24, to))
+    {
+        return rawWrong(context, "must have the host's address, or ::, as its header's destination");
+    }
+    rawPut16(p + 4, (unsigned)(size - 40));
+#if defined(_WIN32)
+    int err = rawSource(p + 8, to, toLen);
+    if (err == WSAEADDRNOTAVAIL)
+    {
+        return errorArray(context, "this edition of Windows sends only from the machine's own addresses", "EADDRNOTAVAIL",
+                          err, systemText(err), "SOCKET");
+    }
+    if (err != 0)
+    {
+        return errorResult(context, err);
+    }
+#endif
+#ifdef RAW_HEADER6_BY_FIELDS
+    const std::string cannot = "this system cannot send the IPv6 header's ";
+    int trafficClass = (p[0] & 15) << 4 | p[1] >> 4;
+    unsigned long flow = (unsigned long)(p[1] & 15) << 16 | (unsigned long)p[2] << 8 | p[3];
+    int hops = p[7];
+  #ifdef __DragonFly__
+    if (trafficClass != 0)
+    {
+        return rawUnsupported(context, cannot + "traffic class");
+    }
+  #else
+    packet.field(IPV6_TCLASS, &trafficClass, sizeof(trafficClass));
+  #endif
+    if (flow != 0)
+    {
+  #ifdef __sun
+        ((struct sockaddr_in6 *)&to)->sin6_flowinfo = htonl((uint32_t)flow);
+  #else
+        return rawUnsupported(context, cannot + "flow label");
+  #endif
+    }
+    packet.field(IPV6_HOPLIMIT, &hops, sizeof(hops));
+    struct in6_pktinfo info;
+    memset(&info, 0, sizeof(info));
+    memcpy(&info.ipi6_addr, p + 8, 16);
+    if (IN6_IS_ADDR_UNSPECIFIED(&info.ipi6_addr))
+    {
+        return rawUnsupported(context, cannot + "source ::");   // it would choose one
+    }
+    if (IN6_IS_ADDR_LINKLOCAL(&info.ipi6_addr))
+    {
+        info.ipi6_ifindex = ((const struct sockaddr_in6 *)&to)->sin6_scope_id;
+    }
+    packet.field(IPV6_PKTINFO, &info, sizeof(info));
+    // The extension headers that have their own message, in the order the
+    // system writes them: hop-by-hop, destination options before a routing
+    // header, routing, destination options.
+    size_t at = 40;
+    int next = p[6];
+    int stage = 0;
+    while (next != s->rawProtocol)
+    {
+        if (next != 0 && next != 43 && next != 60)
+        {
+            return rawUnsupported(context, next == 44 ? cannot + "fragment header"
+                                                      : cannot + "next header " + std::to_string(next) +
+                                                        ", other than the socket's protocol");
+        }
+        size_t length = at + 2 <= size ? ((size_t)p[at + 1] + 1) * 8 : 0;
+        if (length == 0 || at + length > size)
+        {
+            return rawWrong(context, "must have its IPv6 extension headers whole");
+        }
+        int after = p[at];
+        int type;
+        int place;
+        if (next == 0)
+        {
+            type = IPV6_HOPOPTS;
+            place = 1;
+        }
+        else if (next == 43)
+        {
+            type = IPV6_RTHDR;
+            place = 3;
+        }
+        else if (after == 43)
+        {
+            type = IPV6_RTHDRDSTOPTS;
+            place = 2;
+        }
+        else
+        {
+            type = IPV6_DSTOPTS;
+            place = 4;
+        }
+        if (place <= stage)
+        {
+            return rawUnsupported(context, cannot + "extension headers in this order");
+        }
+        stage = place;
+        packet.field(type, p + at, length);
+        at += length;
+        next = after;
+    }
+    if (s->rawProtocol == RAW_ICMPV6 && size >= at + 4)
+    {
+        // The system writes ICMPv6's checksum itself: the program's must be
+        // that one, or what goes out is not what it wrote.
+        unsigned char pseudo[8];
+        size_t length = size - at;
+        rawPut16(pseudo, (unsigned)(length >> 16));
+        rawPut16(pseudo + 2, (unsigned)length);
+        rawPut16(pseudo + 4, 0);
+        rawPut16(pseudo + 6, RAW_ICMPV6);
+        unsigned long sum = rawAdd(p + 8, 32, 0);
+        sum = rawAdd(pseudo, sizeof(pseudo), sum);
+        if (rawAdd(p + at, length, sum) != 0xffff)
+        {
+            return rawUnsupported(context, "this system does not send a wrong ICMPv6 checksum");
+        }
+    }
+    packet.bytes.erase(0, at);
+#endif
+    return nullptr;
+}
+
+// One packet out to `to` (not given to a system whose socket is connected).
+static long rawSendOne(Sock *s, const RawPacket &packet, const struct sockaddr_storage &to, socklen_type toLen)
+{
+#ifdef RAW_HEADER6_BY_FIELDS
+    if (packet.controlLen > 0)
+    {
+        struct iovec iov;
+        iov.iov_base = (void *)packet.bytes.data();
+        iov.iov_len = packet.bytes.size();
+        struct msghdr m;
+        memset(&m, 0, sizeof(m));
+        if (!s->rawBySystem)
+        {
+            m.msg_name = (void *)&to;
+            m.msg_namelen = toLen;
+        }
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        m.msg_control = (void *)packet.control.data();
+        m.msg_controllen = (socklen_type)packet.controlLen;
+        return (long)sendmsg(s->fd, &m, SEND_FLAGS);
+    }
+#endif
+    return s->rawBySystem
+           ? (long)send(s->fd, packet.bytes.data(), (int)packet.bytes.size(), SEND_FLAGS)
+           : (long)sendto(s->fd, packet.bytes.data(), (int)packet.bytes.size(), SEND_FLAGS,
+                          (const struct sockaddr *)&to, toLen);
+}
+
+// nRawSend(data, host, left, limit): as nSend; host "" on a connected
+// socket. Also "WRONG" and what data must be (the program's header).
+RexxMethod5(RexxArrayObject, raw_send, CSELF, cself, RexxStringObject, data, CSTRING, host, double, left, double, limit)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    struct sockaddr_storage to;
+    socklen_type toLen = sizeof(to);
+    memset(&to, 0, sizeof(to));
+    if (host[0] != '\0')
+    {
+        RexxArrayObject bad = rawTarget(context, s, host, left, to, toLen);
+        if (bad != nullptr)
+        {
+            return bad;
+        }
+    }
+    else
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        to = s->rawPeer;
+        toLen = s->rawPeerLen;
+    }
+#ifdef _WIN32
+    if (s->rawProtocol == RAW_TCP && rawDesktop())
+    {
+        return rawUnsupported(context, "this edition of Windows sends no TCP packets from a raw socket");
+    }
+#endif
+    // What an IP packet holds: 65,535 bytes, over IPv4 with its header, over
+    // IPv6 without it.
+    bool own = s->rawHeader;
+    bool six = s->rawFamily == AF_INET6;
+    size_t size = context->StringLength(data);
+    if (size > (size_t)65535 + (six && own ? 40 : 0) - (!six && !own ? 20 : 0))
+    {
+        return errorResult(context, RAW_EMSGSIZE);
+    }
+    RawPacket packet;
+    packet.bytes.assign(context->StringData(data), size);
+    if (own)
+    {
+        RexxArrayObject bad = size == 0 ? rawWrong(context, six ? "must begin with an IPv6 header (headerIncluded is .true)"
+                                                               : "must begin with an IPv4 header (headerIncluded is .true)")
+                              : six ? rawHeader6(context, s, packet, to, toLen)
+                                    : rawHeader4(context, packet, to, toLen);
+        if (bad != nullptr)
+        {
+            return bad;
+        }
+    }
+    else if (s->rawProtocol == RAW_ICMP && size >= 4 && packet.bytes[2] == 0 && packet.bytes[3] == 0)
+    {
+        unsigned char *p = (unsigned char *)&packet.bytes[0];
+        rawPut16(p + 2, (unsigned)(~rawAdd(p, size, 0) & 0xffff));
+    }
+    bool hasDeadline = limit >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? limit : 0);
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds(SLICE_MS);
+    for (;;)
+    {
+        if (rawSendOne(s, packet, to, toLen) >= 0)
+        {
+            return statusResult(context, "OK");
+        }
+        int e = lastError();
+        if (interrupted(e))
+        {
+            continue;
+        }
+        if (!wouldBlock(e))
+        {
+            return errorResult(context, e);
+        }
+        int err = 0;
+        int st = sendBufferFull(s->fd, false, hasDeadline, deadline, sliceEnd, &err);
+        if (st < 0)
+        {
+            return s->closing ? closedResult(context) : errorResult(context, err);
+        }
+        if (st == 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (st == 2)
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+    }
+}
+
+// One packet from a raw socket of IPv6, as recvfrom, with where it was sent
+// to and its hop limit (-1: not told).
+static long rawReceive6(sock_t fd, char *buf, size_t size, int flags, struct sockaddr_storage &from,
+                        socklen_type &fromLen, Dest &dest, int &hops)
+{
+    union
+    {
+        char bytes[512];
+        double align;
+    } control;
+#ifdef _WIN32
+    LPFN_WSARECVMSG recvMsg = recvMsgFunction(fd);
+    if (recvMsg == nullptr)
+    {
+        return (long)recvfrom(fd, buf, (int)size, flags, (struct sockaddr *)&from, &fromLen);
+    }
+    WSABUF wb;
+    wb.buf = buf;
+    wb.len = (ULONG)size;
+    WSAMSG m;
+    memset(&m, 0, sizeof(m));
+    m.name = (struct sockaddr *)&from;
+    m.namelen = fromLen;
+    m.lpBuffers = &wb;
+    m.dwBufferCount = 1;
+    m.Control.buf = control.bytes;
+    m.Control.len = sizeof(control.bytes);
+    m.dwFlags = (DWORD)flags;
+    DWORD got = 0;
+    if (recvMsg(fd, &m, &got, nullptr, nullptr) != 0)
+    {
+        return -1;
+    }
+    long n = (long)got;
+    fromLen = m.namelen;
+    for (WSACMSGHDR *c = WSA_CMSG_FIRSTHDR(&m); c != nullptr; c = WSA_CMSG_NXTHDR(&m, c))
+    {
+        const void *value = WSA_CMSG_DATA(c);
+        typedef IN6_PKTINFO PacketInfo;
+#else
+    struct iovec iov;
+    iov.iov_base = buf;
+    iov.iov_len = size;
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_name = &from;
+    m.msg_namelen = fromLen;
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control.bytes;
+    m.msg_controllen = sizeof(control.bytes);
+    long n = (long)recvmsg(fd, &m, flags);
+    if (n < 0)
+    {
+        return n;
+    }
+    fromLen = m.msg_namelen;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+    {
+        const void *value = CMSG_DATA(c);
+        typedef struct in6_pktinfo PacketInfo;
+#endif
+        if (c->cmsg_level != IPPROTO_IPV6)
+        {
+            continue;
+        }
+        if (c->cmsg_type == IPV6_PKTINFO)
+        {
+            PacketInfo info;
+            memcpy(&info, value, sizeof(info));
+            destSix(dest, &info.ipi6_addr, (unsigned)info.ipi6_ifindex);
+        }
+        else if (c->cmsg_type == IPV6_HOPLIMIT)
+        {
+            memcpy(&hops, value, sizeof(hops));
+        }
+    }
+    return n;
+}
+
+// nRawReceive(timeout, peek): as nReceive: "OK", data, address, port (0), the
+// address it came to, the IPv4 header ("" for IPv6) and the hop limit (""
+// not told).
+RexxMethod3(RexxArrayObject, raw_receive, CSELF, cself, double, timeout, logical_t, peek)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET || s->closing)
+    {
+        return closedResult(context);
+    }
+    std::string deaf = rawDeaf(s);
+    if (!deaf.empty())
+    {
+        return rawUnsupported(context, deaf);
+    }
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    std::vector<char> buf(65536);
+    std::vector<sock_t> fds(1, s->fd);
+    int flags = peek ? MSG_PEEK : 0;
+    int drops = 0;
+    for (;;)
+    {
+        struct sockaddr_storage from;
+        socklen_type fromLen = sizeof(from);
+        memset(&from, 0, sizeof(from));
+        Dest dest;
+        int hops = -1;
+        bool six = s->rawFamily == AF_INET6;
+        long n = six ? rawReceive6(fds[0], buf.data(), buf.size(), flags, from, fromLen, dest, hops)
+                     : (long)recvfrom(fds[0], buf.data(), (int)buf.size(), flags, (struct sockaddr *)&from, &fromLen);
+        int e = n < 0 ? lastError() : 0;
+        if (s->closing)
+        {
+            return closedResult(context);      // close woke the wait
+        }
+        if (n >= 0 && !rawFromPeer(s, from))
+        {
+            // As if it had not come; the deadline still counts, and HALT is
+            // looked at now and then.
+            if (peek)
+            {
+                recv(fds[0], buf.data(), (int)buf.size(), 0);
+            }
+            if (hasDeadline && msLeft(hasDeadline, deadline) <= 0)
+            {
+                return statusResult(context, "TIMEOUT");
+            }
+            if (++drops >= 64)
+            {
+                return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            }
+            continue;
+        }
+        if (n >= 0)
+        {
+            size_t header = 0;
+            unsigned char *p = (unsigned char *)buf.data();
+            if (!six && n >= 20 && (p[0] >> 4) == 4 && (p[0] & 15) >= 5 && (long)(p[0] & 15) * 4 <= n)
+            {
+                header = (size_t)(p[0] & 15) * 4;
+                rawPut16(p + 2, (unsigned)n);
+#ifdef RAW_MACHINE_ORDER
+                unsigned short offset;
+                memcpy(&offset, p + 6, 2);
+                rawPut16(p + 6, offset);
+#endif
+                rawPut16(p + 10, 0);           // Windows: not filled in on its own packets
+                rawPut16(p + 10, (unsigned)(~rawAdd(p, header, 0) & 0xffff));
+                hops = p[8];
+                destFour(dest, p + 16, 0);
+            }
+            std::string host, local;
+            int port = 0;
+            addressText((struct sockaddr *)&from, host, port);
+            if (dest.known)
+            {
+                addressText((struct sockaddr *)&dest.addr, local, port);
+            }
+            RexxArrayObject r = context->NewArray(7);
+            context->ArrayAppendString(r, "OK", 2);
+            context->ArrayAppend(r, context->NewString(buf.data() + header, (size_t)n - header));
+            context->ArrayAppendString(r, host.c_str(), host.size());
+            context->ArrayAppend(r, context->WholeNumber(0));
+            context->ArrayAppendString(r, local.c_str(), local.size());
+            context->ArrayAppend(r, context->NewString(buf.data(), header));
+            std::string limit = hops >= 0 ? std::to_string(hops) : "";
+            context->ArrayAppendString(r, limit.c_str(), limit.size());
+            return r;
+        }
+        if (interrupted(e))
+        {
+            continue;
+        }
+        if (!wouldBlock(e))
+        {
+            RexxArrayObject r = errorResult(context, e);
+#ifdef __linux__
+            if (peek)
+            {
+                context->ArrayPut(r, context->String("TAKEN"), 7);    // see udpReceive
+            }
+#endif
+            return r;
+        }
+        int err = 0;
+        int w = waitSliceAll(fds, POLLIN, hasDeadline, deadline, &err);
+        if (s->closing)
+        {
+            return closedResult(context);
+        }
+        if (w == 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (w == 2)
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+        if (w < 0)
+        {
+            return errorResult(context, err);
+        }
+    }
+}
+
+// nRawAvailable: the bytes of data of the next packet, 0 if none waits.
+RexxMethod1(RexxArrayObject, raw_available, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    long n = 0;
+    if (s != nullptr && s->fd != BAD_SOCKET && !s->closing && rawDeaf(s).empty() && rawKeepsNext(s))
+    {
+        std::vector<char> buf(65536);
+        n = (long)recv(s->fd, buf.data(), (int)buf.size(), MSG_PEEK);
+        if (n > 0 && s->rawFamily == AF_INET)
+        {
+            n -= ((unsigned char)buf[0] & 15) * 4;
+        }
+    }
+    return statusResult(context, "OK", context->WholeNumber(n > 0 ? n : 0));
+}
+
+/*----------------------------------------------------------------------------*/
 /* DTLS: TLS over UDP                                                         */
 /*                                                                            */
 /* OpenSSL does DTLS 1.2, and 1.3 where it has it (4.1 on), as it does TLS,   */
@@ -20872,6 +21941,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                     {
                         continue;
                     }
+                    if (it.s->rawProtocol >= 0 && !writing && (p[index].revents & POLLIN) != 0 && !rawKeepsNext(it.s))
+                    {
+                        continue;                // a RawSocket's: not from its peer
+                    }
 #ifdef MCAST_FILTER
                     if (it.s->filter && !writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
                     {
@@ -23598,6 +24671,15 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(udp_peek,        udp_peek),
     REXX_METHOD(udp_available,   udp_available),
     REXX_METHOD(udp_broadcast,   udp_broadcast),
+    REXX_METHOD(raw_open,        raw_open),
+    REXX_METHOD(raw_adopt_handle, raw_adopt_handle),
+    REXX_METHOD(raw_info,        raw_info),
+    REXX_METHOD(raw_header,      raw_header),
+    REXX_METHOD(raw_connect,     raw_connect),
+    REXX_METHOD(raw_disconnect,  raw_disconnect),
+    REXX_METHOD(raw_send,        raw_send),
+    REXX_METHOD(raw_receive,     raw_receive),
+    REXX_METHOD(raw_available,   raw_available),
     REXX_METHOD(mcast_group,     mcast_group),
     REXX_METHOD(mcast_option,    mcast_option),
     REXX_METHOD(dtls_connect,    dtls_connect),
