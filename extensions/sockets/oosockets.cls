@@ -56,7 +56,7 @@
    awaited).
 
    s = .TLSSocket~new("www.example.com", 443)   -- certificate verified
-   srv = .TLSServerSocket~new(9999, .TLSOptions~new~certificate("srv.p12", "pw"))
+   srv = .TLSServerSocket~new(9999, .TLSOptions~new~~certificate("srv.p12", "pw"))
 
    u = .UDPSocket~new                      -- UDP: datagrams, not a stream
    u~send("ping", "localhost", 5000)
@@ -1074,7 +1074,7 @@ bad:
   finally
     self~leaveRead
   end
-  return self
+  return
 halted:
   raise propagate
 
@@ -1334,7 +1334,7 @@ halted:
   end
   if r[1] == "OK" then do
     tls = .true
-    return self
+    return
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   if r[1] == "TIMEOUT" then
@@ -2347,7 +2347,7 @@ halted:
 /* TLSOptions: optional settings for TLS                                      */
 /*============================================================================*/
 
-/*   opts = .TLSOptions~new~trust("mySrv.pem")
+/*   opts = .TLSOptions~new~~trust("mySrv.pem")
      s = .TLSSocket~new("localhost", 9999, opts)
 
    Nothing in it turns verification off. One TLSOptions says the same for
@@ -2357,6 +2357,9 @@ halted:
    that asks for one); clientCertificate, whether a server asks; pin, the
    server's certificate a client insists on; revocationList, the lists the
    peer's chain is checked against.
+
+   No method that sets something returns a value: "~~" sets several things
+   in one instruction (Rony, 19/12/2026).
 
    Every file a TLSOptions names (trust's, certificate's, revocationList's)
    is read again when it changes: at a handshake, at most once a second,
@@ -2440,11 +2443,10 @@ halted:
 /** trust(file [, password]): trusts the certificates in file (PEM, DER, or
     a PKCS#12 keystore with its password, as Java's keytool makes them),
     and from then on only the certificates trusted so: the system's roots
-    no longer count. May be called more than once. Returns the TLSOptions.
-    A file that cannot be used is a SYNTAX condition, 48.4. For a client,
-    the certificates its server's is checked with; for a server that asks
-    its clients for a certificate (clientCertificate), those theirs are
-    checked with. */
+    no longer count. May be called more than once. A file that cannot be
+    used is a SYNTAX condition, 48.4. For a client, the certificates its
+    server's is checked with; for a server that asks its clients for a
+    certificate (clientCertificate), those theirs are checked with. */
 ::method trust
   expose trusts version
   use strict arg file, password = ""
@@ -2457,14 +2459,13 @@ halted:
   call fileRead e
   trusts~append(e)
   version += 1
-  return self
 
 /** certificate(file [, password [, names [, response]]]): this end's
     certificate and its private key, in file: a PKCS#12 keystore with its
     password (as keytool makes them), or PEM with both. What a TLSServerSocket presents
     to its clients; and what a client (TLSSocket, startTLS, DTLSSocket)
-    presents to a server that asks for one (mutual TLS). Returns the
-    TLSOptions. A file that cannot be used is a SYNTAX condition, 48.4.
+    presents to a server that asks for one (mutual TLS). A file
+    that cannot be used is a SYNTAX condition, 48.4.
     A server may be given several, each for the names in names (a string,
     or an array of them; "*.example.org" is any one label before
     example.org); without names, the DNS names among the certificate's own
@@ -2555,7 +2556,6 @@ halted:
   end
   identities~append(e)
   version += 1
-  return self
 
 -- Reads a certificate's file into e (its bytes, the certificate, the names
 -- it is for): "" if it can be used, else why not (e unchanged).
@@ -2811,8 +2811,7 @@ halted:
     certificate's subject, serial, reason, date and place in the chain as
     the condition's additional items 7 to 11); so does a list that covers
     a certificate and has expired, or whose signature does not verify. May
-    be called more than once. Returns the TLSOptions. A file that cannot
-    be used, a list that has already expired, or a list whose issuer's
+    be called more than once. A file that cannot be used, a list that has already expired, or a list whose issuer's
     certificate is already there (in the list's file, or trusted before)
     and does not verify its signature, is a SYNTAX condition, 48.4. */
 ::method revocationList
@@ -2835,7 +2834,6 @@ halted:
   end
   lists~append(e)
   version += 1
-  return self
 
 /** revocationLists: the RevocationList objects in use, an Array (for each
     file, those last read well). */
@@ -3016,7 +3014,7 @@ halted:
     this SHA-256 fingerprint (64 hexadecimal digits, as Certificate's
     fingerprint; colons and blanks between them are allowed), besides
     verifying it as ever. May be called more than once: any of those
-    pinned will do. Returns the TLSOptions. A server cannot pin: it trusts
+    pinned will do. A server cannot pin: it trusts
     its clients' certificates themselves (trust). */
 ::method pin
   expose pins
@@ -3025,7 +3023,6 @@ halted:
   if f~length \== 64 | \f~dataType("X") then
     raise syntax 88.917 array("fingerprint", "must be a SHA-256 fingerprint, 64 hexadecimal digits; found" fingerprint)
   pins~append(f)
-  return self
 
 /** The fingerprints pinned, as an array (a copy). */
 ::method pins
@@ -3455,7 +3452,7 @@ notOne:
      say l~nextUpdate       -- a .DateTime, UTC (.nil if the list has none)
      say l~count            -- how many certificates it names
      say l~isRevoked("0A1B2C")
-     o = .TLSOptions~new~revocationList(l)
+     o = .TLSOptions~new~~revocationList(l)
 
    Its header is read here, in Rexx, as Certificate's fields are; its
    entries by ooSockets' native layer, once (a list of 100,000 entries in
@@ -6399,7 +6396,7 @@ halted:
    raise a SYNTAX condition, 48.4 ("TLS error: handshake failed: ...");
    the server goes on.
 
-   srv = .DTLSServerSocket~new(4433, .TLSOptions~new~certificate("server.p12", "secret"))
+   srv = .DTLSServerSocket~new(4433, .TLSOptions~new~~certificate("server.p12", "secret"))
    c = srv~accept                           -- a .DTLSSocket
    d = c~receive
    c~send(d~data~upper)                     -- the answer, to that client */
