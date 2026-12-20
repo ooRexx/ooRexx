@@ -1059,9 +1059,11 @@ endif ()
 if (ORX_WASM)
   # WASM builds statically embed the native extension packages (see
   # PackageManager::embeddedPackages): there is no dlopen.  The ones that need
-  # nothing from the system beyond files.  rxsock and rxunixsys need
-  # sockets and Unix system calls: ORX_WASM_SYSTEM_PACKAGES, on by default
-  # but for WASI preview 1, which has neither unless its host gives them.
+  # nothing from the system beyond files.  rxsock needs sockets:
+  # ORX_WASM_SYSTEM_PACKAGES, on by default but for WASI preview 1, which has
+  # none unless its host gives them.  rxunixsys is in no WebAssembly build:
+  # a package loads only if all of it works, and much of this one does not
+  # there (users and groups, process groups, the system's name...).
   set (wasm_embedded_package_sources
               ${build_extensions_rxregexp_dir}/automaton.cpp
               ${build_extensions_rxregexp_dir}/dblqueue.cpp
@@ -1082,9 +1084,8 @@ if (ORX_WASM)
   if (ORX_WASM_SYSTEM_PACKAGES)
     list (APPEND wasm_embedded_package_sources
               ${build_extensions_rxsock_dir}/rxsock.cpp
-              ${build_extensions_rxsock_dir}/rxsockfn.cpp
-              ${build_extensions_platform_dir}/rxunixsys/rxunixsys.cpp)
-    set (wasm_embedded_package_definitions ORX_WASM_RXSOCK ORX_WASM_RXUNIXSYS)
+              ${build_extensions_rxsock_dir}/rxsockfn.cpp)
+    set (wasm_embedded_package_definitions ORX_WASM_RXSOCK)
   endif ()
   set_source_files_properties(${wasm_embedded_package_sources}
               PROPERTIES COMPILE_DEFINITIONS OOREXX_EMBEDDED_PACKAGE)

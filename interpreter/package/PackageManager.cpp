@@ -80,13 +80,13 @@ extern RexxPackageEntry rxmath_package_entry;
 extern RexxPackageEntry rxchecksum_package_entry;
 extern RexxPackageEntry hostemu_package_entry;
 extern RexxPackageEntry rxwasmsys_package_entry;
-extern RexxPackageEntry orxnixclib_package_entry;
 
 // Extension packages linked into the WASM interpreter (there is no dlopen).
 // They are registered as internal packages when the image is built, so
 // ::REQUIRES of their .cls files and RxFuncAdd() find them without loading
-// a shared library.  Sockets and rxunixsys's system calls only when the
-// build links them (CMakeLists.txt, ORX_WASM_SYSTEM_PACKAGES).
+// a shared library.  Sockets only when the build links them (CMakeLists.txt,
+// ORX_WASM_SYSTEM_PACKAGES).  rxunixsys is not here on purpose: most of what
+// it gives is Unix's alone, so ::REQUIRES of it fails as on Windows.
 const PackageManager::EmbeddedPackage PackageManager::embeddedPackages[] =
 {
 #if defined(ORX_WASM_RXSOCK)
@@ -97,9 +97,6 @@ const PackageManager::EmbeddedPackage PackageManager::embeddedPackages[] =
     { "rxchecksum", &rxchecksum_package_entry, true },
     { "hostemu",  &hostemu_package_entry,  false },
     { "rxwasmsys", &rxwasmsys_package_entry, false },
-#if defined(ORX_WASM_RXUNIXSYS)
-    { "rxunixsys", &orxnixclib_package_entry, false },
-#endif
     { NULL, NULL, false }
 };
 
