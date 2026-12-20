@@ -374,6 +374,8 @@ struct Arrival
     Dest dest;
 };
 
+class RawCapture;
+
 struct Sock : PeerCheck
 {
     sock_t fd;
@@ -507,6 +509,9 @@ struct Sock : PeerCheck
     struct sockaddr_storage rawPeer;
     socklen_type rawPeerLen = 0;
     bool rawBySystem = false;
+    // Where the system gives it none of the packets that arrive (TCP's and
+    // UDP's, all but Linux): what captures them (capture.h), under mu.
+    std::shared_ptr<RawCapture> rawCapture;
     bool dgramCreds = false;           // ... that asked the system for each datagram's sender (b)
     // One end of a pair (UnixSocket~pair): the process and user that made
     // it, the peer's credentials where the system does not tell them
@@ -1507,6 +1512,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
         closesock(t);
     }
     s->trying.clear();
+    s->rawCapture.reset();           // who receives has it still, until it sees closing
     if (s->helper != BAD_SOCKET)
     {
         closesock(s->helper);
@@ -17353,6 +17359,7 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
     sock_t fd = s->fd;
     s->fd = BAD_SOCKET;
     s->closing = true;
+    s->rawCapture.reset();
     s->unixPath.clear();               // a UnixServerSocket's file stays
     std::string t = handleText(fd);
     return statusResult(context, "OK", context->String(t.c_str(), t.size()));
@@ -17381,8 +17388,9 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
 /* - ICMP's checksum, if it is 0, is filled in (ICMPv6's: the system does).   */
 /* - macOS, the BSDs, Solaris and illumos give a raw socket none of the TCP   */
 /*   and UDP packets that arrive, and Windows only those that no socket of    */
-/*   the machine takes (measured: branch raw-windows-probe, Windows 11 and */
-/*   Server 2022, 2025): receive is an error that says so.                    */
+/*   the machine takes (measured: branch raw-windows-probe, Windows 11 and    */
+/*   Server 2022, 2025): there they are captured (capture.h), from the moment */
+/*   the socket is made; receive, peek, available and select read those.      */
 /* - connect is ours: the peer is remembered, and what comes from others is   */
 /*   dropped. Linux takes a raw socket that is disconnected out of its table  */
 /*   for good (it receives nothing any more), and tells no raw socket's peer. */
@@ -17391,7 +17399,8 @@ RexxMethod1(RexxArrayObject, sock_detach, CSELF, cself)
 #if defined(__APPLE__) || defined(__NetBSD__) || defined(__DragonFly__)
   #define RAW_MACHINE_ORDER 1            // ip_len and ip_off in the machine's order
 #endif
-#ifndef __linux__
+// (OOSOCKETS_RAW_CAPTURE: to run the capture on Linux, for a check.)
+#if !defined(__linux__) || defined(OOSOCKETS_RAW_CAPTURE)
   #define RAW_NO_TCP_UDP 1
 #endif
 // No IPV6_HDRINCL: RFC 3542. (OOSOCKETS_RAW_FIELDS: to compile it elsewhere,
@@ -17421,10 +17430,12 @@ static const int RAW_ICMPV6 = 58;
   #define RAW_EADDRNOTAVAIL EADDRNOTAVAIL
 #endif
 
+#if defined(_WIN32) || defined(__sun) || defined(RAW_HEADER6_BY_FIELDS)
 static RexxArrayObject rawUnsupported(RexxMethodContext *context, const std::string &text)
 {
     return errorArray(context, text, "EOPNOTSUPP", RAW_EOPNOTSUPP, "", "SOCKET");
 }
+#endif
 
 #ifdef _WIN32
 // A client edition of Windows (10, 11), whose raw sockets are limited.
@@ -17441,18 +17452,6 @@ static bool rawDesktop()
     return desktop;
 }
 #endif
-
-// Why this system gives the socket nothing to receive; "" where it does.
-static std::string rawDeaf(const Sock *s)
-{
-    const char *name = s->rawProtocol == RAW_TCP ? "TCP" : s->rawProtocol == RAW_UDP ? "UDP" : "";
-#if defined(RAW_NO_TCP_UDP)
-    bool deaf = name[0] != '\0';
-#else
-    bool deaf = false;
-#endif
-    return deaf ? std::string("this system does not give a raw socket the ") + name + " packets that arrive" : "";
-}
 
 // The Internet checksum (RFC 1071), in the machine's order: sum, what has
 // been added before (a pseudo-header).
@@ -17482,6 +17481,65 @@ static void rawPut16(unsigned char *p, unsigned value)
     p[0] = (unsigned char)(value >> 8);
     p[1] = (unsigned char)value;
 }
+
+#ifdef RAW_NO_TCP_UDP
+  #include "capture.h"
+#endif
+
+// The packets that arrive, captured, where a raw socket of the protocol gets
+// none. What fails is told by receive: a program may only want to send.
+static void rawStartCapture(Sock *s)
+{
+#ifdef RAW_NO_TCP_UDP
+    if (s->rawProtocol != RAW_TCP && s->rawProtocol != RAW_UDP)
+    {
+        return;
+    }
+    struct sockaddr_storage a;           // bound to one address: an adopted one may be
+    memset(&a, 0, sizeof(a));
+    socklen_type len = sizeof(a);
+    bool one = getsockname(s->fd, (struct sockaddr *)&a, &len) == 0 && a.ss_family == s->rawFamily;
+    if (one && s->rawFamily == AF_INET6)
+    {
+        one = !IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)&a)->sin6_addr);
+    }
+    else if (one)
+    {
+        one = ((struct sockaddr_in *)&a)->sin_addr.s_addr != htonl(INADDR_ANY);
+    }
+    s->rawCapture = std::make_shared<RawCapture>(s->rawProtocol, s->rawFamily, one ? (struct sockaddr *)&a : nullptr);
+#else
+    (void)s;
+#endif
+}
+
+#ifdef RAW_NO_TCP_UDP
+static bool rawFromPeer(Sock *s, const struct sockaddr_storage &from);
+
+// The socket's capture, nullptr if it has none (or is closed).
+static std::shared_ptr<RawCapture> rawCaptureOf(Sock *s)
+{
+    std::lock_guard<std::mutex> guard(s->mu);
+    return s->rawCapture;
+}
+
+// The next captured packet for the socket, if it has come: 1; 0, none; -1,
+// nothing can be captured.
+static int rawCaptured(Sock *s, RawCapture &c, bool take, CapturedPacket &packet, int &err, std::string &text)
+{
+    if (!c.pump(err, text))
+    {
+        return -1;
+    }
+    return c.next([s](const struct sockaddr_storage &from) { return rawFromPeer(s, from); }, take, packet) ? 1 : 0;
+}
+
+static RexxArrayObject rawNoCapture(RexxMethodContext *context, Sock *s, int err, const std::string &text)
+{
+    return errorArray(context, std::string("cannot capture the ") + (s->rawProtocol == RAW_TCP ? "TCP" : "UDP") +
+                      " packets that arrive: " + errInfo(err).text, errInfo(err).name, err, text, "SOCKET");
+}
+#endif
 
 // What a raw socket asks of the system when it is made (or adopted).
 static void rawPrepare(Sock *s)
@@ -17539,6 +17597,7 @@ RexxMethod2(RexxArrayObject, raw_open, int, protocol, int, family)
     s->rawProtocol = protocol;
     s->rawFamily = af;
     rawPrepare(s);
+    rawStartCapture(s);
     return statusResult(context, "OK", context->NewPointer(s));
 }
 
@@ -17600,12 +17659,12 @@ RexxMethod2(RexxArrayObject, raw_adopt_handle, CSTRING, handle, int, protocol)
     }
 #endif
     rawPrepare(s);
+    rawStartCapture(s);
     return statusResult(context, "OK", context->NewPointer(s));
 }
 
-// nRawInfo: "OK", the protocol, the family (4 or 6), headerIncluded, whether
-// the system gives the socket something to receive, and the peer's address
-// ("": not connected).
+// nRawInfo: "OK", the protocol, the family (4 or 6), headerIncluded and the
+// peer's address ("": not connected).
 RexxMethod1(RexxArrayObject, raw_info, CSELF, cself)
 {
     Sock *s = (Sock *)cself;
@@ -17622,12 +17681,11 @@ RexxMethod1(RexxArrayObject, raw_info, CSELF, cself)
             addressText((struct sockaddr *)&s->rawPeer, peer, port);
         }
     }
-    RexxArrayObject r = context->NewArray(6);
+    RexxArrayObject r = context->NewArray(5);
     context->ArrayAppendString(r, "OK", 2);
     context->ArrayAppend(r, context->WholeNumber(s->rawProtocol));
     context->ArrayAppend(r, context->WholeNumber(s->rawFamily == AF_INET6 ? 6 : 4));
     context->ArrayAppend(r, context->WholeNumber(s->rawHeader ? 1 : 0));
-    context->ArrayAppend(r, context->WholeNumber(rawDeaf(s).empty() ? 1 : 0));
     context->ArrayAppendString(r, peer.c_str(), peer.size());
     return r;
 }
@@ -17757,6 +17815,16 @@ static bool rawFromPeer(Sock *s, const struct sockaddr_storage &from)
 // its peer, before it, go. At most 64 at a time.
 static bool rawKeepsNext(Sock *s)
 {
+#ifdef RAW_NO_TCP_UDP
+    std::shared_ptr<RawCapture> capture = rawCaptureOf(s);
+    if (capture)
+    {
+        CapturedPacket packet;
+        int err = 0;
+        std::string text;
+        return rawCaptured(s, *capture, false, packet, err, text) != 0;
+    }
+#endif
     for (int i = 0; i < 64; i++)
     {
         struct sockaddr_storage from;
@@ -18275,9 +18343,100 @@ static long rawReceive6(sock_t fd, char *buf, size_t size, int flags, struct soc
     return n;
 }
 
-// nRawReceive(timeout, peek): as nReceive: "OK", data, address, port (0), the
-// address it came to, the IPv4 header ("" for IPv6) and the hop limit (""
-// not told).
+// What nRawReceive gives: "OK", data, address, port (0), the address it came
+// to, the IPv4 header ("" for IPv6) and the hop limit ("" not told). p: the
+// packet, over IPv4 with its header; onTheWire: its ip_off is as it came.
+static RexxArrayObject rawResult(RexxMethodContext *context, bool six, unsigned char *p, size_t n, bool onTheWire,
+                                 const struct sockaddr_storage &from, Dest &dest, int hops)
+{
+    (void)onTheWire;
+    size_t header = 0;
+    if (!six && n >= 20 && (p[0] >> 4) == 4 && (p[0] & 15) >= 5 && (size_t)(p[0] & 15) * 4 <= n)
+    {
+        header = (size_t)(p[0] & 15) * 4;
+        rawPut16(p + 2, (unsigned)n);
+#ifdef RAW_MACHINE_ORDER
+        if (!onTheWire)
+        {
+            unsigned short offset;
+            memcpy(&offset, p + 6, 2);
+            rawPut16(p + 6, offset);
+        }
+#endif
+        rawPut16(p + 10, 0);                   // Windows: not filled in on its own packets
+        rawPut16(p + 10, (unsigned)(~rawAdd(p, header, 0) & 0xffff));
+        hops = p[8];
+        destFour(dest, p + 16, 0);
+    }
+    std::string host, local;
+    int port = 0;
+    addressText((const struct sockaddr *)&from, host, port);
+    if (dest.known)
+    {
+        addressText((struct sockaddr *)&dest.addr, local, port);
+    }
+    RexxArrayObject r = context->NewArray(7);
+    context->ArrayAppendString(r, "OK", 2);
+    context->ArrayAppend(r, context->NewString((const char *)p + header, n - header));
+    context->ArrayAppendString(r, host.c_str(), host.size());
+    context->ArrayAppend(r, context->WholeNumber(0));
+    context->ArrayAppendString(r, local.c_str(), local.size());
+    context->ArrayAppend(r, context->NewString((const char *)p, header));
+    std::string limit = hops >= 0 ? std::to_string(hops) : "";
+    context->ArrayAppendString(r, limit.c_str(), limit.size());
+    return r;
+}
+
+#ifdef RAW_NO_TCP_UDP
+// nRawReceive, of a socket whose packets are captured.
+static RexxArrayObject rawReceiveCaptured(RexxMethodContext *context, Sock *s, RawCapture &c, double timeout, bool peek)
+{
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
+    Clock::time_point sliceEnd = Clock::now() + std::chrono::milliseconds((int)SLICE_MS);
+    for (;;)
+    {
+        CapturedPacket packet;
+        int err = 0;
+        std::string text;
+        int rc = rawCaptured(s, c, !peek, packet, err, text);
+        if (s->closing)
+        {
+            return closedResult(context);
+        }
+        if (rc < 0)
+        {
+            return rawNoCapture(context, s, err, text);
+        }
+        if (rc > 0)
+        {
+            return rawResult(context, s->rawFamily == AF_INET6, (unsigned char *)&packet.bytes[0], packet.bytes.size(),
+                             true, packet.from, packet.dest, packet.hops);
+        }
+        if (hasDeadline && msLeft(hasDeadline, deadline) <= 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (Clock::now() >= sliceEnd)        // HALT is looked at now and then, whatever else arrives
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+        std::vector<sock_t> fds = c.handles();
+        if (fds.empty())                     // no interface is up: one may come
+        {
+            int ms = msLeft(hasDeadline, deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms >= 0 && ms < SLICE_MS ? ms : (int)SLICE_MS));
+            continue;
+        }
+        if (waitSliceAll(fds, POLLIN, hasDeadline, deadline, &err) < 0)
+        {
+            return errorResult(context, err);
+        }
+    }
+}
+#endif
+
+// nRawReceive(timeout, peek): as nReceive: see rawResult.
 RexxMethod3(RexxArrayObject, raw_receive, CSELF, cself, double, timeout, logical_t, peek)
 {
     Sock *s = (Sock *)cself;
@@ -18285,11 +18444,13 @@ RexxMethod3(RexxArrayObject, raw_receive, CSELF, cself, double, timeout, logical
     {
         return closedResult(context);
     }
-    std::string deaf = rawDeaf(s);
-    if (!deaf.empty())
+#ifdef RAW_NO_TCP_UDP
+    std::shared_ptr<RawCapture> capture = rawCaptureOf(s);
+    if (capture)
     {
-        return rawUnsupported(context, deaf);
+        return rawReceiveCaptured(context, s, *capture, timeout, peek != 0);
     }
+#endif
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::vector<char> buf(65536);
@@ -18331,39 +18492,7 @@ RexxMethod3(RexxArrayObject, raw_receive, CSELF, cself, double, timeout, logical
         }
         if (n >= 0)
         {
-            size_t header = 0;
-            unsigned char *p = (unsigned char *)buf.data();
-            if (!six && n >= 20 && (p[0] >> 4) == 4 && (p[0] & 15) >= 5 && (long)(p[0] & 15) * 4 <= n)
-            {
-                header = (size_t)(p[0] & 15) * 4;
-                rawPut16(p + 2, (unsigned)n);
-#ifdef RAW_MACHINE_ORDER
-                unsigned short offset;
-                memcpy(&offset, p + 6, 2);
-                rawPut16(p + 6, offset);
-#endif
-                rawPut16(p + 10, 0);           // Windows: not filled in on its own packets
-                rawPut16(p + 10, (unsigned)(~rawAdd(p, header, 0) & 0xffff));
-                hops = p[8];
-                destFour(dest, p + 16, 0);
-            }
-            std::string host, local;
-            int port = 0;
-            addressText((struct sockaddr *)&from, host, port);
-            if (dest.known)
-            {
-                addressText((struct sockaddr *)&dest.addr, local, port);
-            }
-            RexxArrayObject r = context->NewArray(7);
-            context->ArrayAppendString(r, "OK", 2);
-            context->ArrayAppend(r, context->NewString(buf.data() + header, (size_t)n - header));
-            context->ArrayAppendString(r, host.c_str(), host.size());
-            context->ArrayAppend(r, context->WholeNumber(0));
-            context->ArrayAppendString(r, local.c_str(), local.size());
-            context->ArrayAppend(r, context->NewString(buf.data(), header));
-            std::string limit = hops >= 0 ? std::to_string(hops) : "";
-            context->ArrayAppendString(r, limit.c_str(), limit.size());
-            return r;
+            return rawResult(context, six, (unsigned char *)buf.data(), (size_t)n, false, from, dest, hops);
         }
         if (interrupted(e))
         {
@@ -18406,7 +18535,26 @@ RexxMethod1(RexxArrayObject, raw_available, CSELF, cself)
 {
     Sock *s = (Sock *)cself;
     long n = 0;
-    if (s != nullptr && s->fd != BAD_SOCKET && !s->closing && rawDeaf(s).empty() && rawKeepsNext(s))
+    if (s == nullptr || s->fd == BAD_SOCKET || s->closing)
+    {
+        return statusResult(context, "OK", context->WholeNumber(0));
+    }
+#ifdef RAW_NO_TCP_UDP
+    std::shared_ptr<RawCapture> capture = rawCaptureOf(s);
+    if (capture)
+    {
+        CapturedPacket packet;
+        int err = 0;
+        std::string text;
+        if (rawCaptured(s, *capture, false, packet, err, text) > 0)
+        {
+            n = (long)packet.bytes.size();
+            n -= s->rawFamily == AF_INET ? ((unsigned char)packet.bytes[0] & 15) * 4 : 0;
+        }
+        return statusResult(context, "OK", context->WholeNumber(n));
+    }
+#endif
+    if (rawKeepsNext(s))
     {
         std::vector<char> buf(65536);
         n = (long)recv(s->fd, buf.data(), (int)buf.size(), MSG_PEEK);
@@ -21716,6 +21864,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         bool ready = false;
         int p1 = -1, p2 = -1;                    // its sockets in the poll
         std::vector<int> pl;                     // a TCPServerSocket's, or a UDPSocket's, other addresses (P15)
+        std::shared_ptr<RawCapture> capture;     // a RawSocket's, read instead of its socket: pl too
     };
     std::vector<Item> items(count);
     std::vector<DtlsEndpoint *> eps;             // the DTLS endpoints, each once
@@ -21743,6 +21892,13 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 it.ready = true;
             }
+#ifdef RAW_NO_TCP_UDP
+            else if (!writing && !urgent && it.s->rawProtocol >= 0)
+            {
+                it.capture = rawCaptureOf(it.s);
+                it.ready = it.capture && rawKeepsNext(it.s);   // also if it cannot: receive says why
+            }
+#endif
         }
     }
     // With the endpoint's lock held.
@@ -21824,6 +21980,16 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
     };
     for (Item &it : items)
     {
+#ifdef RAW_NO_TCP_UDP
+        if (it.capture)
+        {
+            for (sock_t fd : it.capture->handles())
+            {
+                it.pl.push_back(add(fd, events));
+            }
+            continue;
+        }
+#endif
         if (it.s != nullptr)
         {
             it.p1 = add(peerSocket(it.s), events);
@@ -21955,7 +22121,11 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                 }
                 for (int index : it.pl)
                 {
-                    if ((p[index].revents & any) == 0)
+                    if ((p[index].revents & any) == 0 || it.ready)
+                    {
+                        continue;
+                    }
+                    if (it.capture && !rawKeepsNext(it.s))
                     {
                         continue;
                     }

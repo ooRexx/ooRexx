@@ -5680,10 +5680,10 @@ halted:
    condition, 48.3: "Socket error: permission denied (raw sockets need
    administrator rights)".
 
-   Only Linux gives a raw socket the TCP and UDP packets that arrive.
-   Elsewhere send works (but TCP's on Windows 10 and 11), and receive and
-   peek are a SYNTAX condition, 48.3, that says so. See "RawSocket" in
-   oosockets.cpp.                                                          */
+   The TCP and UDP packets that arrive are received on every system: where
+   a raw socket gets none (all but Linux) they are captured, from the moment
+   the RawSocket is made. Send works everywhere, but TCP's on Windows 10 and
+   11. See "RawSocket" in oosockets.cpp, and capture.h.                    */
 
 ::class RawSocket public subclass UDPSocket
 
@@ -5700,7 +5700,7 @@ halted:
   return "RawSocket"
 
 ::method init
-  expose protocol family hears peer closed
+  expose protocol family peer closed
   closed = .false; peer = .nil
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt
     use strict arg pointer
@@ -5722,8 +5722,7 @@ halted:
   r = self~nRawInfo
   protocol = r[2]
   family = "IPv"r[3]
-  hears = r[5] == 1
-  if r[6] \== "" then peer = r[6]
+  if r[5] \== "" then peer = r[5]
 
 /** The protocol's number (1: ICMP), and the family, "IPv4" or "IPv6". */
 ::attribute protocol get unguarded
@@ -5858,7 +5857,7 @@ halted:
 /** The connected peer's address, "" if there is none. */
 ::method remoteAddress unguarded
   use strict arg
-  return self~nRawInfo[6]
+  return self~nRawInfo[5]
 
 -- IP's own packets have no ports.
 ::method localPort unguarded
@@ -5872,13 +5871,6 @@ halted:
   expose protocol family
   use strict arg
   return "a RawSocket for" protocolShown(protocol) "over" family
-
--- Where the system gives it nothing, receive does not wait: it says so.
-::method readyNow package unguarded
-  expose hears
-  use arg mode
-  if \hears, mode == "R" | mode == "L" then return .true
-  forward class (super)
 
 /** options (class method): as UDPSocket's. */
 ::method options class
