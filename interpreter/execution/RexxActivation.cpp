@@ -2040,7 +2040,7 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
         return;
     }
 
-    // this level ends: the FINALLY clauses of its active blocks run first,
+    // a level ends: the FINALLY clauses of its active blocks run first,
     // and the RAISE goes on when the last one reaches its END
     Protected<ArrayClass> raiseInfo = new_array(7);
     raiseInfo->put(condition, 1);
@@ -2068,39 +2068,64 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
     {
         raiseInfo->put(location, 7);
     }
-    // (ending the blocks takes the trace indentation back with them: the
-    // activation keeps it for its traceback line, if the condition ends up
-    // as an error)
-    size_t indentation = getIndent();
-    if (!leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
-    {
-        return;
-    }
-    setIndent(indentation);
 
-    // are we at the top level?  This is basically an
-    // exit instruction because there's nobody able to handle this.
-    if (parent == OREF_NULL)
+    // the activations that have been popped: their run() methods are still
+    // on the C++ stack, until the throw that ends this unwinds them, so the
+    // traceback of a condition object still has a line for each one.  A popped
+    // activation does not mark what it refers to: what the traceback uses and
+    // may belong to that activation only (the code of an INTERPRET, a context
+    // object, the name in a CALL (name)) has to be kept here too
+    Protected<ArrayClass> popped = new_array((size_t)0);
+
+    // end one level after another until we get to the top level.  This is a
+    // loop, not a recursive call for the parent: there can be thousands of
+    // internal calls, and nothing checks the C++ stack here
+    RexxActivation *activation = this;
+    while (!activation->isTopLevelCall())
     {
-        exitFrom(resultObj);
-    }
-    else
-    {
-        // if we're the top level of the program, run the termination exit
-        if (isProgramLevelCall())
+        // (ending the blocks takes the trace indentation back with them: the
+        // activation keeps it for its traceback line, if the condition ends up
+        // as an error)
+        size_t indentation = activation->getIndent();
+        if (!activation->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
         {
-            activity->callTerminationExit(this);
+            return;
         }
-        ProtectedObject p(this);
+        activation->setIndent(indentation);
+
+        RexxActivation *caller = activation->parent;
+        // are we at the top level?  This is basically an
+        // exit instruction because there's nobody able to handle this.
+        if (caller == OREF_NULL)
+        {
+            activation->exitFrom(resultObj);
+            return;
+        }
+
+        // if we're the top level of the program, run the termination exit
+        if (activation->isProgramLevelCall())
+        {
+            activity->callTerminationExit(activation);
+        }
+        popped->append(activation);
+        popped->append(activation->code);
+        if (activation->contextObject != OREF_NULL)
+        {
+            popped->append(activation->contextObject);
+        }
+        if (activation->settings.messageName != OREF_NULL)
+        {
+            popped->append(activation->settings.messageName);
+        }
         // an INTERPRET hands the settings its code has changed (TRACE,
         // ADDRESS...) back to the code that runs it, as at its normal end
         // (bug #2215)
-        if (isInterpret())
+        if (activation->isInterpret())
         {
-            putSettings(parent->settings);
+            activation->putSettings(caller->settings);
         }
         // terminate the activation and remove from the stack
-        termination();
+        activation->termination();
         activity->popStackFrame(false);
         // the same for the parent: it goes on with its FINALLY clauses.  But
         // a new SYNTAX error is raised at the top level of the program as
@@ -2108,11 +2133,11 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
         // can catch it, and trap() runs their FINALLY clauses.  So is the
         // error that a HALT or NOMETHOD condition becomes when the caller
         // does not trap it
-        if (!(parent->isTopLevelCall() &&
-              (condition->strCompare(GlobalNames::SYNTAX) || parent->raiseBecomesError(condition, conditionobj))))
+        if (!(caller->isTopLevelCall() &&
+              (condition->strCompare(GlobalNames::SYNTAX) || caller->raiseBecomesError(condition, conditionobj))))
         {
-            indentation = parent->getIndent();
-            if (!parent->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
+            indentation = caller->getIndent();
+            if (!caller->leaveBlocks(OREF_NULL, FINALLY_RAISE_EXIT, raiseInfo))
             {
                 // the throw ends the frames that ran the RAISE: an error
                 // that it becomes later is still located at the RAISE, as
@@ -2121,13 +2146,16 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
                 {
                     raiseInfo->put(activity->currentLocation(), 7);
                 }
-                throw parent;
+                throw caller;
             }
-            parent->setIndent(indentation);
+            caller->setIndent(indentation);
         }
-        // propagate to the parent
-        parent->raiseExit(condition, rc, description, additional, resultObj, conditionobj, location);
+        // go on with the parent
+        activation = caller;
     }
+
+    // we are at the top level now: do the raise part there
+    activation->raise(condition, rc, description, additional, resultObj, conditionobj, location);
 }
 
 
