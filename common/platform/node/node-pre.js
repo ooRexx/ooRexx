@@ -235,17 +235,22 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
   // LINES()/CHARS() on STDIN: SysFile::hasData() asks ioctl(FIONREAD), which
   // Emscripten answers 0 (success) without writing the count, so the caller
   // saw whatever its variable held (LINES() was always 1).  Answer it for the
-  // host's fd 0: a regular file, the bytes left; a terminal, /dev/null or any
-  // other device, 0; a pipe or socket, Node cannot ask without reading, so
-  // the bytes are read ahead (this waits for the writer, where native ooRexx
-  // would answer 0 if it has not written yet) and served to the next reads.
+  // host's fd 0: a regular file, the bytes left; a terminal, 0; any other
+  // device (/dev/null, /dev/zero, NUL) does not know the request, as natively,
+  // and hasData() then reads a character; a pipe or socket, Node cannot ask
+  // without reading, so the bytes are read ahead (this waits for the writer,
+  // where native ooRexx would answer 0 if it has not written yet) and served
+  // to the next reads.
   var FIONREAD = 0x541B, stdinAhead = null, origIoctl = FS.ioctl, origRead = FS.read;
   function stdinAvailable(stream) {
     if (stdinAhead && stdinAhead.length) return stdinAhead.length;
     var st;
     try { st = fs.fstatSync(0); } catch (e) { return 0; }
     if (st.isFile()) return Math.max(0, st.size - stream.position);
-    if (!st.isFIFO() && !st.isSocket()) return 0;
+    if (st.isCharacterDevice() && !require('tty').isatty(0)) throw new FS.ErrnoError(ERRNO_CODES.ENOTTY);
+    // the mode itself: on Windows isFIFO() is false for a pipe too
+    var type = st.mode & 0xF000;
+    if (type !== 0x1000 && type !== 0xC000) return 0;       // S_IFIFO, S_IFSOCK
     var buf = Buffer.alloc(65536), n = 0;
     try { n = fs.readSync(0, buf, 0, buf.length, null); }
     catch (e) { if (e.code !== 'EAGAIN' && e.code !== 'EOF') throw e; }
