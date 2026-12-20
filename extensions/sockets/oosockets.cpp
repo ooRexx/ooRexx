@@ -22277,7 +22277,12 @@ static void RexxEntry oosocketsLoader(RexxThreadContext *)
 /*     container), so it is believed only if it gets an answer of the         */
 /*     loopback address too;                                                  */
 /*   - else a TCP connection to port 7, where only an answer counts           */
-/*     (connected or refused); silence there says nothing: "CANNOT".          */
+/*     (connected or refused); silence there says nothing: "CANNOT". A        */
+/*     firewall or a proxy on the way may answer for every address, so an     */
+/*     address that nobody has is asked too, the control (Rony, 20/12/2026):  */
+/*     if it is answered, no answer there is the host's: "CANNOT". Linux also */
+/*     says who sent an ICMP error: a router's "port unreachable", which      */
+/*     reads as a refusal, is never the host's.                               */
 /*----------------------------------------------------------------------------*/
 
 #ifdef _WIN32
@@ -22291,25 +22296,35 @@ static void RexxEntry oosocketsLoader(RexxThreadContext *)
   #endif
   #ifdef __linux__
     #include <dirent.h>
+    #include <linux/errqueue.h>
     #include <sys/syscall.h>
   #endif
 #endif
 
 static const int ECHO_EVERY_MS = 1000;      // between two echoes to an address
 static const size_t ECHO_TOKEN = 32;        // the data of an echo, ours only
+// Port 7: how long the control must stay silent after the host's answer, and
+// how often it is asked meanwhile. Once is not enough: Linux limits the ICMP
+// errors it sends to one machine to one a second, after the first six, and
+// the one for the host may have been that one (probes/reachable).
+static const int ECHO_CONTROL_MS = 1500;
+static const int ECHO_CONTROL_EVERY_MS = 400;
 
 enum EchoState
 {
     ECHO_ICMP,          // our own echoes
     ECHO_PING,          // the system's ping
     ECHO_TCP,           // connecting to port 7
+    ECHO_HEARD,         // port 7 answered: the host, if the control is silent
     ECHO_NO,            // there is no way to the address from here
     ECHO_CANNOT         // it could not be asked
 };
 
 // OOSOCKETS_TEST_ECHO, for the tests only: 1, as where a program may not send
 // an echo (ping); 2, and there is no ping (port 7); 3, and a ping that cannot
-// send (a program that always says no).
+// send (a program that always says no); 4, as 2, and this machine's addresses
+// are asked as another machine's, with a control; 5, as 4, on a network that
+// answers for every address (the control is the loopback address).
 static int echoTest()
 {
     return testMs("OOSOCKETS_TEST_ECHO");
@@ -22472,7 +22487,7 @@ static void winEchoThread(std::shared_ptr<WinEcho> w)
 static std::string pingPath(bool v6)
 {
     int test = echoTest();
-    if (test == 2)
+    if (test == 2 || test >= 4)
     {
         return "";
     }
@@ -22669,6 +22684,8 @@ struct EchoTo
     int err = 0;                            // ECHO_CANNOT: why
     sock_t fd = BAD_SOCKET;                 // ECHO_ICMP on Unix, ECHO_TCP
     Clock::time_point next;                 // ECHO_ICMP, ECHO_PING: the next one
+    Clock::time_point heard;                // ECHO_HEARD: since when
+    bool byOther = false;                   // ECHO_CANNOT: what answers is not the host
 #ifdef _WIN32
     std::shared_ptr<WinEcho> win;
 #else
@@ -22679,9 +22696,20 @@ struct EchoTo
     bool v6() const { return to.ss_family == AF_INET6; }
 };
 
+enum ControlState
+{
+    CONTROL_NONE,       // not begun
+    CONTROL_WAITS,      // silent so far
+    CONTROL_SILENT,     // nothing can come: there is no way there
+    CONTROL_ANSWERED    // what answers on port 7 is not the host
+};
+
 struct EchoRun
 {
     std::vector<EchoTo> all;
+    std::vector<EchoTo> control[2];         // IPv4's, IPv6's: port 7 of nobody's address
+    ControlState controls[2] = { CONTROL_NONE, CONTROL_NONE };
+    Clock::time_point controlNext[2];
     Clock::time_point deadline;
     char token[ECHO_TOKEN];
 #ifndef _WIN32
@@ -22721,6 +22749,13 @@ void EchoRun::end()
     {
         echoClose(a);
     }
+    for (std::vector<EchoTo> &family : control)
+    {
+        for (EchoTo &a : family)
+        {
+            echoClose(a);
+        }
+    }
 #ifndef _WIN32
     for (pid_t &p : check)
     {
@@ -22751,8 +22786,216 @@ static bool echoRefused(int e)
 #endif
 }
 
-// The last way: a connection to port 7. true: answered already.
-static bool echoTcp(EchoTo &a)
+// Whether an address is this machine's own: what answers there is this
+// machine, whatever is on the network.
+static bool echoOwn(const EchoTo &a)
+{
+    if (echoTest() >= 4)
+    {
+        return false;
+    }
+    if (a.v6())
+    {
+        const struct in6_addr &ip = ((const struct sockaddr_in6 *)&a.to)->sin6_addr;
+        if (IN6_IS_ADDR_LOOPBACK(&ip) || IN6_IS_ADDR_UNSPECIFIED(&ip))
+        {
+            return true;
+        }
+    }
+    else
+    {
+        unsigned long ip = ntohl(((const struct sockaddr_in *)&a.to)->sin_addr.s_addr);
+        if ((ip >> 24) == 127 || ip == 0)
+        {
+            return true;
+        }
+    }
+    std::string mine;
+    int port;
+    addressText((struct sockaddr *)&a.to, mine, port);
+    std::vector<Iface> interfaces;
+    int e = 0;
+    listInterfaces(interfaces, e);          // if it cannot: a control, the safe side
+    for (const Iface &i : interfaces)
+    {
+        for (const std::string &text : i.addresses)
+        {
+            if (text == mine)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+enum Port7
+{
+    PORT7_ANSWERED,     // connected, or refused
+    PORT7_WAITS,
+    PORT7_NOTHING,      // it cannot be made, or nobody answered
+    PORT7_ROUTER        // refused by another machine than the one asked
+};
+
+// What the error of a connection to port 7 says; the socket is closed.
+static Port7 echoPort7(EchoTo &a, int e)
+{
+    Port7 r = e == 0 ? PORT7_ANSWERED : PORT7_NOTHING;
+    if (echoRefused(e))
+    {
+        r = PORT7_ANSWERED;
+#ifdef __linux__
+        // An ICMP error says who sent it (the kernel keeps it for a
+        // connection being made, see IP_RECVERR; one that does not keeps
+        // nothing here, and the control remains).
+        char control[512];
+        char data[64];
+        struct iovec iov = { data, sizeof(data) };
+        struct msghdr m;
+        memset(&m, 0, sizeof(m));
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        m.msg_control = control;
+        m.msg_controllen = sizeof(control);
+        if (recvmsg(a.fd, &m, MSG_ERRQUEUE | MSG_DONTWAIT) >= 0)
+        {
+            for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+            {
+                bool v4 = c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVERR;
+                bool v6 = c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_RECVERR;
+                struct
+                {
+                    struct sock_extended_err err;
+                    struct sockaddr_in6 from;       // a sockaddr_in for IPv4
+                } got;
+                memset(&got, 0, sizeof(got));
+                if ((!v4 && !v6) || c->cmsg_len < CMSG_LEN(sizeof(got.err)))
+                {
+                    continue;
+                }
+                memcpy(&got, CMSG_DATA(c), std::min(sizeof(got), (size_t)(c->cmsg_len - CMSG_LEN(0))));
+                const struct sockaddr_in6 *to = (const struct sockaddr_in6 *)&a.to;
+                bool same = v4
+                    ? ((struct sockaddr_in *)&got.from)->sin_addr.s_addr
+                          == ((const struct sockaddr_in *)&a.to)->sin_addr.s_addr
+                    : memcmp(&got.from.sin6_addr, &to->sin6_addr, 16) == 0;
+                if ((got.err.ee_origin == SO_EE_ORIGIN_ICMP || got.err.ee_origin == SO_EE_ORIGIN_ICMP6) && !same)
+                {
+                    r = PORT7_ROUTER;
+                }
+            }
+        }
+#endif
+    }
+    echoClose(a);
+    return r;
+}
+
+// Begins a connection to port 7.
+static Port7 echoConnect(EchoTo &a)
+{
+    a.fd = socket(a.to.ss_family, SOCK_STREAM, IPPROTO_TCP);
+    if (a.fd == BAD_SOCKET)
+    {
+        return PORT7_NOTHING;
+    }
+    prepareSocket(a.fd);
+    setBlocking(a.fd, false);
+#ifdef __linux__
+    int on = 1;
+    setsockopt(a.fd, a.v6() ? IPPROTO_IPV6 : IPPROTO_IP, a.v6() ? IPV6_RECVERR : IP_RECVERR, &on, sizeof(on));
+#endif
+    struct sockaddr_storage to = a.to;
+    ((struct sockaddr_in *)&to)->sin_port = htons(7);       // the same place in a sockaddr_in6
+    int e = 0;
+    if (connect(a.fd, (struct sockaddr *)&to, a.len) != 0)
+    {
+        e = lastError();
+    }
+#ifdef _WIN32
+    bool waits = e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
+#else
+    bool waits = e == EINPROGRESS || e == EINTR;
+#endif
+    return waits ? PORT7_WAITS : echoPort7(a, e);
+}
+
+// How a connection that echoConnect began is now.
+static Port7 echoConnected(EchoTo &a)
+{
+    struct pollfd one;
+    one.fd = a.fd;
+    one.events = POLLOUT;
+    one.revents = 0;
+    if (pollsock(&one, 1, 0) <= 0 || one.revents == 0)
+    {
+        return PORT7_WAITS;
+    }
+    int e = 0;
+    socklen_type len = sizeof(e);
+    getsockopt(a.fd, SOL_SOCKET, SO_ERROR, (char *)&e, &len);
+    return echoPort7(a, e);
+}
+
+// The control of a family: port 7 of an address that the RFCs keep for
+// examples (5737, 3849), which nobody has. The first begins before the
+// host's connection, so that a firewall that answers for all answers it
+// first.
+static void controlAsk(EchoRun *run, int f)
+{
+    EchoTo c;
+    memset(&c.to, 0, sizeof(c.to));
+    bool own = echoTest() == 5;
+    if (f == 1)
+    {
+        struct sockaddr_in6 *to = (struct sockaddr_in6 *)&c.to;
+        to->sin6_family = AF_INET6;
+        inet_pton(AF_INET6, own ? "::1" : "2001:db8::1", &to->sin6_addr);
+        c.len = (socklen_type)sizeof(*to);
+    }
+    else
+    {
+        struct sockaddr_in *to = (struct sockaddr_in *)&c.to;
+        to->sin_family = AF_INET;
+        inet_pton(AF_INET, own ? "127.0.0.1" : "203.0.113.1", &to->sin_addr);
+        c.len = (socklen_type)sizeof(*to);
+    }
+    run->controlNext[f] = Clock::now() + std::chrono::milliseconds(ECHO_CONTROL_EVERY_MS);
+    Port7 r = echoConnect(c);
+    if (r == PORT7_WAITS)
+    {
+        run->control[f].push_back(c);
+        run->controls[f] = CONTROL_WAITS;
+    }
+    else if (r != PORT7_NOTHING)
+    {
+        run->controls[f] = CONTROL_ANSWERED;
+    }
+    else if (run->controls[f] == CONTROL_NONE)
+    {
+        run->controls[f] = CONTROL_SILENT;
+    }
+}
+
+// What has come for the controls of a family, if anything.
+static void controlLook(EchoRun *run, int f)
+{
+    for (EchoTo &c : run->control[f])
+    {
+        if (c.fd != BAD_SOCKET)
+        {
+            Port7 r = echoConnected(c);
+            if (r == PORT7_ANSWERED || r == PORT7_ROUTER)
+            {
+                run->controls[f] = CONTROL_ANSWERED;
+            }
+        }
+    }
+}
+
+// The last way: a connection to port 7. true: answered already, and by the
+// host for certain.
+static bool echoTcp(EchoRun *run, EchoTo &a)
 {
     echoClose(a);
     a.state = ECHO_CANNOT;
@@ -22761,35 +23004,23 @@ static bool echoTcp(EchoTo &a)
 #else
     a.err = EACCES;
 #endif
-    a.fd = socket(a.to.ss_family, SOCK_STREAM, IPPROTO_TCP);
-    if (a.fd == BAD_SOCKET)
+    bool own = echoOwn(a);
+    int f = a.v6() ? 1 : 0;
+    if (!own && run->controls[f] == CONTROL_NONE)
     {
-        return false;
+        controlAsk(run, f);
     }
-    prepareSocket(a.fd);
-    setBlocking(a.fd, false);
-    struct sockaddr_storage to = a.to;
-    ((struct sockaddr_in *)&to)->sin_port = htons(7);       // the same place in a sockaddr_in6
-    int e = 0;
-    if (connect(a.fd, (struct sockaddr *)&to, a.len) != 0)
-    {
-        e = lastError();
-    }
-    if (e == 0 || echoRefused(e))
+    Port7 r = echoConnect(a);
+    if (r == PORT7_ANSWERED && own)
     {
         return true;
     }
-#ifdef _WIN32
-    bool waits = e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
-#else
-    bool waits = e == EINPROGRESS || e == EINTR;
-#endif
-    if (waits)
+    if (r == PORT7_ANSWERED || r == PORT7_WAITS)
     {
-        a.state = ECHO_TCP;
-        return false;
+        a.state = r == PORT7_ANSWERED ? ECHO_HEARD : ECHO_TCP;
+        a.heard = Clock::now();
     }
-    echoClose(a);
+    a.byOther = r == PORT7_ROUTER;
     return false;
 }
 
@@ -22913,7 +23144,7 @@ static bool echoBegin(EchoRun *run, EchoTo &a)
 #ifdef _WIN32
     if (echoTest() != 0)
     {
-        return echoTcp(a);
+        return echoTcp(run, a);
     }
     a.win = std::make_shared<WinEcho>();
     a.win->to = a.to;
@@ -22926,7 +23157,7 @@ static bool echoBegin(EchoRun *run, EchoTo &a)
     }
     catch (...)
     {
-        return echoTcp(a);
+        return echoTcp(run, a);
     }
     return false;
 #else
@@ -22974,7 +23205,7 @@ static bool echoBegin(EchoRun *run, EchoTo &a)
             return false;
         }
     }
-    return echoTcp(a);
+    return echoTcp(run, a);
 #endif
 }
 
@@ -23031,7 +23262,6 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
         Clock::time_point now = Clock::now();
         bool over = now >= run->deadline;
         std::vector<struct pollfd> p;
-        std::vector<EchoTo *> who;
         bool busy = false;                  // an address may still answer
         bool children = false;
 #ifndef _WIN32
@@ -23074,7 +23304,7 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
                 {
                     a.state = ECHO_NO;
                 }
-                else if (cannot && echoTcp(a))
+                else if (cannot && echoTcp(run, a))
                 {
                     return statusResult(context, "YES");
                 }
@@ -23112,7 +23342,7 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
                 }
                 if (run->checked[f] == 2)
                 {
-                    if (echoTcp(a))         // this ping cannot send
+                    if (echoTcp(run, a))         // this ping cannot send
                     {
                         return statusResult(context, "YES");
                     }
@@ -23134,7 +23364,54 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
                 }
             }
 #endif
-            if (a.state == ECHO_ICMP || a.state == ECHO_PING || a.state == ECHO_TCP)
+            if (a.state == ECHO_TCP)
+            {
+                Port7 r = echoConnected(a);
+                if (r == PORT7_ANSWERED)
+                {
+                    if (echoOwn(a))
+                    {
+                        return statusResult(context, "YES");
+                    }
+                    a.state = ECHO_HEARD;
+                    a.heard = Clock::now();
+                }
+                else if (r != PORT7_WAITS)
+                {
+                    a.state = ECHO_CANNOT;  // silence, or a router's word
+                    a.byOther = r == PORT7_ROUTER;
+                }
+            }
+        }
+        // The controls after the hosts: what has come for a host is believed
+        // only if, by then, nothing has come for nobody.
+        for (int f = 0; f < 2; f++)
+        {
+            controlLook(run, f);
+            for (const EchoTo &a : run->all)
+            {
+                if (a.state == ECHO_HEARD && (a.v6() ? 1 : 0) == f && run->controls[f] == CONTROL_WAITS
+                    && now >= run->controlNext[f] && !over)
+                {
+                    controlAsk(run, f);
+                }
+            }
+        }
+        for (EchoTo &a : run->all)
+        {
+            ControlState control = run->controls[a.v6() ? 1 : 0];
+            if ((a.state == ECHO_TCP || a.state == ECHO_HEARD) && control == CONTROL_ANSWERED && !echoOwn(a))
+            {
+                echoClose(a);
+                a.state = ECHO_CANNOT;
+                a.byOther = true;
+            }
+            if (a.state == ECHO_HEARD
+                && (over || control == CONTROL_SILENT || now >= a.heard + std::chrono::milliseconds(ECHO_CONTROL_MS)))
+            {
+                return statusResult(context, "YES");
+            }
+            if (a.state != ECHO_NO && a.state != ECHO_CANNOT)
             {
                 busy = true;
             }
@@ -23145,7 +23422,20 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
                 one.events = a.state == ECHO_TCP ? POLLOUT : POLLIN;
                 one.revents = 0;
                 p.push_back(one);
-                who.push_back(&a);
+            }
+        }
+        for (const std::vector<EchoTo> &family : run->control)
+        {
+            for (const EchoTo &c : family)
+            {
+                if (c.fd != BAD_SOCKET)
+                {
+                    struct pollfd one;
+                    one.fd = c.fd;
+                    one.events = POLLOUT;
+                    one.revents = 0;
+                    p.push_back(one);
+                }
             }
         }
         if (over || !busy)
@@ -23164,7 +23454,9 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
 #else
                     int e = a.err != 0 ? a.err : EACCES;
 #endif
-                    return errorArray(context, "cannot send an echo here: " + errorText(e), errInfo(e).name, e,
+                    return errorArray(context, "cannot send an echo here: "
+                                      + (a.byOther ? "port 7's answers here come from the network, not from the host"
+                                                   : errorText(e)), errInfo(e).name, e,
                                       systemText(e), "SOCKET");
                 }
             }
@@ -23175,15 +23467,22 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
             return statusResult(context, "AGAIN");
         }
         Clock::time_point until = run->deadline < slice ? run->deadline : slice;
-#ifndef _WIN32
         for (EchoTo &a : run->all)
         {
-            if (a.state == ECHO_ICMP && a.next < until)
+            Clock::time_point then = until;
+            if (a.state == ECHO_HEARD)
             {
-                until = a.next;
+                then = std::min(a.heard + std::chrono::milliseconds(ECHO_CONTROL_MS),
+                                std::max(run->controlNext[a.v6() ? 1 : 0], now));
             }
-        }
+#ifndef _WIN32
+            else if (a.state == ECHO_ICMP)
+            {
+                then = a.next;
+            }
 #endif
+            until = then < until ? then : until;
+        }
         int ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count() + 1;
         if (children && ms > 5)
         {
@@ -23194,26 +23493,7 @@ RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             continue;
         }
-        if (pollsock(p.data(), (unsigned)p.size(), ms) <= 0)
-        {
-            continue;                       // a signal, or nothing yet
-        }
-        for (size_t i = 0; i < p.size(); i++)
-        {
-            if (p[i].revents == 0 || who[i]->state != ECHO_TCP)
-            {
-                continue;
-            }
-            int e = 0;
-            socklen_type len = sizeof(e);
-            getsockopt(p[i].fd, SOL_SOCKET, SO_ERROR, (char *)&e, &len);
-            if (e == 0 || echoRefused(e))
-            {
-                return statusResult(context, "YES");
-            }
-            echoClose(*who[i]);
-            who[i]->state = ECHO_CANNOT;    // silence, or a router's word
-        }
+        pollsock(p.data(), (unsigned)p.size(), ms);         // what came is looked at above
     }
 }
 

@@ -2206,7 +2206,7 @@ halted:
   select case r[1]
     when "OK" then return r[2]
     when "UNKNOWN" then
-      raise syntax 88.917 array("name", "must be an index of ."self~class~id"~options; found" name)
+      raise syntax 88.917 array("name", "must be an index of ."classShown(self)"~options; found" name)
     when "READONLY" then
       raise syntax 88.936 array(name)
     when "BOOLEAN" then
@@ -6800,15 +6800,14 @@ halted:
     drop echoes. All the addresses are asked at once, once a second. Where
     the program may not send an echo, the system's own ping does; where
     there is none that can, a TCP connection to port 7 is tried, and only its
-    answer counts (connected or refused: .true); without one, 48.3 "cannot
-    send an echo here". An unknown host: 48.3, as resolve. */
+    answer counts (connected or refused: .true), if nobody's address, asked
+    too, stays silent; otherwise 48.3 "cannot send an echo here". An unknown
+    host: 48.3, as resolve. */
 ::method isReachable class unguarded
   signal on halt name halted
   use strict arg host, timeout = 5
   if timeout == .nil then timeout = 5
-  timeout = checkTimeout(timeout, "Network~isReachable", "timeout")
-  if timeout = 0 then
-    raise syntax 88.917 array("timeout", "must be .nil or a number of seconds above 0; found" timeout)
+  timeout = checkTimeAbove0(timeout, "timeout")
   numeric digits 20
   started = .DateTime~new~fullDate
   echoes = .Echoes~new
@@ -6885,12 +6884,7 @@ halted:
 ::attribute nameServerTimeout set class unguarded
   expose serverTimeout
   use strict arg value
-  if value \== .nil then do
-    -- one rule for 0 and below (Rony, 10/12/2026)
-    if value~isA(.String), value~dataType("N"), value <= 0 then
-      raise syntax 88.917 array("nameServerTimeout", "must be .nil or a number of seconds above 0; found" value)
-    value = checkTimeout(value, "Network~nameServerTimeout=", "value")
-  end
+  if value \== .nil then value = checkTimeAbove0(value, "nameServerTimeout")
   serverTimeout = value
 
 /** nameServerAttempts: the rounds lookup makes of its name servers, each
@@ -9045,6 +9039,32 @@ halted:
     raise syntax 88.917 array(argumentName(who, what), "must be .nil or a number of seconds; found" value)
   if value < 0 then
     raise syntax 88.925 array(argumentName(who, what), value)
+  return value
+
+-- The name of a socket's class as the documentation writes it (a class's id
+-- is in capitals); of a program's own subclass, the one it comes from.
+::routine classShown
+  use arg socket
+  names = "TCPSocket TLSSocket UnixSocket TCPServerSocket TLSServerSocket UnixServerSocket UDPSocket" -
+          "UnixDatagramSocket MulticastSocket DTLSSocket DTLSServerSocket"
+  class = socket~class
+  loop while class \== .nil
+    do name over names~makeArray(" ")
+      if class == .context~package~findClass(name) then return name
+    end
+    class = class~superClass
+  end
+  return socket~class~id
+
+-- A time that cannot be 0 either: one rule for all that is not a number
+-- above 0 (Rony, 10 and 20/12/2026).
+::routine checkTimeAbove0
+  use arg value, what
+  ok = value~isA(.String)
+  if ok then ok = value~dataType("N")
+  if ok then ok = value > 0
+  if \ok then
+    raise syntax 88.917 array(what, "must be .nil or a number of seconds above 0; found" value)
   return value
 
 -- The name of the argument a check is about, for 88.9xx: what, or, when
