@@ -264,7 +264,24 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
     }
     return origIoctl(stream, cmd, arg);
   };
+  // On a Windows host SysGetKey() may read one or two characters typed ahead
+  // with its key (SysRexxUtilNode.cpp): they are the start of the next line,
+  // echoed now, as the console does
+  function keysAhead() {
+    var keys = globalThis.orxKeysAhead;
+    if (!keys || !keys.length || (stdinAhead && stdinAhead.length)) return;
+    var line = [];
+    while (keys.length) {
+      var key = keys.shift();
+      if (key === 13) { line.push(13, 10); break; }         // Enter
+      if (key === 8 || key === 127) line.pop();             // Backspace
+      else line.push(key);
+    }
+    stdinAhead = Buffer.from(line);
+    if (line.length) { try { fs.writeSync(1, stdinAhead); } catch (e) { } }
+  }
   FS.read = function(stream, buffer, offset, length, position) {
+    if (stream.nfd === 0 && position === undefined) keysAhead();
     if (stream.nfd === 0 && stdinAhead && stdinAhead.length && position === undefined) {
       var n = Math.min(length, stdinAhead.length);
       buffer.set(stdinAhead.subarray(0, n), offset);
