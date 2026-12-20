@@ -2375,6 +2375,19 @@ static bool noClientCertificate(const TlsOutcome &o);
 // A server that must have its clients' certificate (clientCertificate
 // "require") and got none.
 static const char *const NO_CLIENT_CERT = "the client sent no certificate";
+// The name and the number (OpenSSL's reason) of a peer that sent none, the
+// same with every TLS (Rony, 19/12/2026).
+static const char *const NO_PEER_CERT_NAME = "TLS_NO_PEER_CERTIFICATE";
+static const int NO_PEER_CERT_NUMBER = 199;
+
+static void noPeerCertificate(TrustError &t, bool client)
+{
+    t = TrustError();
+    t.set = true;
+    t.name = NO_PEER_CERT_NAME;
+    t.code = NO_PEER_CERT_NUMBER;
+    t.text = client ? NO_CLIENT_CERT : "the server sent no certificate";
+}
 // ALPN (TLSOptions~protocols): the client offered protocols, none of them
 // the server's; both ends say so.
 static const char *const NO_ALPN = "handshake failed: no application protocol in common";
@@ -2413,7 +2426,7 @@ static RexxArrayObject tlsIoResult(RexxMethodContext *context, const TlsOutcome 
                 // certificate (TLSOptions~clientCertificate)
                 if (noClientCertificate(o))
                 {
-                    return errorArray(context, std::string("handshake failed: ") + NO_CLIENT_CERT, "TLS",
+                    return errorArray(context, std::string("handshake failed: ") + NO_CLIENT_CERT, NO_PEER_CERT_NAME,
                                       (long long)ERR_GET_REASON(o.sslError), sslText(o.sslError));
                 }
                 TrustError t = o.trust;
@@ -2424,7 +2437,6 @@ static RexxArrayObject tlsIoResult(RexxMethodContext *context, const TlsOutcome 
                 }
                 if (t.set)
                 {
-                    t.name = "TLS";
                     t.text = "handshake failed: " + t.text;
                     return trustResult(context, t);
                 }
@@ -2432,7 +2444,6 @@ static RexxArrayObject tlsIoResult(RexxMethodContext *context, const TlsOutcome 
             if (o.handshaking && o.verifyResult != X509_V_OK && o.verifyResult != X509_V_ERR_APPLICATION_VERIFICATION)
             {
                 TrustError t = o.trust.set ? o.trust : opensslTrustError(o.verifyResult);
-                t.name = "TLS";
                 return trustResult(context, t);
             }
             return errorArray(context, (o.handshaking ? "handshake failed: " : "") + sslReason(o.sslError),
@@ -6293,9 +6304,7 @@ static int systemVerify(X509_STORE_CTX *store, PeerCheck *s, std::vector<std::st
     }
     if (chain.empty())
     {
-        s->trust.set = true;
-        s->trust.name = "X509_V_ERR";
-        s->trust.text = s->peerIsClient ? NO_CLIENT_CERT : "the server sent no certificate";
+        noPeerCertificate(s->trust, s->peerIsClient);
         X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
         return 0;
     }
@@ -7135,7 +7144,7 @@ static RexxArrayObject handshakeFailure(RexxMethodContext *context, PeerCheck *s
     }
     if (noClientCertificate(o))
     {
-        return errorArray(context, NO_CLIENT_CERT, "SSL_ERROR_SSL", (long long)ERR_GET_REASON(o.sslError),
+        return errorArray(context, NO_CLIENT_CERT, NO_PEER_CERT_NAME, (long long)ERR_GET_REASON(o.sslError),
                           sslText(o.sslError));
     }
     if (noAlpn(o))
@@ -8176,9 +8185,7 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
             }
             else if (st == SEC_E_OK)
             {
-                s->trust.set = true;
-                s->trust.name = "SEC_E_CERT_UNKNOWN";
-                s->trust.text = "the server sent no certificate";
+                noPeerCertificate(s->trust, false);
                 c->out += schRefusal(c, TLS1_ALERT_BAD_CERTIFICATE, tok);
                 c->failed = SEC_E_CERT_UNKNOWN;
                 continue;
@@ -8206,10 +8213,7 @@ static SchWant schHandshake(Sock *s, Sch *c, SchOutcome &o)
             }
             else if (c->clientCert == 2)
             {
-                s->trust.set = true;
-                s->trust.name = "SEC_E_NO_CREDENTIALS";
-                s->trust.code = (long long)(DWORD)SEC_E_NO_CREDENTIALS;
-                s->trust.text = NO_CLIENT_CERT;
+                noPeerCertificate(s->trust, true);
                 // certificate_required (116) is TLS 1.3's; before it (a
                 // flight of ours is left), and if Schannel does not make
                 // that one, handshake_failure
@@ -8249,9 +8253,7 @@ static SchWant schHeld(Sock *s, Sch *c)
     {
         c->held = false;
         s->trust = TrustError();
-        s->trust.set = true;
-        s->trust.name = "SEC_E_CERT_UNKNOWN";
-        s->trust.text = "the server sent no certificate";
+        noPeerCertificate(s->trust, false);
         c->out += schRefusal(c, TLS1_ALERT_BAD_CERTIFICATE, c->heldTok);
         c->failed = SEC_E_CERT_UNKNOWN;
         return SCH_DONE;
@@ -8558,7 +8560,6 @@ static RexxArrayObject schIoResult(RexxMethodContext *context, Sock *s, const Sc
     if (o.status == TLS_SSL_ERROR && o.handshaking && s->peerIsClient && s->trust.set)
     {
         TrustError t = s->trust;
-        t.name = "TLS";
         t.text = "handshake failed: " + t.text;
         return trustResult(context, t);
     }
@@ -17981,9 +17982,7 @@ static bool schDtlsCheck(DtlsConn *c, Sch *x)
     bool ok;
     if (leaf == nullptr)
     {
-        c->trust.set = true;
-        c->trust.name = "SEC_E_CERT_UNKNOWN";
-        c->trust.text = "the server sent no certificate";
+        noPeerCertificate(c->trust, false);
         ok = false;
     }
     else
@@ -18149,9 +18148,7 @@ static void schDtlsStep(DtlsEndpoint *ep, DtlsConn *c, std::string *d)
     {
         if (!x->checked)
         {
-            c->trust.set = true;
-            c->trust.name = "SEC_E_CERT_UNKNOWN";
-            c->trust.text = "the server sent no certificate";
+            noPeerCertificate(c->trust, false);
             schDtlsFail(ep, c, SEC_E_CERT_UNKNOWN);
             return;
         }
@@ -22263,6 +22260,975 @@ static void RexxEntry oosocketsLoader(RexxThreadContext *)
 #endif
 }
 
+/*----------------------------------------------------------------------------*/
+/* Is a host reachable? (P12, Network~isReachable; Rony, 18/12/2026)          */
+/*                                                                            */
+/* An ICMP echo to every address of the host at once, one a second, until one */
+/* of them answers or the time is over. Only the address's own echo reply     */
+/* counts, with what we sent in it: never an error of a router's on the way.  */
+/*                                                                            */
+/* How an echo is sent without administrator's rights (probes/raw):           */
+/*   - Windows: IcmpSendEcho2 and Icmp6SendEcho2;                             */
+/*   - a socket: SOCK_DGRAM of ICMP (macOS; Linux, if ping_group_range lets   */
+/*     the program), else SOCK_RAW (the administrator);                       */
+/*   - else the system's own ping, which is set-user-ID root or the like: its */
+/*     full path, a numeric address, no shell, and only its exit status is    */
+/*     read, 0 or not. It says "no" also when it cannot send (a small         */
+/*     container), so it is believed only if it gets an answer of the         */
+/*     loopback address too;                                                  */
+/*   - else a TCP connection to port 7, where only an answer counts           */
+/*     (connected or refused); silence there says nothing: "CANNOT".          */
+/*----------------------------------------------------------------------------*/
+
+#ifdef _WIN32
+  #include <icmpapi.h>
+#else
+  #include <sys/stat.h>
+  #include <sys/wait.h>
+  #include <signal.h>
+  #ifdef __APPLE__
+    #include <spawn.h>
+  #endif
+  #ifdef __linux__
+    #include <dirent.h>
+    #include <sys/syscall.h>
+  #endif
+#endif
+
+static const int ECHO_EVERY_MS = 1000;      // between two echoes to an address
+static const size_t ECHO_TOKEN = 32;        // the data of an echo, ours only
+
+enum EchoState
+{
+    ECHO_ICMP,          // our own echoes
+    ECHO_PING,          // the system's ping
+    ECHO_TCP,           // connecting to port 7
+    ECHO_NO,            // there is no way to the address from here
+    ECHO_CANNOT         // it could not be asked
+};
+
+// OOSOCKETS_TEST_ECHO, for the tests only: 1, as where a program may not send
+// an echo (ping); 2, and there is no ping (port 7); 3, and a ping that cannot
+// send (a program that always says no).
+static int echoTest()
+{
+    return testMs("OOSOCKETS_TEST_ECHO");
+}
+
+#ifdef _WIN32
+
+// One address's echoes, in a thread of its own: IcmpCloseHandle waits for an
+// echo under way (measured), and the program must not.
+struct WinEcho
+{
+    std::mutex mu;
+    struct sockaddr_storage to;
+    Clock::time_point deadline;
+    bool stop = false;
+    bool yes = false;
+    bool no = false;                        // no way there
+    bool cannot = false;
+};
+
+struct WinEchoSent
+{
+    HANDLE event;
+    std::vector<unsigned long long> reply;  // aligned
+};
+
+static const int WIN_ECHO_WAIT_MS = 10000;  // a late answer still counts
+
+static void winEchoThread(std::shared_ptr<WinEcho> w)
+{
+    bool v6 = w->to.ss_family == AF_INET6;
+    HANDLE h = v6 ? Icmp6CreateFile() : IcmpCreateFile();
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        std::lock_guard<std::mutex> guard(w->mu);
+        w->cannot = true;
+        return;
+    }
+    char data[ECHO_TOKEN];
+    memset(data, 'o', sizeof(data));
+    size_t size = (v6 ? sizeof(ICMPV6_ECHO_REPLY) : sizeof(ICMP_ECHO_REPLY)) + sizeof(data) + 8 + 64;
+    std::vector<std::unique_ptr<WinEchoSent>> sent;
+    Clock::time_point next = Clock::now();
+    bool yes = false, no = false, cannot = false;
+    for (;;)
+    {
+        {
+            std::lock_guard<std::mutex> guard(w->mu);
+            if (w->stop)
+            {
+                break;
+            }
+        }
+        Clock::time_point now = Clock::now();
+        if (now >= w->deadline)
+        {
+            break;
+        }
+        if (now >= next)
+        {
+            next = now + std::chrono::milliseconds(ECHO_EVERY_MS);
+            long long left = std::chrono::duration_cast<std::chrono::milliseconds>(w->deadline - now).count() + 1;
+            DWORD wait = (DWORD)(left < WIN_ECHO_WAIT_MS ? left : WIN_ECHO_WAIT_MS);
+            std::unique_ptr<WinEchoSent> one(new WinEchoSent);
+            one->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            one->reply.assign(size / 8 + 1, 0);
+            DWORD room = (DWORD)(one->reply.size() * 8);
+            DWORD rc;
+            if (v6)
+            {
+                struct sockaddr_in6 from;
+                memset(&from, 0, sizeof(from));
+                from.sin6_family = AF_INET6;
+                rc = Icmp6SendEcho2(h, one->event, nullptr, nullptr, &from, (struct sockaddr_in6 *)&w->to, data,
+                                    (WORD)sizeof(data), nullptr, one->reply.data(), room, wait);
+            }
+            else
+            {
+                rc = IcmpSendEcho2(h, one->event, nullptr, nullptr, ((struct sockaddr_in *)&w->to)->sin_addr.s_addr,
+                                   data, (WORD)sizeof(data), nullptr, one->reply.data(), room, wait);
+            }
+            DWORD e = GetLastError();
+            if (rc != 0 || e == ERROR_IO_PENDING)
+            {
+                if (rc != 0)
+                {
+                    SetEvent(one->event);
+                }
+                sent.push_back(std::move(one));
+            }
+            else
+            {
+                CloseHandle(one->event);
+                if (e == ERROR_ACCESS_DENIED)
+                {
+                    cannot = true;
+                }
+                else
+                {
+                    no = true;
+                }
+                break;
+            }
+        }
+        std::vector<HANDLE> events;
+        for (auto &one : sent)
+        {
+            events.push_back(one->event);
+        }
+        if (events.empty())
+        {
+            Sleep(20);
+            continue;
+        }
+        DWORD got = WaitForMultipleObjects((DWORD)events.size(), events.data(), FALSE, 50);
+        if (got >= WAIT_OBJECT_0 + events.size())
+        {
+            continue;
+        }
+        std::unique_ptr<WinEchoSent> &one = sent[got - WAIT_OBJECT_0];
+        DWORD room = (DWORD)(one->reply.size() * 8);
+        if (v6)
+        {
+            if (Icmp6ParseReplies(one->reply.data(), room) > 0)
+            {
+                ICMPV6_ECHO_REPLY *r = (ICMPV6_ECHO_REPLY *)one->reply.data();
+                yes = r->Status == IP_SUCCESS
+                      && memcmp(r->Address.sin6_addr, &((struct sockaddr_in6 *)&w->to)->sin6_addr, 16) == 0;
+            }
+        }
+        else if (IcmpParseReplies(one->reply.data(), room) > 0)
+        {
+            ICMP_ECHO_REPLY *r = (ICMP_ECHO_REPLY *)one->reply.data();
+            yes = r->Status == IP_SUCCESS && r->Address == ((struct sockaddr_in *)&w->to)->sin_addr.s_addr;
+        }
+        CloseHandle(one->event);
+        sent.erase(sent.begin() + (got - WAIT_OBJECT_0));
+        if (yes)
+        {
+            break;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(w->mu);
+        w->yes = yes;
+        w->no = no;
+        w->cannot = cannot;
+    }
+    IcmpCloseHandle(h);                     // waits for what is under way
+    for (auto &one : sent)
+    {
+        CloseHandle(one->event);
+    }
+}
+
+#else
+
+// The system's ping for a family, or "": a file of root's that nobody else
+// may write.
+static std::string pingPath(bool v6)
+{
+    int test = echoTest();
+    if (test == 2)
+    {
+        return "";
+    }
+    static const char *const v4[] = { "/sbin/ping", "/usr/sbin/ping", "/bin/ping", "/usr/bin/ping", nullptr };
+    static const char *const v6s[] = { "/sbin/ping6", "/usr/sbin/ping6", "/bin/ping6", "/usr/bin/ping6", nullptr };
+    static const char *const no[] = { "/bin/false", "/usr/bin/false", nullptr };
+    for (int round = 0; round < 2; round++)
+    {
+        // ping6, and where there is none a ping that does both
+        if (round == 0 && !v6 && test != 3)
+        {
+            continue;
+        }
+        for (const char *const *p = test == 3 ? no : round == 0 ? v6s : v4; *p != nullptr; p++)
+        {
+            struct stat st;
+            if (stat(*p, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && (st.st_mode & (S_IWGRP | S_IWOTH)) == 0
+                && access(*p, X_OK) == 0)
+            {
+                return *p;
+            }
+        }
+    }
+    return "";
+}
+
+// One echo of the system's ping to a numeric address, in a child of its
+// own: -1 if it cannot be started. It inherits no file or socket of the
+// program's, and only PATH and LC_ALL as its environment; in a process group
+// of its own, a Ctrl-C of the terminal's is for the program alone, which
+// ends the child.
+static pid_t pingStart(const std::string &path, const std::string &address, bool v6)
+{
+    (void)v6;
+    std::vector<std::string> args;
+    args.push_back(path.substr(path.rfind('/') + 1));
+#if defined(__sun)
+    args.push_back("-n");
+    if (v6)
+    {
+        args.push_back("-A");
+        args.push_back("inet6");
+    }
+    args.push_back(address);
+    args.push_back("10");
+#else
+    // busybox's knows no -n, which the others need: no reverse lookup
+    char real[PATH_MAX];
+    std::string is = realpath(path.c_str(), real) != nullptr ? real : path;
+    if (is.substr(is.rfind('/') + 1) != "busybox")
+    {
+        args.push_back("-n");
+    }
+    args.push_back("-c");
+    args.push_back("1");
+    args.push_back(address);
+#endif
+    std::vector<char *> argv;
+    for (std::string &a : args)
+    {
+        argv.push_back(&a[0]);
+    }
+    argv.push_back(nullptr);
+    char env1[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+    char env2[] = "LC_ALL=C";
+    char *envp[] = { env1, env2, nullptr };
+#ifdef __APPLE__
+    posix_spawn_file_actions_t files;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_init(&attr);
+    sigset_t none, all;
+    sigemptyset(&none);
+    sigfillset(&all);
+    posix_spawnattr_setsigmask(&attr, &none);
+    posix_spawnattr_setsigdefault(&attr, &all);
+    posix_spawnattr_setpgroup(&attr, 0);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK
+                                    | POSIX_SPAWN_SETSIGDEF);
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, path.c_str(), &files, &attr, argv.data(), envp);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&files);
+    return rc == 0 ? pid : -1;
+#else
+  #ifdef __linux__
+    int top = 1024;                         // where there is no close_range
+    if (DIR *d = opendir("/proc/self/fd"))
+    {
+        while (struct dirent *e = readdir(d))
+        {
+            top = std::max(top, atoi(e->d_name));
+        }
+        closedir(d);
+    }
+  #endif
+    // all signals held, so that none of the program's handlers runs in the
+    // child; there, from here to execve, only what is safe after a fork of a
+    // program with threads
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        setpgid(0, 0);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_DFL;
+        for (int i = 1; i < 32; i++)
+        {
+            sigaction(i, &sa, nullptr);
+        }
+        int in = open("/dev/null", O_RDWR);
+        if (in < 0 || dup2(in, 0) < 0 || dup2(in, 1) < 0 || dup2(in, 2) < 0)
+        {
+            _exit(127);
+        }
+  #ifdef __linux__
+    #ifdef SYS_close_range
+        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+    #endif
+        {
+            for (int fd = 3; fd <= top; fd++)
+            {
+                close(fd);
+            }
+        }
+  #else
+        closefrom(3);
+  #endif
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        execve(path.c_str(), argv.data(), envp);
+        _exit(127);
+    }
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    return pid;
+#endif
+}
+
+// A child's end: 0 it still runs, 1 it got an answer, 2 it did not (or
+// nobody knows).
+static int pingEnded(pid_t pid)
+{
+    int status = 0;
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR))
+    {
+        return 0;
+    }
+    return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 1 : 2;
+}
+
+// Ends a child and waits for it, so that no zombie is left.
+static void pingStop(pid_t pid)
+{
+    auto wait = [pid]()
+    {
+        int status;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        {
+        }
+    };
+    if (kill(pid, SIGKILL) == 0 || errno == ESRCH)
+    {
+        wait();
+        return;
+    }
+    // it may not be killed (its user is another): it ends by itself, soon
+    keepLibraryLoaded();
+    try
+    {
+        std::thread(wait).detach();
+    }
+    catch (...)
+    {
+    }
+}
+
+#endif
+
+// An address asked.
+struct EchoTo
+{
+    struct sockaddr_storage to;
+    socklen_type len = 0;
+    std::string text;
+    EchoState state = ECHO_CANNOT;
+    int err = 0;                            // ECHO_CANNOT: why
+    sock_t fd = BAD_SOCKET;                 // ECHO_ICMP on Unix, ECHO_TCP
+    Clock::time_point next;                 // ECHO_ICMP, ECHO_PING: the next one
+#ifdef _WIN32
+    std::shared_ptr<WinEcho> win;
+#else
+    unsigned short id = 0;
+    unsigned short seq = 0;
+    std::vector<pid_t> pings;
+#endif
+    bool v6() const { return to.ss_family == AF_INET6; }
+};
+
+struct EchoRun
+{
+    std::vector<EchoTo> all;
+    Clock::time_point deadline;
+    char token[ECHO_TOKEN];
+#ifndef _WIN32
+    std::string ping[2];                    // IPv4's, IPv6's
+    pid_t check[2] = { -1, -1 };            // an echo to the loopback address
+    int checked[2] = { 0, 0 };              // 1 it answered, 2 it did not
+#endif
+    ~EchoRun() { end(); }
+    void end();
+};
+
+static void echoClose(EchoTo &a)
+{
+    if (a.fd != BAD_SOCKET)
+    {
+        closesock(a.fd);
+        a.fd = BAD_SOCKET;
+    }
+#ifdef _WIN32
+    if (a.win)
+    {
+        std::lock_guard<std::mutex> guard(a.win->mu);
+        a.win->stop = true;
+    }
+#else
+    for (pid_t p : a.pings)
+    {
+        pingStop(p);
+    }
+    a.pings.clear();
+#endif
+}
+
+void EchoRun::end()
+{
+    for (EchoTo &a : all)
+    {
+        echoClose(a);
+    }
+#ifndef _WIN32
+    for (pid_t &p : check)
+    {
+        if (p > 0)
+        {
+            pingStop(p);
+        }
+        p = -1;
+    }
+#endif
+}
+
+static bool echoNoWay(int e)
+{
+#ifdef _WIN32
+    return e == WSAENETUNREACH || e == WSAEHOSTUNREACH || e == WSAEADDRNOTAVAIL || e == WSAEAFNOSUPPORT;
+#else
+    return e == ENETUNREACH || e == EHOSTUNREACH || e == EADDRNOTAVAIL || e == EAFNOSUPPORT;
+#endif
+}
+
+static bool echoRefused(int e)
+{
+#ifdef _WIN32
+    return e == WSAECONNREFUSED;
+#else
+    return e == ECONNREFUSED;
+#endif
+}
+
+// The last way: a connection to port 7. true: answered already.
+static bool echoTcp(EchoTo &a)
+{
+    echoClose(a);
+    a.state = ECHO_CANNOT;
+#ifdef _WIN32
+    a.err = WSAEACCES;
+#else
+    a.err = EACCES;
+#endif
+    a.fd = socket(a.to.ss_family, SOCK_STREAM, IPPROTO_TCP);
+    if (a.fd == BAD_SOCKET)
+    {
+        return false;
+    }
+    prepareSocket(a.fd);
+    setBlocking(a.fd, false);
+    struct sockaddr_storage to = a.to;
+    ((struct sockaddr_in *)&to)->sin_port = htons(7);       // the same place in a sockaddr_in6
+    int e = 0;
+    if (connect(a.fd, (struct sockaddr *)&to, a.len) != 0)
+    {
+        e = lastError();
+    }
+    if (e == 0 || echoRefused(e))
+    {
+        return true;
+    }
+#ifdef _WIN32
+    bool waits = e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
+#else
+    bool waits = e == EINPROGRESS || e == EINTR;
+#endif
+    if (waits)
+    {
+        a.state = ECHO_TCP;
+        return false;
+    }
+    echoClose(a);
+    return false;
+}
+
+#ifndef _WIN32
+
+static unsigned short echoChecksum(const unsigned char *p, size_t n)
+{
+    unsigned long sum = 0;
+    for (size_t i = 0; i + 1 < n; i += 2)
+    {
+        sum += (unsigned long)(p[i] << 8 | p[i + 1]);
+    }
+    while (sum >> 16)
+    {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    return (unsigned short)~sum;
+}
+
+// Our own echo. An error of the way's passes (another goes in a second); one
+// that says that the program may not is the address's.
+static void echoSend(EchoRun *run, EchoTo &a)
+{
+    unsigned char p[8 + ECHO_TOKEN];
+    memset(p, 0, 8);
+    p[0] = a.v6() ? 128 : 8;
+    p[4] = (unsigned char)(a.id >> 8);
+    p[5] = (unsigned char)a.id;
+    a.seq++;
+    p[6] = (unsigned char)(a.seq >> 8);
+    p[7] = (unsigned char)a.seq;
+    memcpy(p + 8, run->token, ECHO_TOKEN);
+    if (!a.v6())                            // ICMPv6's: the system's
+    {
+        unsigned short sum = echoChecksum(p, sizeof(p));
+        p[2] = (unsigned char)(sum >> 8);
+        p[3] = (unsigned char)sum;
+    }
+    if (sendto(a.fd, (const char *)p, sizeof(p), SEND_FLAGS, (struct sockaddr *)&a.to, a.len) < 0)
+    {
+        int e = lastError();
+        if (e == EACCES || e == EPERM)
+        {
+            echoClose(a);
+            a.state = ECHO_CANNOT;
+            a.err = e;
+        }
+    }
+}
+
+// What has arrived: true, the address's answer to an echo of ours.
+static bool echoReceive(EchoRun *run, EchoTo &a)
+{
+    unsigned char buf[2048];
+    for (int i = 0; i < 1000; i++)
+    {
+        struct sockaddr_storage from;
+        socklen_type len = sizeof(from);
+        memset(&from, 0, sizeof(from));
+        long n = (long)recvfrom(a.fd, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &len);
+        if (n < 0)
+        {
+            if (interrupted(lastError()))
+            {
+                continue;
+            }
+            return false;
+        }
+        const unsigned char *p = buf;
+        // IPv4: a raw socket, and macOS's other one, give the IP header
+        // (an ICMP echo's first byte, 0 or 8, cannot be its)
+        if (!a.v6() && n >= 20 && (p[0] >> 4) == 4)
+        {
+            long header = (p[0] & 15) * 4;
+            if (n < header)
+            {
+                continue;
+            }
+            p += header;
+            n -= header;
+        }
+        if (n < (long)(8 + ECHO_TOKEN) || p[0] != (a.v6() ? 129 : 0) || p[1] != 0 || from.ss_family != a.to.ss_family)
+        {
+            continue;
+        }
+        bool same = a.v6()
+            ? memcmp(&((struct sockaddr_in6 *)&from)->sin6_addr, &((struct sockaddr_in6 *)&a.to)->sin6_addr, 16) == 0
+            : ((struct sockaddr_in *)&from)->sin_addr.s_addr == ((struct sockaddr_in *)&a.to)->sin_addr.s_addr;
+        // The id is not looked at: Linux puts its own in it. The data, which
+        // is random, and the sequence number say that the echo was ours.
+        unsigned seq = (unsigned)(p[6] << 8 | p[7]);
+        if (same && seq >= 1 && seq <= a.seq && memcmp(p + 8, run->token, ECHO_TOKEN) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the system knows a way to the address (a UDP socket connected:
+// nothing is sent).
+static bool echoHasWay(const EchoTo &a)
+{
+    sock_t fd = socket(a.to.ss_family, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd == BAD_SOCKET)
+    {
+        return !echoNoWay(lastError());
+    }
+    struct sockaddr_storage to = a.to;
+    ((struct sockaddr_in *)&to)->sin_port = htons(7);
+    bool way = connect(fd, (struct sockaddr *)&to, a.len) == 0 || !echoNoWay(lastError());
+    closesock(fd);
+    return way;
+}
+#endif
+
+// The first way that an address can be asked. true: answered already.
+static bool echoBegin(EchoRun *run, EchoTo &a)
+{
+    a.next = Clock::now();
+#ifdef _WIN32
+    if (echoTest() != 0)
+    {
+        return echoTcp(a);
+    }
+    a.win = std::make_shared<WinEcho>();
+    a.win->to = a.to;
+    a.win->deadline = run->deadline;
+    a.state = ECHO_ICMP;
+    keepLibraryLoaded();
+    try
+    {
+        std::thread(winEchoThread, a.win).detach();
+    }
+    catch (...)
+    {
+        return echoTcp(a);
+    }
+    return false;
+#else
+    if (!echoHasWay(a))
+    {
+        a.state = ECHO_NO;
+        return false;
+    }
+    if (echoTest() == 0)
+    {
+        int protocol = a.v6() ? (int)IPPROTO_ICMPV6 : (int)IPPROTO_ICMP;
+  #if defined(__linux__) || defined(__APPLE__)
+        a.fd = socket(a.to.ss_family, SOCK_DGRAM, protocol);
+  #endif
+        if (a.fd == BAD_SOCKET)
+        {
+            a.fd = socket(a.to.ss_family, SOCK_RAW, protocol);
+        }
+        if (a.fd != BAD_SOCKET)
+        {
+            prepareSocket(a.fd);
+            setBlocking(a.fd, false);
+            a.state = ECHO_ICMP;
+            return false;
+        }
+    }
+    int f = a.v6() ? 1 : 0;
+    if (run->ping[f].empty())
+    {
+        run->ping[f] = pingPath(a.v6());
+    }
+    if (!run->ping[f].empty() && run->checked[f] != 2)
+    {
+        if (run->check[f] <= 0 && run->checked[f] == 0)
+        {
+            run->check[f] = pingStart(run->ping[f], a.v6() ? "::1" : "127.0.0.1", a.v6());
+            if (run->check[f] <= 0)
+            {
+                run->checked[f] = 2;
+            }
+        }
+        if (run->checked[f] != 2)
+        {
+            a.state = ECHO_PING;
+            return false;
+        }
+    }
+    return echoTcp(a);
+#endif
+}
+
+// nStart(addresses, timeout): the echoes begin. "OK", or an error.
+RexxMethod2(RexxArrayObject, echo_start, RexxArrayObject, addresses, double, timeout)
+{
+    std::unique_ptr<EchoRun> run(new EchoRun);
+    run->deadline = deadlineFrom(timeout);
+    std::random_device random;
+    for (size_t i = 0; i < ECHO_TOKEN; i++)
+    {
+        run->token[i] = (char)random();
+    }
+    size_t n = context->ArrayItems(addresses);
+    for (size_t i = 1; i <= n; i++)
+    {
+        EchoTo a;
+        a.text = context->ObjectToStringValue(context->ArrayAt(addresses, i));
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_flags = AI_NUMERICHOST;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *ai = nullptr;
+        if (getaddrinfo(a.text.c_str(), nullptr, &hints, &ai) != 0 || ai == nullptr)
+        {
+            continue;                       // resolve gave it: it is one
+        }
+        memset(&a.to, 0, sizeof(a.to));
+        memcpy(&a.to, ai->ai_addr, ai->ai_addrlen);
+        a.len = (socklen_type)ai->ai_addrlen;
+        freeaddrinfo(ai);
+#ifndef _WIN32
+        a.id = (unsigned short)random();
+#endif
+        run->all.push_back(a);
+    }
+    context->SetObjectVariable("CSELF", context->NewPointer(run.release()));
+    return statusResult(context, "OK");
+}
+
+// nWait(): up to a slice of the wait. "YES", an address has answered; "NO",
+// none has and the time is over (or there is no way to any); "AGAIN"; an
+// error, when none has and some could not be asked.
+RexxMethod1(RexxArrayObject, echo_wait, CSELF, cself)
+{
+    EchoRun *run = (EchoRun *)cself;
+    if (run == nullptr)
+    {
+        return closedResult(context);
+    }
+    Clock::time_point slice = Clock::now() + std::chrono::milliseconds(SLICE_MS);
+    for (;;)
+    {
+        Clock::time_point now = Clock::now();
+        bool over = now >= run->deadline;
+        std::vector<struct pollfd> p;
+        std::vector<EchoTo *> who;
+        bool busy = false;                  // an address may still answer
+        bool children = false;
+#ifndef _WIN32
+        for (int f = 0; f < 2; f++)
+        {
+            if (run->check[f] > 0)
+            {
+                int ended = pingEnded(run->check[f]);
+                if (ended != 0)
+                {
+                    run->check[f] = -1;
+                    run->checked[f] = ended;
+                }
+            }
+        }
+#endif
+        for (EchoTo &a : run->all)
+        {
+            if (a.state == ECHO_CANNOT && a.err == 0)       // not begun
+            {
+                if (echoBegin(run, a))
+                {
+                    return statusResult(context, "YES");
+                }
+            }
+            if (a.state == ECHO_ICMP)
+            {
+#ifdef _WIN32
+                bool no, cannot;
+                {
+                    std::lock_guard<std::mutex> guard(a.win->mu);
+                    if (a.win->yes)
+                    {
+                        return statusResult(context, "YES");
+                    }
+                    no = a.win->no;
+                    cannot = a.win->cannot;
+                }
+                if (no)
+                {
+                    a.state = ECHO_NO;
+                }
+                else if (cannot && echoTcp(a))
+                {
+                    return statusResult(context, "YES");
+                }
+                children = true;            // a short wait: nothing to poll
+#else
+                if (echoReceive(run, a))
+                {
+                    return statusResult(context, "YES");
+                }
+                if (now >= a.next && !over)
+                {
+                    a.next = now + std::chrono::milliseconds(ECHO_EVERY_MS);
+                    echoSend(run, a);
+                }
+#endif
+            }
+#ifndef _WIN32
+            if (a.state == ECHO_PING)
+            {
+                int f = a.v6() ? 1 : 0;
+                for (size_t i = 0; i < a.pings.size(); )
+                {
+                    int ended = pingEnded(a.pings[i]);
+                    if (ended == 1)
+                    {
+                        a.pings.erase(a.pings.begin() + i);
+                        return statusResult(context, "YES");
+                    }
+                    if (ended == 2)
+                    {
+                        a.pings.erase(a.pings.begin() + i);
+                        continue;
+                    }
+                    i++;
+                }
+                if (run->checked[f] == 2)
+                {
+                    if (echoTcp(a))         // this ping cannot send
+                    {
+                        return statusResult(context, "YES");
+                    }
+                }
+                else
+                {
+                    children = true;
+                    // at most three at once, each of which waits for some
+                    // ten seconds: a late answer counts too
+                    if (now >= a.next && !over && a.pings.size() < 3)
+                    {
+                        a.next = now + std::chrono::milliseconds(ECHO_EVERY_MS);
+                        pid_t child = pingStart(run->ping[f], a.text, a.v6());
+                        if (child > 0)
+                        {
+                            a.pings.push_back(child);
+                        }
+                    }
+                }
+            }
+#endif
+            if (a.state == ECHO_ICMP || a.state == ECHO_PING || a.state == ECHO_TCP)
+            {
+                busy = true;
+            }
+            if (a.fd != BAD_SOCKET)
+            {
+                struct pollfd one;
+                one.fd = a.fd;
+                one.events = a.state == ECHO_TCP ? POLLOUT : POLLIN;
+                one.revents = 0;
+                p.push_back(one);
+                who.push_back(&a);
+            }
+        }
+        if (over || !busy)
+        {
+            // Nobody answered: "no" only if every address was asked.
+            for (EchoTo &a : run->all)
+            {
+                bool unknown = a.state == ECHO_CANNOT || a.state == ECHO_TCP;
+#ifndef _WIN32
+                unknown = unknown || (a.state == ECHO_PING && run->checked[a.v6() ? 1 : 0] != 1);
+#endif
+                if (unknown)
+                {
+#ifdef _WIN32
+                    int e = a.err != 0 ? a.err : WSAEACCES;
+#else
+                    int e = a.err != 0 ? a.err : EACCES;
+#endif
+                    return errorArray(context, "cannot send an echo here: " + errorText(e), errInfo(e).name, e,
+                                      systemText(e), "SOCKET");
+                }
+            }
+            return statusResult(context, "NO");
+        }
+        if (now >= slice)
+        {
+            return statusResult(context, "AGAIN");
+        }
+        Clock::time_point until = run->deadline < slice ? run->deadline : slice;
+#ifndef _WIN32
+        for (EchoTo &a : run->all)
+        {
+            if (a.state == ECHO_ICMP && a.next < until)
+            {
+                until = a.next;
+            }
+        }
+#endif
+        int ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count() + 1;
+        if (children && ms > 5)
+        {
+            ms = 5;                         // a child's end, a thread's word
+        }
+        if (p.empty())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            continue;
+        }
+        if (pollsock(p.data(), (unsigned)p.size(), ms) <= 0)
+        {
+            continue;                       // a signal, or nothing yet
+        }
+        for (size_t i = 0; i < p.size(); i++)
+        {
+            if (p[i].revents == 0 || who[i]->state != ECHO_TCP)
+            {
+                continue;
+            }
+            int e = 0;
+            socklen_type len = sizeof(e);
+            getsockopt(p[i].fd, SOL_SOCKET, SO_ERROR, (char *)&e, &len);
+            if (e == 0 || echoRefused(e))
+            {
+                return statusResult(context, "YES");
+            }
+            echoClose(*who[i]);
+            who[i]->state = ECHO_CANNOT;    // silence, or a router's word
+        }
+    }
+}
+
+// nEnd: the echoes end, and their sockets and children with them.
+RexxMethod1(int, echo_end, CSELF, cself)
+{
+    EchoRun *run = (EchoRun *)cself;
+    if (run != nullptr)
+    {
+        context->SetObjectVariable("CSELF", context->NewPointer(nullptr));
+        delete run;
+    }
+    return 0;
+}
+
 static RexxMethodEntry oosockets_methods[] =
 {
     REXX_METHOD(socket_connect,  socket_connect),
@@ -22312,6 +23278,9 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(tls_openssl_version, tls_openssl_version),
     REXX_METHOD(socket_resolve,  socket_resolve),
     REXX_METHOD(sockets_poll,    sockets_poll),
+    REXX_METHOD(echo_start,      echo_start),
+    REXX_METHOD(echo_wait,       echo_wait),
+    REXX_METHOD(echo_end,        echo_end),
     REXX_METHOD(sock_close,      sock_close),
     REXX_METHOD(sock_free,       sock_free),
     REXX_METHOD(sock_address,    sock_address),
