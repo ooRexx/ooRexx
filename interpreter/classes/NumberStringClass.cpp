@@ -253,6 +253,14 @@ bool NumberString::hasSignificantDecimals(wholenumber_t digits)
         return false;
     }
 
+    // if all of the digits are decimals (and there can be many zeros between
+    // the period and the first of them), the first digit is a non-zero decimal,
+    // unless the number is zero
+    if (digitsCount + numberExponent <= 0)
+    {
+        return !isZero();
+    }
+
     // the first digit to check
     const char *tempPtr = numberDigits + digitsCount + numberExponent;
     wholenumber_t checkLength = -numberExponent;
