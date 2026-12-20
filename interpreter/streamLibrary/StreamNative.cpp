@@ -2462,8 +2462,11 @@ const char *StreamInfo::streamOpen(const char *options)
 
     if (read_only)
     {
-        // the stream must exist if opened for READ only
-        if (!SysFileSystem::fileExists(qualified_name))
+        // the stream must exist if opened for READ only.  The open below never
+        // creates it, so it fails if there is nothing with this name; asking
+        // first whether this is a file would refuse devices and FIFOs.
+        // Only a directory needs a check here.
+        if (SysFileSystem::isDirectory(qualified_name))
         {
             char work[32];
             snprintf(work, sizeof(work), "ERROR:%d", HOST_ERRNO(ENOENT));
@@ -2497,7 +2500,8 @@ const char *StreamInfo::streamOpen(const char *options)
         // if this is some sort of device, it might be output only (i.e., a
         // printer).  Try opening again write only
         // bug 3274050 : no longer limited to device, a regular file can have write-only permissions
-        if (write_only || fileInfo.isDevice())
+        // (never if opened for READ only: this would create the stream)
+        if (write_only || (fileInfo.isDevice() && !read_only))
         {
             if (!open(WR_CREAT, RX_S_IWRITE, shared))
             {
