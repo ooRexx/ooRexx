@@ -297,8 +297,8 @@ return 0
 
   if slashes == 1 then do
     parse var dateStr nMM '/' nDD .
-    nMM = nMM~strip~strip( , '0')
-    nDD = nDD~strip~strip( , '0')
+    nMM = noLeadingZeros(nMM)
+    nDD = noLeadingZeros(nDD)
 
     if \ nMM~dataType('W') | \ nDD~dataType('W') then return self~invalid(userStr, dt)
     if nMM < 1 | nMM > 12 then return self~invalid(userStr, dt)
@@ -306,9 +306,9 @@ return 0
   end
   else if slashes == 2 then do
     parse var dateStr nMM '/' nDD '/' nYY .
-    nMM = nMM~strip~strip( , '0')
-    nDD = nDD~strip~strip( , '0')
-    nYY = nYY~strip~strip( , '0')
+    nMM = noLeadingZeros(nMM)
+    nDD = noLeadingZeros(nDD)
+    nYY = noLeadingZeros(nYY)
 
     if \ nMM~dataType('W') | \ nDD~dataType('W') | \ nYY~dataType('W') then return self~invalid(userStr, dt)
     if nMM < 1 | nMM > 12 then return self~invalid(userStr, dt)
@@ -318,8 +318,8 @@ return 0
 
   if colons == 1 then do
     parse var timeStr nHH ':' nMin .
-    nHH = nHH~strip~strip( , '0')
-    nMin = nMin~strip~strip( , '0')
+    nHH = noLeadingZeros(nHH)
+    nMin = noLeadingZeros(nMin)
 
     if \ nHH~dataType('W') | \ nMin~dataType('W') then return self~invalid(userStr, dt)
     if nHH < 0 | nHH > 23 then return self~invalid(userStr, dt)
@@ -327,9 +327,9 @@ return 0
   end
   else if colons == 2 then do
     parse var timeStr nHH ':' nMin ':' nSS .
-    nHH = nHH~strip~strip( , '0')
-    nMin = nMin~strip~strip( , '0')
-    nSS = nSS~strip~strip( , '0')
+    nHH = noLeadingZeros(nHH)
+    nMin = noLeadingZeros(nMin)
+    nSS = noLeadingZeros(nSS)
 
     if \ nHH~dataType('W') | \ nMin~dataType('W') | \ nSS~dataType('W') then return self~invalid(userStr, dt)
     if nHH < 0 | nHH > 23 then return self~invalid(userStr, dt)
@@ -644,3 +644,20 @@ return 0
   "      year. I.e.  6/5/11 is not valid for June 5th 2011."                      || .endOfLine || -
   ""                                                                              || .endOfLine
   return txt
+
+
+/** noLeadingZeros()
+ *
+ * Strips blanks and leading zeros from a number the user typed, keeping a lone
+ * 0 when the number is all zeros ("00" becomes "0", "2020" stays "2020").  An
+ * empty string is returned unchanged, so that it is still found invalid.
+ */
+::routine noLeadingZeros
+  use strict arg n
+
+  n = n~strip
+  if n == '' then return n
+
+  n = n~strip('L', '0')
+  if n == '' then return '0'
+  return n
