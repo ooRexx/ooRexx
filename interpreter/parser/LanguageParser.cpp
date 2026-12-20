@@ -2349,7 +2349,9 @@ RexxCompoundVariable *LanguageParser::addCompound(RexxString *name)
 
     // create a Rexx string version of the stem name and retrieve this
     // from the
-    RexxString *stemName = new_string(start, _position - start + 1);
+    // (protected: if the stem is already known, addStem() keeps its own
+    // copy of the name, and nothing else refers to this one)
+    Protected<RexxString> stemName = new_string(start, _position - start + 1);
     RexxStemVariable *stemRetriever = addStem(stemName);
 
     ProtectedObject p(stemRetriever);
@@ -3148,9 +3150,11 @@ RexxInternalObject *LanguageParser::parseSubExpression(int terminators )
                     left = requiredTerm(token);
 
                     // pop off the top operator, and push a new term on the stack to
-                    // replace this.
-                    RexxToken *op = popOperator();
-                    pushTerm(new RexxBinaryOperator(op->subtype(), left, right));
+                    // replace this.  The token of an abuttal is only kept by the
+                    // operator stack, so get what we need from it before allocating
+                    // the new term.
+                    TokenSubclass operation = popOperator()->subtype();
+                    pushTerm(new RexxBinaryOperator(operation, left, right));
                 }
 
                 // finished popping lower precedence items.  Now push this operator on
@@ -3224,7 +3228,9 @@ RexxInternalObject *LanguageParser::parseSubExpression(int terminators )
         left = requiredTerm(token);
 
         // all of these operators are binaries, and get pushed back on the stack
-        pushTerm(new RexxBinaryOperator(token->subtype(), left, right));
+        // (as above, nothing keeps the token now: use it before allocating)
+        TokenSubclass operation = token->subtype();
+        pushTerm(new RexxBinaryOperator(operation, left, right));
         // and pop another operator.
         token = popOperator();
     }
