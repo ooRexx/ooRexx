@@ -181,16 +181,44 @@ Module['preRun'] = (Module['preRun'] || []).concat([function() {
     // a file, whether it is there or not (GetFileAttributes()); Node says a
     // character device, or fails (CON).  The same, but for a name written
     // as \\.\NUL, which native ooRexx does not take as a file either
+    var plainFile = function() {
+      var st = fs.statSync(process.execPath);
+      var file = Object.create(Object.getPrototypeOf(st));
+      return Object.assign(file, st, {mode: 33206, size: 0, blocks: 0, nlink: 1});   // 0100666
+    };
+    // A named pipe (\\.\pipe\name, or another computer's): what asks for it
+    // by its name connects to it, and uses up the instance that its server is
+    // waiting on (native ooRexx's #2265).  So only open() may: the list of the
+    // pipes says whether there is one, and it is a file, as natively
+    var isPipe = function(path) {
+      return typeof path === 'string' && /^[\\/]{2}[^\\/]+[\\/]pipe[\\/]./i.test(path);
+    };
+    var pipeExists = function(path) {
+      var parts = /^([\\/]{2}[^\\/]+[\\/]pipe[\\/])(.*)$/i.exec(path);
+      var key = function(name) { return name.split('/').join(BACKSLASH).toLowerCase(); };
+      try { return fs.readdirSync(parts[1]).some(function(name) { return key(name) === key(parts[2]); }); }
+      catch (e) { return false; }
+    };
+    var pipeLookupPath = FS.lookupPath;
+    FS.lookupPath = function(path, opts) {
+      if (!isPipe(path) || (opts && opts.parent)) return pipeLookupPath(path, opts);
+      if (!pipeExists(path)) throw new FS.ErrnoError(ERRNO_CODES.ENOENT);
+      return {path: path, node: {id: 0, mode: 33206, node_ops: NODERAWFS, path: path}};
+    };
+    // NODERAWFS's open() asks for the mode of what it has just opened
+    var pipeMode = NODEFS.getMode;
+    NODEFS.getMode = function(path) { return isPipe(path) ? 33206 : pipeMode(path); };
     var deviceStat = FS.stat;
     FS.stat = function(path, dontFollow) {
+      if (isPipe(path)) {
+        if (!pipeExists(path)) throw new FS.ErrnoError(ERRNO_CODES.ENOENT);
+        return plainFile();
+      }
       var name = windowsName(path);
       if (typeof name !== 'string' || name === path || name.slice(0, 4) !== BACKSLASH + BACKSLASH + '.' + BACKSLASH) {
         return deviceStat(path, dontFollow);
       }
-      var st = fs.statSync(process.execPath);
-      var file = Object.create(Object.getPrototypeOf(st));
-      Object.assign(file, st, {mode: 33206, size: 0, blocks: 0, nlink: 1});   // 0100666
-      return file;
+      return plainFile();
     };
   }
   // A directory opened by the name of a symbolic link, or of a junction:
