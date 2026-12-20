@@ -208,6 +208,28 @@ void SysFileSystem::qualifyStreamName(const char *unqualifiedName, FileNameBuffe
 
 
 /**
+ * Test if a name is the name of a named pipe: \\.\pipe\name, or
+ * \\server\pipe\name.  Windows answers many questions about a name by
+ * opening it.  For a pipe, that is a connection: it uses up the instance the
+ * server is waiting on, and a later open can find none.
+ *
+ * @param name   The name to check (fully qualified).
+ *
+ * @return true if this is the name of a pipe, whether the pipe exists or not.
+ */
+bool SysFileSystem::isNamedPipe(const char *name)
+{
+    if (name[0] != '\\' || name[1] != '\\')
+    {
+        return false;
+    }
+    // skip the server name
+    const char *p = strchr(name + 2, '\\');
+    return p != NULL && p != name + 2 && _strnicmp(p, "\\pipe\\", 6) == 0 && p[6] != '\0';
+}
+
+
+/**
  * Get attribute flags for a file with the given name.
  *
  * @param name   The name to check.
@@ -217,6 +239,14 @@ void SysFileSystem::qualifyStreamName(const char *unqualifiedName, FileNameBuffe
  */
 DWORD SysFileSystem::getFileAttributes(const char *name)
 {
+    // GetFileAttributes() would connect to a pipe, WaitNamedPipe() does not.
+    // It times out if the pipe exists and all its instances are busy.
+    if (isNamedPipe(name))
+    {
+        return WaitNamedPipe(name, 1) || GetLastError() == ERROR_SEM_TIMEOUT ?
+            FILE_ATTRIBUTE_NORMAL : INVALID_FILE_ATTRIBUTES;
+    }
+
     DWORD dwAttrib = GetFileAttributes(name);
 
     // For system files like hiberfil.sys GetFileAttributes fails with
@@ -673,6 +703,12 @@ void SysFileSystem::getLongName(FileNameBuffer &fullName)
     if (fullName.length() >= 2 && fullName.at(1) == ':')
     {
         fullName.at(0) = toupper(fullName.at(0));
+    }
+
+    // a pipe has no other name, and GetLongPathName() would connect to it
+    if (isNamedPipe(fullName))
+    {
+        return;
     }
 
     DWORD length = GetLongPathName(fullName, fullName, (DWORD)fullName.capacity());

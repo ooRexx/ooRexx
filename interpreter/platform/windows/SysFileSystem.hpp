@@ -83,6 +83,7 @@ class SysFileSystem
      static bool  searchPath(const char *name, const char *path, FileNameBuffer &resolvedName);
      static void  qualifyStreamName(const char *unqualifiedName, FileNameBuffer &qualifiedName);
      static bool  getFullPathName(const char *name, FileNameBuffer &resolvedName);
+     static bool  isNamedPipe(const char *name);
      static DWORD getFileAttributes(const char *name);
      static bool  getFiletime(const char *name, FiletimeType type, FILETIME *time);
      static bool  fileExists(const char *name);
