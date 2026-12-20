@@ -4,6 +4,7 @@
 2026-03-14, Updated for 5.2.0 release
 2026-04-18, Updated for 5.3.0 release
 2026-04-19, Adding information on Jenkins
+2026-12-20, Versions corrected for the 5.3.0 release (next trunk: 5.4.0, bug fixes: 5.3.1)
 ===
 
 Step 1.
@@ -16,8 +17,8 @@ Step 1.
 
   here the svn command for code and test (replace "userId" with yours)
 
-      svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.0/trunk  -m "Creating code branch 5.3.0 to prepare release."
-      svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0/trunk -m "Creating test branch 5.3.0 to prepare release."
+      svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.0/trunk  -m "Creating code branch 5.3.0 to prepare release."
+      svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0/trunk -m "Creating test branch 5.3.0 to prepare release."
 
   alternative (locally from oorexx/code-0 directory):
 
@@ -48,7 +49,7 @@ Step 1.
 
   here the svn command for code, documentation and test (replace "userId" with yours)
 
-      svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.0 -m "Creating docs branch 5.3.0 to prepare release."
+      svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.0/trunk -m "Creating docs branch 5.3.0 to prepare release."
 
   alternative (locally from oorexx/code-0 directory):
 
@@ -58,9 +59,9 @@ Step 1.
 
 - adjust release information:
 
-  - update `main/branches/5.3.0/NOTICE` (a text file) to reflect the current copyright year
+  - update `main/branches/5.3.0/trunk/NOTICE` (a text file) to reflect the current copyright year
 
-  - update `main/branches/5.3.0./CHANGES` (a text file) to document all changes from the last release for
+  - update `main/branches/5.3.0/trunk/CHANGES` (a text file) to document all changes from the last release for
 
        - Bugs
        - Feature-requests
@@ -97,8 +98,8 @@ Step 1.
   These steps are performed during the first phase
 
 - create the following directories in files area on Sourceforge:
-    oorexx/files/5.3.0_Release_Candidate        ... to receive the tested builds from branches/5.3/trunk
-    oorexx/oorexx-docs/5.3.0_Release_Candidate  ... to receive the new documentation from docs/branches/5.3/trunk
+    oorexx/files/5.3.0_Release_Candidate        ... to receive the tested builds from branches/5.3.0/trunk
+    oorexx/oorexx-docs/5.3.0_Release_Candidate  ... to receive the new documentation from docs/branches/5.3.0/trunk
 
   When the steps in the first phase (building the release candidate) have been performed
   the release  candidate and the documentation should be available on sourceforge.
@@ -131,7 +132,7 @@ Step 1.
 
      - repeat, if more than 250 hits
 
-    4) a `Milestone` `5.3.0` and `5.2.1` (for potential bug fix releases) needs to be
+    4) a `Milestone` `5.4.0` and `5.3.1` (for potential bug fix releases) needs to be
        created, here the steps needed for `Bugs`:
 
        - pick `Administration`
@@ -143,7 +144,7 @@ Step 1.
 
        - choose `Field Management`
 
-       - add `5.3.0` and `5.2.1` to `Milestones` which represents ooRexx
+       - add `5.4.0` and `5.3.1` to `Milestones` which represents ooRexx
          version numbers offered when new bugs get created; to take effect
          one needs to press the `Save` button underneath the visual frame
 
@@ -155,7 +156,7 @@ Step 1.
 
 Step 2.
 -------
-- update the ooRexx version related information in main/trunk to `5.3.0`
+- update the ooRexx version related information in main/trunk to `5.4.0`
 
   cf. <https://sourceforge.net/p/oorexx/code-0/12539/#diff-1> changes to:
 
@@ -164,7 +165,7 @@ Step 2.
                         # The version of ooRexx to make
                         set (ORX_API_LEVEL 4)
                         set (ORX_MAJOR 5)
-                        set (ORX_MINOR 3)
+                        set (ORX_MINOR 4)
                         set (ORX_MOD_LVL 0)
                         set (ORX_BLD_LVL 0)
 
@@ -188,8 +189,8 @@ Step 2.
 
 - create the following directories in files area on Sourceforge:
 
-      oorexx/files/5.3.0beta        ... to receive the new builds from trunk
-      oorexx/oorexx-docs/5.3.0beta  ... to receive the new documentation from trunk
+      oorexx/files/5.4.0beta        ... to receive the new builds from trunk
+      oorexx/oorexx-docs/5.4.0beta  ... to receive the new documentation from trunk
 
 - DO NOT modify the Jenkins build jobs manually during the build process!
 - Read the document referred to above for details
@@ -216,18 +217,18 @@ Step 3.
   - add a release entry in the SourceForge project's "News" section using
     the link: <https://sourceforge.net/p/oorexx/news/>
 
-  - use "svn move" to move `main/branches/5.3.0/trunk` to `main/releases/5.3.0/trunk`,
-  - do the same for the documentation `docs/branches/5.3.0/trunk` to `docs/releases/5.3.0/trunk`
-  - and tests `test/branches/5.3.0/trunk` to `test/releases/5.3.0/trunk`
+  - use "svn move" to move `main/branches/5.3.0` to `main/releases/5.3.0`,
+  - do the same for the documentation `docs/branches/5.3.0` to `docs/releases/5.3.0`
+  - and tests `test/branches/5.3.0` to `test/releases/5.3.0`
 
-        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/releases/5.2.0/trunk -m "Creating main/releases/5.3.0 to conclude release process."
-        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/releases/5.2.0/trunk -m "Creating docs/releases/5.3.0 to conclude release process."
-        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/releases/5.2.0/trunk -m "Creating test/releases/5.3.0 to conclude release process."
+        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.0 svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/releases/5.3.0 -m "Creating main/releases/5.3.0 to conclude release process."
+        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.0 svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/releases/5.3.0 -m "Creating docs/releases/5.3.0 to conclude release process."
+        svn move --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0 svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/releases/5.3.0 -m "Creating test/releases/5.3.0 to conclude release process."
 
-    alternative (locally from oorexx/code-0 directory)vely:
+    alternatively (locally from oorexx/code-0 directory):
 
         svn mkdir docs/releases/5.3.0
-        svn move  docs/branches/5.2/trunk docs/releases/5.3.0/trunk
+        svn move  docs/branches/5.3.0/trunk docs/releases/5.3.0/trunk
         svn rm    docs/branches/5.3.0
 
         svn mkdir main/releases/5.3.0
@@ -242,30 +243,30 @@ Step 3.
 
   - change into docs/trunk/tools and run
 
-        updateEntityValues.rex -y 2026 -v "5.2.0 -> 5.3.0" -e "2026.05.17" -r 99999 ..
+        updateEntityValues.rex -y 2026 -v "5.3.0 -> 5.4.0" -e "2026.05.17" -r 99999 ..
 
-  - update the ooRexx documentation in trunk to not show *CHG* and *NEW* for 51 anymore by
+  - update the ooRexx documentation in trunk to not show *CHG* and *NEW* for 53 anymore by
     setting the replacement text to the empty string `""`, from
-
-        <!ENTITY added52 "*NEW* ">
-        <!ENTITY changed52 "*CHG* ">
-    to
-        <!ENTITY added52 "">
-        <!ENTITY changed52 "">
-
-    and to add for new additions and changes in the documentation
 
         <!ENTITY added53 " *NEW* ">
         <!ENTITY changed53 " *CHG* ">
+    to
+        <!ENTITY added53 "">
+        <!ENTITY changed53 "">
+
+    and to add for new additions and changes in the documentation
+
+        <!ENTITY added54 " *NEW* ">
+        <!ENTITY changed54 " *CHG* ">
 
     in the files: `rexxapi/en-US/rexxapi.ent`, `rexxpg/en-US/rexxpg.ent`, `rexxref/en-US/rexxref.ent`,
-    `winextensions/en-US/winextensions.ent`
+    `winextensions/en-US/winextensions.ent`, `rexxextensions/en-US/rexxextensions.ent`
 
   - change into main/trunk, edit CHANGES to remove all changes documented for
     5.3.0, keep the headings
 
   - change into `main/trunk`, edit `ReleaseNotes` to remove all changes documented for
-    5.3.0, adjust copyright year and version (change from `5.2.0` to `5.3.0` and
+    5.3.0, adjust copyright year and version (change from `5.3.0` to `5.4.0` and
     `5.2.0` to `5.3.0`)
 
 
@@ -293,12 +294,12 @@ Step 4.
 Step 5.
 -------
 - in the case that updates are needed to the release version one needs to create
-  appropriate branches: `branches/5.2.1` for `main`, `docs`, `test` to work in
+  appropriate branches: `branches/5.3.1` for `main`, `docs`, `test` to work in
 
 
-        svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/releases/5.2.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.1/trunk -m "Creating code branch 5.2.1."
-        svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/releases/5.2.0       svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.1/trunk -m "Creating docs branch 5.2.1."
-        svn copy --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/releases/5.2.0       svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.1/trunk -m "Creating test branch 5.2.1."
+        svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/releases/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/main/branches/5.3.1/trunk -m "Creating code branch 5.3.1."
+        svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/releases/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.1/trunk -m "Creating docs branch 5.3.1."
+        svn copy --parents --username=userId svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/releases/5.3.0/trunk svn+ssh://orexx@svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.1/trunk -m "Creating test branch 5.3.1."
 
 
 ----
@@ -468,9 +469,9 @@ For Test Projects change
 from https://svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0/trunk
 to https://svn.code.sf.net/p/oorexx/code-0/test/trunk
 
-Change Jenkins upload go to oorexx/5.3.0beta/ -> input to uploading script in upload job
+Change Jenkins upload go to oorexx/5.4.0beta/ -> input to uploading script in upload job
 
-Change Jenkins doc upload go to oorexx-docs/5.3.0beta/ -> in Docbuild Project
+Change Jenkins doc upload go to oorexx-docs/5.4.0beta/ -> in Docbuild Project
 
 Problem 1:
 oorexx-docs-bildutils folder on sourceforge is not automatically updated.
