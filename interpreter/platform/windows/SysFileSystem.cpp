@@ -173,6 +173,21 @@ bool SysFileSystem::searchOnPath(const char *name, const char *path, const char 
 
 
 /**
+ * Test if a name starts with the Win32 device namespace prefix "\\.\".
+ * Windows takes a forward slash for a backslash here, too.
+ *
+ * @param name   The name to check, as given by the user.
+ *
+ * @return true if the name starts with the prefix, false otherwise.
+ */
+static bool hasDevicePrefix(const char *name)
+{
+    return (name[0] == '\\' || name[0] == '/') && (name[1] == '\\' || name[1] == '/') &&
+        name[2] == '.' && (name[3] == '\\' || name[3] == '/');
+}
+
+
+/**
  * Generate a fully qualified stream name.
  *
  * @param unqualifiedName
@@ -198,7 +213,7 @@ void SysFileSystem::qualifyStreamName(const char *unqualifiedName, FileNameBuffe
         // isFile(), canRead(), or canWrite() will unconditionally return .false for it.
         // To make things simple, we just remove such a prefix, if it hasn't already
         // been there in 'unqualifiedName'
-        if ((strncmp(unqualifiedName, "\\\\.\\", 4) != 0) &&  // didn't start with "\\.\"
+        if (!hasDevicePrefix(unqualifiedName) &&              // didn't start with "\\.\"
             (strncmp(qualifiedName, "\\\\.\\", 4) == 0))      // starts with "\\.\"
         {
             qualifiedName.shiftLeft(4);
