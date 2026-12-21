@@ -6438,7 +6438,9 @@ RexxObject *RexxActivation::getLocalEnvironment(RexxString *name)
 StackFrameClass *RexxActivation::createStackFrame()
 {
     const char *type = StackFrameClass::FRAME_METHOD;
-    ArrayClass *arguments = OREF_NULL;
+    // this is a new array, and building the traceback line below can run the
+    // garbage collector
+    Protected<ArrayClass> arguments;
     RexxObject *target = OREF_NULL;
 
     if (isInterpret())
