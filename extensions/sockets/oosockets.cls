@@ -7220,6 +7220,7 @@ halted:
 ::method nResolve  class private unguarded external "LIBRARY oosockets socket_resolve"
 ::method nHostName class private unguarded external "LIBRARY oosockets socket_hostname"
 ::method nCanonicalName class private unguarded external "LIBRARY oosockets socket_canonname"
+::method nSystemProxy class private unguarded external "LIBRARY oosockets network_system_proxy"
 ::method nToASCII   class package unguarded external "LIBRARY oosockets network_to_ascii"
 ::method nToUnicode class private unguarded external "LIBRARY oosockets network_to_unicode"
 ::method nInterfaces class private unguarded external "LIBRARY oosockets socket_interfaces"
@@ -7229,8 +7230,8 @@ halted:
 -- The class's own state: the limit of the lookups without a timeout of
 -- their own, and the name servers lookup asks, .nil the system's.
 ::method activate class
-  expose limit servers
-  limit = .nil; servers = .nil
+  expose limit servers proxyDiscovery
+  limit = .nil; servers = .nil; proxyDiscovery = .true
 
 /** lookupTimeout (P21): the seconds a lookup of a name may take when it has
     no timeout of its own; .nil, the default: as long as the system's
@@ -7585,16 +7586,36 @@ halted:
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, "this machine's addresses")
 
-/** proxyFor(target) (P19): the proxy that this machine's settings give for a
-    connection to target, a host or a URL: a URL, for viaProxy, or .nil,
-    none. The settings are the environment variables that most programs
-    know: http_proxy for a URL with the scheme http or ws, https_proxy for
-    any other and for a host; if it is not set, all_proxy; and no_proxy, the
-    hosts to connect to directly. In lowercase or in capitals, in this order.
-    This machine itself has never a proxy. A variable that has no proxy's
-    URL: 48.3. */
+/** proxyDiscovery (class attribute): .true (the default), proxyFor lets the
+    system ask the network which proxy to use, where the system's settings say
+    so (WPAD); .false, never. */
+::attribute proxyDiscovery get class unguarded
+::attribute proxyDiscovery set class unguarded
+  expose proxyDiscovery
+  use strict arg value
+  if value \== .true & value \== .false then
+    raise syntax 88.927 array("proxyDiscovery", value)
+  proxyDiscovery = value
+
+/** proxyFor(target [, timeout]) (P19, R11): the proxy that this machine's
+    settings give for a connection to target, a host or a URL: a URL, for
+    viaProxy, or .nil, none. The settings are, first, the environment variables
+    that most programs know: http_proxy for a URL with the scheme http or ws,
+    https_proxy for any other and for a host; if it is not set, all_proxy; and
+    no_proxy, the hosts to connect to directly. In lowercase or in capitals, in
+    this order. If none of them gives a proxy, the system's own settings, on
+    Windows and macOS. This machine itself has never a proxy. What is not a
+    proxy's URL: 48.3.
+    The system's settings may have a script to fetch: timeout, the seconds that
+    it may take (.nil, the default: lookupTimeout's, or 10); then, and if it
+    cannot be fetched, it is as if there were none. */
 ::method proxyFor class unguarded
-  use strict arg target
+  expose proxyDiscovery
+  signal on halt name halted
+  use strict arg target, timeout = .nil
+  timeout = checkTimeout(timeout, "Network~proxyFor", "timeout")
+  if timeout == .nil then timeout = self~lookupTimeout
+  if timeout == .nil then timeout = 10
   scheme = ""; port = .nil
   if target~isA(.URL) | target~string~pos("://") > 0 then do
     r = urlParts(target~string)
@@ -7625,14 +7646,33 @@ halted:
   do name over (names "all_proxy ALL_PROXY")~space(1)~makeArray(" ") until proxy \== ""
     proxy = value(name, , "ENVIRONMENT")~strip
   end
-  if proxy == "" then return .nil
   direct = value("no_proxy", , "ENVIRONMENT")
   if direct == "" then direct = value("NO_PROXY", , "ENVIRONMENT")
   if proxyLeftOut(direct, host, port) then return .nil
+  if proxy == "" then do
+    kind = "https"
+    if wordPos(scheme, "http ws") > 0 then kind = "http"
+    -- the host and the port, and nothing else of the URL: a script needs no more
+    asked = .URL~new(kind"://h/")
+    asked~host = host
+    if port \== .nil then asked~port = port
+    r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
+    loop while r[1] == "AGAIN"
+      r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
+    end
+    if r[1] \== "OK" then self~raiseLookup(r, "the system's proxy settings")
+    proxy = systemProxyFrom(r[2], kind, host, port)
+    if proxy == "" then return .nil
+    r = urlParts(proxy)
+    if r[1] == "OK" then return .URL~new(proxy)
+    raise syntax 48.3 additional (failureItems("the system's settings have a proxy that is not one:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+  end
   if proxy~pos("://") == 0 then proxy = "http://"proxy
   r = urlParts(proxy)
   if r[1] == "OK" then return .URL~new(proxy)
   raise syntax 48.3 additional (failureItems("the environment variable" name "is not a proxy's URL:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+halted:
+  raise propagate
 
 /** interfaces (P11): an Array of this machine's network interfaces, in
     the system's order, each a .NetworkInterface. */
@@ -7979,7 +8019,7 @@ halted:
     raise syntax 88.917 array("proxy", "must be .nil or a proxy's URL:" r[2]"; found" urlShown(text))
   proxy = .URL~new(text)
   if wordPos(proxy~scheme, "http socks5 socks5h") == 0 then
-    raise syntax 88.917 array("proxy", "must be the URL of a http, socks5 or socks5h proxy; found" urlShown(text))
+    raise syntax 88.917 array("proxy", "must be the URL of an HTTP, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
   password = proxy~password
   if password == .nil then password = ""
   if proxy~user \== .nil then do
@@ -8062,6 +8102,98 @@ halted:
     nop
   end
   return .false
+
+-- What the system's settings say (sysproxy.h: an Array) for a URL of this kind
+-- ("http", "https"): the proxy's URL, a string; "", none.
+::routine systemProxyFrom
+  use arg says, kind, host, port
+  select case says[1]
+    when "LIST" then do
+      later = ""
+      do entry over says~section(2)
+        parse var entry what name number
+        if what == "direct" then return ""
+        if name~pos(":") > 0, name~left(1) \== "[" then name = "["name"]"
+        if number > 0 then name ||= ":"number
+        select case what
+          when "http" then return "http://"name
+          when "socks" then return "socks5h://"name
+          otherwise if later == "" then later = "https://"name
+        end
+      end
+      return later                             -- viaProxy says that it is not known
+    end
+    when "SETTINGS" then do
+      -- "a:1", for all; or "http=a:1;https=b:2;socks=c:3"
+      if windowsLeftOut(says[3], kind, host, port) then return ""
+      all = ""; mine = ""; socks = ""
+      do item over says[2]~translate("  ", ";" || "09"x)~space(1)~makeArray(" ")
+        parse var item what "=" name
+        what = what~lower
+        select
+          when item~pos("=") == 0 then if all == "" then all = item
+          when what == kind then mine = name
+          when what == "socks" then socks = name
+          otherwise nop                        -- another scheme's
+        end
+      end
+      if mine == "" then mine = all
+      if mine \== "" then do
+        if mine~pos("://") > 0 then return mine
+        return "http://"mine
+      end
+      if socks == "" then return ""
+      parse var socks "://" name
+      if name == "" then name = socks
+      return "socks5h://"name
+    end
+    otherwise return ""
+  end
+
+-- Whether Windows' list of what goes without a proxy has the host: items
+-- between ";" or blanks: "[scheme://]host[:port]", where "*" is any
+-- characters, and "<local>", any name without a dot.
+::routine windowsLeftOut
+  use arg list, kind, host, port
+  host = host~lower
+  if host~pos(":") > 0 then host = "["host"]"
+  do item over list~lower~translate("   ", ";," || "09"x)~space(1)~makeArray(" ")
+    if item == "<local>" then do
+      if host~pos(".") == 0, host~pos(":") == 0 then return .true
+      iterate
+    end
+    p = item~pos("://")
+    if p > 0 then do
+      if item~left(p - 1) \== kind then iterate
+      item = item~substr(p + 3)
+    end
+    p = item~lastPos(":")
+    if p > item~lastPos("]"), p > 0 then do
+      if item~substr(p + 1) \== port then iterate
+      item = item~left(p - 1)
+    end
+    if item \== "", wildcardFits(item, host) then return .true
+  end
+  return .false
+
+-- Whether text is what pattern says, where "*" is any characters.
+::routine wildcardFits
+  use arg pattern, text
+  p = pattern~pos("*")
+  if p == 0 then return pattern == text
+  if text~left(p - 1) \== pattern~left(p - 1) then return .false
+  text = text~substr(p)
+  rest = pattern~substr(p + 1)
+  do forever
+    p = rest~pos("*")
+    if p == 0 then return text~length >= rest~length & text~right(rest~length) == rest
+    piece = rest~left(p - 1)
+    at = 1
+    if piece \== "" then at = text~pos(piece)
+    if at == 0 then return .false
+    text = text~substr(at + piece~length)
+    rest = rest~substr(p + 1)
+  end
 
 -- Whether no_proxy's list has host (and port; .nil, not known). There is no
 -- standard, and the programs differ; this takes what any of them writes:
@@ -8440,6 +8572,7 @@ halted:
 ::routine urlHost
   use arg host
   if host == "" then return .array~of("ERROR", "is empty")
+  if host~verify(xrange("00"x, "1F"x) || "7F"x, "M") > 0 then return .array~of("ERROR", "has a control character")
   if host~pos(":") > 0 then do
     parse var host address "%" zone
     address = address~lower

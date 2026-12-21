@@ -178,6 +178,7 @@
 #include "ossl_decl.h"                      // OpenSSL's interface, without its headers
 #include "ossl.h"                           // OpenSSL loaded when first used
 #include "idna.h"                           // internationalized host names (R3)
+#include "sysproxy.h"                       // the system's proxy settings (R11)
 
 #ifdef __APPLE__
   #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
@@ -13479,6 +13480,149 @@ RexxMethod1(RexxStringObject, network_to_unicode, RexxStringObject, name)
     return context->String(out.c_str(), out.size());
 }
 
+#if defined(_WIN32) || defined(__APPLE__)
+// What the system's settings say of proxies (sysproxy.h) for a URL. They may
+// have a script to fetch, so it is asked in a thread of its own, as a lookup.
+struct ProxyAsked
+{
+    ProxyAnswer answer;                // written before done is set
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+    Clock::time_point doneAt;
+};
+
+static std::mutex proxiesMu;
+static std::map<std::string, std::shared_ptr<ProxyAsked> > proxiesAsked;
+
+static void proxyThread(std::shared_ptr<ProxyAsked> p, std::string url, int ms, bool discover)
+{
+    ProxyAnswer answer = systemProxy(url, ms, discover);
+    {
+        std::lock_guard<std::mutex> guard(p->mu);
+        p->answer.swap(answer);
+        p->done = true;
+        p->doneAt = Clock::now();
+    }
+    p->cv.notify_all();
+    lookupThreads--;
+}
+#endif
+
+// Network~proxyFor: "OK" and an Array of what systemProxy says, or "AGAIN", to
+// be called again with the same arguments. ms: what a script may take.
+RexxMethod3(RexxArrayObject, network_system_proxy, CSTRING, url, int, ms, logical_t, discover)
+{
+    ProxyAnswer answer;
+#ifdef OOSOCKETS_TEST_SWITCHES
+    // OOSOCKETS_TEST_SYSTEM_PROXY: for the tests only, what the system says,
+    // its texts between "|"
+    {
+        char test[1024] = "";
+#ifdef _WIN32
+        DWORD n = GetEnvironmentVariableA("OOSOCKETS_TEST_SYSTEM_PROXY", test, sizeof(test));
+        if (n >= sizeof(test))
+        {
+            test[0] = '\0';
+        }
+#else
+        const char *v = getenv("OOSOCKETS_TEST_SYSTEM_PROXY");
+        if (v != nullptr && strlen(v) < sizeof(test))
+        {
+            strcpy(test, v);
+        }
+#endif
+        if (test[0] != '\0')
+        {
+            std::string t = test;
+            size_t from = 0, bar;
+            while ((bar = t.find('|', from)) != std::string::npos)
+            {
+                answer.push_back(t.substr(from, bar - from));
+                from = bar + 1;
+            }
+            answer.push_back(t.substr(from));
+        }
+    }
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+    if (answer.empty())
+    {
+        std::string key = std::string(discover ? "1" : "0") + std::to_string(ms) + " " + url;
+        std::shared_ptr<ProxyAsked> p;
+        {
+            std::lock_guard<std::mutex> guard(proxiesMu);
+            Clock::time_point now = Clock::now();
+            for (auto it = proxiesAsked.begin(); it != proxiesAsked.end(); )
+            {
+                bool stale;
+                {
+                    std::lock_guard<std::mutex> g2(it->second->mu);
+                    stale = it->second->done && now - it->second->doneAt > std::chrono::milliseconds(LOOKUP_KEEP_MS);
+                }
+                if (stale)
+                {
+                    it = proxiesAsked.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            auto at = proxiesAsked.find(key);
+            if (at != proxiesAsked.end())
+            {
+                p = at->second;
+            }
+            else
+            {
+                if (lookupThreads >= MAX_LOOKUPS)
+                {
+                    return gaiErrorResult(context, LOOKUP_TOO_MANY);
+                }
+                p = std::make_shared<ProxyAsked>();
+                keepLibraryLoaded();
+                lookupThreads++;
+                bool started = true;
+                try
+                {
+                    std::thread(proxyThread, p, std::string(url), ms, discover != 0).detach();
+                }
+                catch (...)
+                {
+                    started = false;
+                }
+                if (started)
+                {
+                    proxiesAsked[key] = p;
+                }
+                else
+                {
+                    proxyThread(p, url, ms, discover != 0);    // no thread to be had: in this one
+                }
+            }
+        }
+        std::unique_lock<std::mutex> lock(p->mu);
+        if (!p->cv.wait_for(lock, std::chrono::milliseconds(SLICE_MS), [&p] { return p->done; }))
+        {
+            return statusResult(context, "AGAIN");
+        }
+        answer = p->answer;
+    }
+#else
+    if (answer.empty())
+    {
+        answer = systemProxy(url, ms, discover != 0);
+    }
+#endif
+    RexxArrayObject texts = context->NewArray(answer.size());
+    for (const std::string &t : answer)
+    {
+        context->ArrayAppendString(texts, t.c_str(), t.size());
+    }
+    return statusResult(context, "OK", texts);
+}
+
 // Network~resolve(host [, timeout]): the host's addresses as strings, IPv6
 // and IPv4, in the order the system gives them, without duplicates.
 // timeout < 0: none. "OK" and the addresses; "LOOKUP" and the seconds left
@@ -24778,6 +24922,7 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_local_host_name, socket_local_host_name),
     REXX_METHOD(network_dns_setup, network_dns_setup),
     REXX_METHOD(network_to_ascii, network_to_ascii),
+    REXX_METHOD(network_system_proxy, network_system_proxy),
     REXX_METHOD(network_to_unicode, network_to_unicode),
     REXX_METHOD(socket_connect_more, socket_connect_more),
     REXX_METHOD(socket_tls_more, socket_tls_more),
