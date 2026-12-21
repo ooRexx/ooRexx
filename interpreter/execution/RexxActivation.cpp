@@ -942,8 +942,10 @@ bool RexxActivation::processTraps()
     // process each item currently in the queue
     while (i--)
     {
-        // get the next handler and its condition object off the queue
-        ArrayClass *pending = (ArrayClass *)conditionQueue->pull();
+        // get the next handler and its condition object off the queue.  They
+        // need protection: a SIGNAL ON trap is turned off when it is taken,
+        // and then nothing else refers to either of them
+        Protected<ArrayClass> pending = (ArrayClass *)conditionQueue->pull();
         TrapHandler *trapHandler = (TrapHandler *)pending->get(1);
         // condition in DELAY state?
         if (trapHandler->isDelayed())

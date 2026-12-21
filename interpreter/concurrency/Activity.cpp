@@ -752,8 +752,9 @@ bool Activity::raiseCondition(RexxString *condition, RexxObject *rc, RexxObject 
         return false;
     }
 
-    // just create a condition object and process the traps.
-    DirectoryClass *conditionObj = createConditionObject(condition, rc, description, additional, result);
+    // just create a condition object and process the traps.  Nothing else
+    // refers to it until a trap puts it in its queue of pending conditions
+    Protected<DirectoryClass> conditionObj = createConditionObject(condition, rc, description, additional, result);
     return raiseCondition(conditionObj);
 }
 
