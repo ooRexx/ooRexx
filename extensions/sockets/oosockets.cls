@@ -66,6 +66,9 @@
    interfaces, and select, which waits on sockets of any of the classes.
    .URL takes a URL apart: scheme, host, port, path...
 
+   s = .TLSSocket~viaProxy(.Network~proxyFor(host), host, 443)
+                                           -- through a proxy, if there is one
+
    Strings are bytes, and so is the network: nothing is converted.      */
 
 ::requires "oosockets" LIBRARY
@@ -146,6 +149,22 @@
 
 /* ---- making one --------------------------------------------------------- */
 
+/** viaProxy(proxy, host, port [, connectTimeout]) (class method, P19): a
+    TCPSocket connected to host and port through a proxy: its URL, a string
+    or a URL, "http://[user:password@]proxy:port" (HTTP's CONNECT),
+    "socks5://..." (SOCKS5; the name is looked up here) or "socks5h://..."
+    (the proxy looks it up); .nil, no proxy: as new. Network~proxyFor says
+    which. connectTimeout is for it all. What fails is 48.3; when it was the
+    proxy that refused, additional[5] is "PROXY". remoteAddress is the
+    proxy's. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, host, port, connectTimeout = .nil
+  if proxy == .nil then return self~new(host, port, connectTimeout)
+  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout))
+halted:
+  raise propagate
+
 /** new(host, port [, connectTimeout [, localAddress [, localPort]]]):
     connects. port is a number, or a service name ("http"). connectTimeout
     in seconds (fractions allowed); without it, the system's. In place of
@@ -182,7 +201,14 @@
     return
   end
 
-  use strict arg host, port, connectTimeout = .nil, localAddress = "", localPort = 0
+  route = .nil; whom = ""
+  if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route
+    host = route~proxy~host; port = route~proxy~port; connectTimeout = route~timeLeft
+    localAddress = ""; localPort = 0
+    whom = "no connection to the proxy: "
+  end
+  else use strict arg host, port, connectTimeout = .nil, localAddress = "", localPort = 0
   -- In place of the host, a collection of addresses (or names): tried in
   -- the order given.
   addresses = .nil
@@ -228,13 +254,208 @@
         name = hostAndPort(peerHost, port)
       end
     when r[1] == "TIMEOUT" then
-      raise syntax (errorCode(self)) additional (failureItems("timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET"))
+      raise syntax (errorCode(self)) additional (failureItems(whom"timed out (" || host || ", port" port")", "ETIMEDOUT", 0, "", "SOCKET"))
     otherwise
-      raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6]))
+      raise syntax (errorCode(self)) additional (failureItems(whom || r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6]))
   end
+  if route \== .nil then self~throughProxy(route)
   return
 halted:
   raise propagate
+
+/* ---- through a proxy (P19) ----------------------------------------------- */
+
+-- Connected to route's proxy: asks it for the connection to the host. If it
+-- does not give it, the socket is closed and a SYNTAX condition raised.
+::method throughProxy private
+  expose closed st desc name peerHost peerPort readTimeout writeTimeout
+  signal on halt name halted
+  use arg route
+  if route~proxy~scheme == "http" then why = self~askHttpProxy(route)
+  else why = self~askSocksProxy(route)
+  if why == .nil then do
+    peerHost = route~host; peerPort = route~port   -- startTLS's name, and the errors'
+    name = hostAndPort(peerHost, peerPort)
+    readTimeout = .nil; writeTimeout = .nil
+    return
+  end
+  self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
+  text = why[1] "(" || route~host || ", port" route~port", through" hostAndPort(route~proxy~host, route~proxy~port)")"
+  raise syntax (errorCode(self)) additional (failureItems(text, why[2], why[3], "", "PROXY"))
+halted:
+  raise propagate
+
+-- HTTP's CONNECT (RFC 9110, 9.3.6): .nil, or an Array: why not, the
+-- error's name and its number (HTTP's).
+::method askHttpProxy private
+  signal on halt name halted
+  use arg route
+  crlf = "0D0A"x
+  where = hostAndPort(route~host, route~port)
+  request = "CONNECT" where "HTTP/1.1" || crlf || "Host:" where || crlf
+  user = route~proxy~user
+  if user \== .nil then
+    request ||= "Proxy-Authorization: Basic" (user":"route~password)~encodeBase64 || crlf
+  why = self~tellProxy(route, request || crlf)
+  if why \== .nil then return why
+  room = 65536                               -- what the answer may take
+  loop until code >= 200                     -- 1xx: another answer follows
+    code = ""; schemes = ""
+    loop first = .true by 0
+      line = .mutableBuffer~new
+      do until ch == "0A"x
+        r = self~hearProxy(route, 1)
+        if r[1] \== "OK" then return r[2]
+        ch = r[2]
+        line~append(ch)
+        room -= 1
+        if room < 0 then return .array~of("the proxy's answer is longer than 65536 bytes", "EPROTO", 0)
+      end
+      line = line~string~strip("T", "0A"x)~strip("T", "0D"x)
+      if first then do
+        parse var line version code reason
+        if version~left(5) \== "HTTP/" | code~length \== 3 | code~verify("0123456789") > 0 then
+          return .array~of("the proxy did not answer as an HTTP proxy", "EPROTO", 0)
+        first = .false
+      end
+      else if line == "" then leave
+      else do
+        parse var line header ":" value
+        if header~strip~lower == "proxy-authenticate" then schemes ||= " " || value~word(1)
+      end
+    end
+  end
+  if code < 300 then return .nil
+  reason = urlVisible(reason~strip~left(min(100, reason~strip~length)))
+  answer = (code reason)~strip
+  select
+    when code == 401, user \== .nil then       -- tinyproxy's
+      return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
+    when code \== 407 then do
+      select case code
+        when 401, 403 then n = "EACCES"
+        when 504      then n = "ETIMEDOUT"
+        otherwise          n = "HTTP"
+      end
+      return .array~of("the proxy refused the connection:" answer, n, code)
+    end
+    when schemes \== "", schemes~lower~wordPos("basic") == 0 then
+      return .array~of("the proxy asks for a kind of authentication that is not known here:" urlVisible(schemes~space(1, ","))~left(min(100, urlVisible(schemes~space(1, ","))~length)), "EACCES", code)
+    when user == .nil then return .array~of("the proxy asks for a user and a password:" answer, "EACCES", code)
+    otherwise return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
+  end
+halted:
+  raise propagate
+
+-- SOCKS5 (RFC 1928, and 1929 for the user and the password): as
+-- askHttpProxy; the numbers are SOCKS5's.
+::method askSocksProxy private
+  signal on halt name halted
+  use arg route
+  user = route~proxy~user
+  methods = "00"x
+  if user \== .nil then methods ||= "02"x
+  why = self~tellProxy(route, "05"x || methods~length~d2c || methods)
+  if why \== .nil then return why
+  r = self~hearProxy(route, 2)
+  if r[1] \== "OK" then return r[2]
+  other = .array~of("the proxy did not answer as a SOCKS5 proxy", "EPROTO", 0)
+  if r[2]~left(1) \== "05"x then return other
+  method = r[2]~right(1)
+  select
+    when method == "00"x then nop
+    when method == "02"x, user \== .nil then do
+      why = self~tellProxy(route, "01"x || user~length~d2c || user || route~password~length~d2c || route~password)
+      if why \== .nil then return why
+      r = self~hearProxy(route, 2)
+      if r[1] \== "OK" then return r[2]
+      if r[2]~right(1) \== "00"x then
+        return .array~of("the proxy did not accept the user and the password", "EACCES", r[2]~right(1)~c2d)
+    end
+    when method == "FF"x, user == .nil then return .array~of("the proxy asks for a user and a password", "EACCES", 255)
+    when method == "FF"x then return .array~of("the proxy asks for a kind of authentication that is not known here", "EACCES", 255)
+    otherwise return other
+  end
+  v4 = ipv4Bytes(route~address); v6 = ipv6Bytes(route~address)
+  select
+    when v4 \== .nil then address = "01"x || v4
+    when v6 \== .nil then address = "04"x || v6
+    otherwise address = "03"x || route~address~length~d2c || route~address
+  end
+  why = self~tellProxy(route, "050100"x || address || route~port~d2c(2))
+  if why \== .nil then return why
+  r = self~hearProxy(route, 4)
+  if r[1] \== "OK" then return r[2]
+  if r[2]~left(1) \== "05"x then return other
+  code = r[2]~subchar(2)~c2d
+  if code \= 0 then do
+    texts = .array~of("it failed", "its rules do not allow it", "the network cannot be reached", "the host cannot be reached", -
+      "connection refused", "it took too many hops", "it does not make connections", "it does not take this kind of address")
+    names = "SOCKS EACCES ENETUNREACH EHOSTUNREACH ECONNREFUSED EHOSTUNREACH EOPNOTSUPP EAFNOSUPPORT"
+    if code > 8 then return .array~of("the proxy could not connect: error" code, "SOCKS", code)
+    return .array~of("the proxy could not connect:" texts[code], names~word(code), code)
+  end
+  -- the address it connected from: read, and of no use here
+  select case r[2]~right(1)
+    when "01"x then n = 4
+    when "04"x then n = 16
+    when "03"x then do
+      r = self~hearProxy(route, 1)
+      if r[1] \== "OK" then return r[2]
+      n = r[2]~c2d
+    end
+    otherwise return other
+  end
+  r = self~hearProxy(route, n + 2)
+  if r[1] \== "OK" then return r[2]
+  return .nil
+halted:
+  raise propagate
+
+-- Sends bytes to the proxy: .nil, or why not (see askHttpProxy).
+::method tellProxy private
+  expose writeTimeout
+  signal on halt name halted
+  use arg route, bytes
+  left = route~timeLeft
+  if left \== .nil, left <= 0 then return .array~of("the proxy did not answer in time", "ETIMEDOUT", 0)
+  writeTimeout = left
+  why = .nil
+  do
+    self~charOut(bytes)
+  catch notready
+    why = self~proxyFailure
+  end
+  return why
+halted:
+  raise propagate
+
+-- The next n bytes from the proxy: "OK" and them, or "ERROR" and why not.
+-- No more is read, so that what the host sends stays in the stream.
+::method hearProxy private
+  expose readTimeout
+  signal on halt name halted
+  use arg route, n
+  left = route~timeLeft
+  if left \== .nil, left <= 0 then
+    return .array~of("ERROR", .array~of("the proxy did not answer in time", "ETIMEDOUT", 0))
+  readTimeout = left
+  why = .nil
+  do
+    bytes = self~charIn(, n)
+  catch notready
+    why = self~proxyFailure
+  end
+  if why \== .nil then return .array~of("ERROR", why)
+  return .array~of("OK", bytes)
+halted:
+  raise propagate
+
+::method proxyFailure private
+  f = self~failure
+  if f[6] == "TIMEOUT" then return .array~of("the proxy did not answer in time", "ETIMEDOUT", 0)
+  if f[2] == "EOF" then return .array~of("the proxy closed the connection", "EOF", 0)
+  return .array~of("the connection to the proxy failed:" f[1], f[2], f[3])
 
 ::method uninit
   self~nFree
@@ -2297,10 +2518,32 @@ badValue:
 
 ::class TLSSocket public subclass TCPSocket
 
+/** viaProxy(proxy, host, port [, options [, connectTimeout]]) (class
+    method): as TCPSocket's; the proxy only passes the bytes on, and the TLS
+    handshake is with host. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, host, port, options = .nil, connectTimeout = .nil
+  if proxy == .nil then return self~new(host, port, options, connectTimeout)
+  if options \== .nil, \options~isA(.TLSOptions) then
+    raise syntax 88.914 array("options", "TLSOptions")
+  call clientStaples options, "(" || host~string || ", port" port~string || ")"
+  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout, 48.4), options)
+halted:
+  raise propagate
+
 ::method init
   signal on halt name halted
   if arg() == 1, arg(1)~isA(.Pointer) then do  -- from TLSServerSocket~accept
     self~init:super(arg(1))
+    return
+  end
+  if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route, options
+    self~init:super(route)
+    timeout = route~timeLeft
+    if timeout \== .nil then timeout = max(0, timeout)
+    self~handshake(route~host, options, timeout, "TLSSocket~viaProxy")
     return
   end
   use strict arg host, port, options = .nil, connectTimeout = .nil, localAddress = "", localPort = 0
@@ -4640,6 +4883,10 @@ halted:
   r = self~nAdoptHandle(handle, "UNIX")
   call adoptFailed r, handle, "a connected Unix domain stream socket"
   return self~new(r[2], r[3])
+
+-- TCPSocket's: there is no proxy to a path
+::method viaProxy class
+  raise syntax 88.938 array("viaProxy", "a UnixSocket", "a TCPSocket")
 
 /** new(path [, connectTimeout]): connects to the UnixServerSocket on path.
     connectTimeout in seconds (fractions allowed); without it, as long as
@@ -7338,6 +7585,55 @@ halted:
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, "this machine's addresses")
 
+/** proxyFor(target) (P19): the proxy that this machine's settings give for a
+    connection to target, a host or a URL: a URL, for viaProxy, or .nil,
+    none. The settings are the environment variables that most programs
+    know: http_proxy for a URL with the scheme http or ws, https_proxy for
+    any other and for a host; if it is not set, all_proxy; and no_proxy, the
+    hosts to connect to directly. In lowercase or in capitals, in this order.
+    This machine itself has never a proxy. A variable that has no proxy's
+    URL: 48.3. */
+::method proxyFor class unguarded
+  use strict arg target
+  scheme = ""; port = .nil
+  if target~isA(.URL) | target~string~pos("://") > 0 then do
+    r = urlParts(target~string)
+    if r[1] \== "OK" then
+      raise syntax 88.917 array("target", "must be a host or a URL:" r[2]"; found" urlShown(target~string))
+    scheme = r[2]; host = r[5]; port = r[6]
+    if port == .nil then port = urlDefaultPort(scheme)
+  end
+  else do
+    r = urlHost(target~string)
+    if r[1] \== "OK" then
+      raise syntax 88.917 array("target", "must be a host or a URL: it" r[2]"; found" urlVisible(target~string))
+    host = r[2]
+  end
+  if thisMachine(host) then return .nil
+  if wordPos(scheme, "http ws") > 0 then do
+    -- In a CGI program, HTTP_PROXY is the client's: its header "Proxy:"
+    -- (httpoxy, CVE-2016-5385 and others). Windows knows no lowercase apart.
+    names = "http_proxy HTTP_PROXY"
+    if value("REQUEST_METHOD", , "ENVIRONMENT") \== "" then do
+      parse source system .
+      if system~left(3)~upper == "WIN" then names = ""
+      else names = "http_proxy"
+    end
+  end
+  else names = "https_proxy HTTPS_PROXY"
+  proxy = ""
+  do name over (names "all_proxy ALL_PROXY")~space(1)~makeArray(" ") until proxy \== ""
+    proxy = value(name, , "ENVIRONMENT")~strip
+  end
+  if proxy == "" then return .nil
+  direct = value("no_proxy", , "ENVIRONMENT")
+  if direct == "" then direct = value("NO_PROXY", , "ENVIRONMENT")
+  if proxyLeftOut(direct, host, port) then return .nil
+  if proxy~pos("://") == 0 then proxy = "http://"proxy
+  r = urlParts(proxy)
+  if r[1] == "OK" then return .URL~new(proxy)
+  raise syntax 48.3 additional (failureItems("the environment variable" name "is not a proxy's URL:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+
 /** interfaces (P11): an Array of this machine's network interfaces, in
     the system's order, each a .NetworkInterface. */
 ::method interfaces class unguarded
@@ -7657,6 +7953,149 @@ halted:
   expose data
   use strict arg
   return data
+
+
+/*============================================================================*/
+/* Proxies (P19): what TCPSocket~viaProxy and Network~proxyFor need           */
+/*============================================================================*/
+
+-- A connection to make through a proxy: the proxy (a URL), the host and the
+-- port, checked; and how long all of it may take.
+::class ProxyRoute private
+::attribute proxy get
+::attribute password get
+::attribute host get
+::attribute port get
+::attribute address get                      -- the host as the proxy gets it
+
+::method init
+  expose proxy password host port address timeout started
+  signal on halt name halted
+  use arg proxy, host, port, timeout, code = 48.3
+  started = .DateTime~new
+  text = proxy~string
+  r = urlParts(text)
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("proxy", "must be .nil or a proxy's URL:" r[2]"; found" urlShown(text))
+  proxy = .URL~new(text)
+  if wordPos(proxy~scheme, "http socks5 socks5h") == 0 then
+    raise syntax 88.917 array("proxy", "must be the URL of a http, socks5 or socks5h proxy; found" urlShown(text))
+  password = proxy~password
+  if password == .nil then password = ""
+  if proxy~user \== .nil then do
+    if proxy~scheme == "http" then do
+      if proxy~user~pos(":") > 0 then
+        raise syntax 88.917 array("proxy", 'must have a user without ":"; found' urlShown(text))
+    end
+    else if proxy~user == "" | proxy~user~length > 255 | password == "" | password~length > 255 then
+      raise syntax 88.917 array("proxy", "must have a user and a password of 1 to 255 bytes, or none; found" urlShown(text))
+  end
+  if host~isA(.Collection) then
+    raise syntax 88.938 array("A collection of addresses", "a proxy", "one host")
+  if host~string == "" then raise syntax 88.908 array("host")
+  -- it is written into the request
+  r = urlHost(host~string)
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("host", "must be a host name or an address: it" r[2]"; found" urlVisible(host~string))
+  host = r[2]
+  if host~length > 255 then raise syntax 88.917 array("host", "must be a name of at most 255 bytes; found" host)
+  text = port~string
+  r = urlPort(text)
+  if r[1] \== "OK" | text == "" then raise syntax 88.917 array("port", "must be a whole number from 1 to 65535; found" urlVisible(text))
+  port = r[2]
+  timeout = checkTimeout(timeout, "viaProxy", "connectTimeout")
+  address = host
+  if proxy~scheme == "socks5", ipv4Bytes(host) == .nil, ipv6Bytes(host) == .nil then do
+    -- the name is looked up here; an IPv4 address, if it has one: many
+    -- proxies have no IPv6
+    do
+      addresses = .Network~resolve(host, timeout)
+    catch c = syntax
+      raise syntax (code) additional (c~additional)
+    end
+    address = addresses[1]
+    do a over addresses until address~pos(":") == 0
+      address = a
+    end
+    if address~pos(":") > 0 then address = addresses[1]
+  end
+  return
+halted:
+  raise propagate
+
+-- The seconds left; .nil, no limit.
+::method timeLeft
+  expose timeout started
+  if timeout == .nil then return .nil
+  return timeout - (.DateTime~new - started)~totalSeconds
+
+-- An address's bytes, 4 or 16 (an IPv4 one written as IPv6: 4), or .nil.
+::routine addressBytes
+  use arg text
+  if text~left(1) == "[", text~right(1) == "]" then text = text~substr(2, text~length - 2)
+  b = ipv4Bytes(text)
+  if b == .nil then b = ipv6Bytes(text)
+  if b == .nil then return .nil
+  if b~length == 16, b~left(12) == "00000000000000000000FFFF"x then return b~substr(13)
+  return b
+
+-- Whether host is this machine: localhost, its name, or one of its addresses.
+::routine thisMachine
+  use arg host
+  b = addressBytes(host)
+  if b == .nil then do
+    name = host~strip("T", ".")
+    if name == "localhost" | name~endsWith(".localhost") then return .true
+    do
+      return name == .Network~localHostName~lower
+    catch syntax
+      return .false
+    end
+  end
+  if b~length == 4, b~left(1) == "7F"x then return .true
+  if b == "00000000000000000000000000000001"x then return .true
+  do
+    do a over .Network~localAddresses
+      if addressBytes(a) == b then return .true
+    end
+  catch syntax
+    nop
+  end
+  return .false
+
+-- Whether no_proxy's list has host (and port; .nil, not known). There is no
+-- standard, and the programs differ; this takes what any of them writes:
+-- items between commas or blanks; "*", all; a name, that host and those under
+-- it, "example.com", ".example.com" or "*.example.com"; an address, or a
+-- network, "10.0.0.0/8"; and after any, ":port", for that port alone.
+::routine proxyLeftOut
+  use arg list, host, port
+  b = addressBytes(host)
+  host = host~strip("T", ".")
+  do item over list~translate("  ", "," || "09"x)~space(1)~makeArray(" ")
+    if item == "" then iterate
+    if item == "*" then return .true
+    p = item~lastPos(":")
+    if p > 0, item~countStr(":") == 1 | item~subchar(max(1, p - 1)) == "]" then do
+      if item~substr(p + 1) \== port then iterate
+      item = item~left(p - 1)
+    end
+    parse var item address "/" bits
+    a = addressBytes(address)
+    if a \== .nil | b \== .nil then do       -- an address is only compared with another
+      if a == .nil | b == .nil then iterate
+      if item~pos("/") == 0 then bits = 8 * a~length
+      else if bits == "" | bits~length > 3 | bits~verify("0123456789") > 0 then iterate
+      if a~length == b~length, a~c2x~x2b~left(bits) == b~c2x~x2b~left(bits) then return .true
+      iterate
+    end
+    if item~left(2) == "*." then item = item~substr(3)
+    r = .Network~nToASCII(item~strip("L", ".")~strip("T", "."))
+    if r[1] \== "OK" then iterate
+    name = r[2]~lower
+    if name \== "", host == name | host~endsWith("."name) then return .true
+  end
+  return .false
 
 
 /*============================================================================*/
