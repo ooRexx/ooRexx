@@ -64,6 +64,7 @@
 
    .Network has the lookups (resolve, hostName...), this machine's
    interfaces, and select, which waits on sockets of any of the classes.
+   .URL takes a URL apart: scheme, host, port, path...
 
    Strings are bytes, and so is the network: nothing is converted.      */
 
@@ -7659,6 +7660,519 @@ halted:
 
 
 /*============================================================================*/
+/* URL (R10): a URL and its parts                                             */
+/*============================================================================*/
+
+/* u = .URL~new("https://ana:p%40ss@example.com:8443/a%20b?q=1#end")
+
+   scheme "https"; user "ana" and password "p@ss", decoded; host
+   "example.com"; port 8443; path "/a%20b", query "q=1" and fragment "end",
+   as the URL writes them, since decoded a "%2F" could not be told from a
+   "/" (decode does it, once the program has taken them apart). What is not
+   there is .nil, but the port, the scheme's own where it has one, and the
+   path, "/" for HTTP and WebSocket and "" for the others. Each can be set.
+
+   Only URLs with a host, "scheme://host...". RFC 3986, and strictly: what
+   programs are known to read each in its own way (a backslash, two "@", a
+   blank, an IPv4 address such as 127.1 or 0x7f.1) is refused, 88.917, never
+   guessed, since the program that checks a URL and the one that follows it
+   must see the same host. Two things more than RFC 3986: characters that
+   are not ASCII, in UTF-8, are converted (the host as Network~toASCII does,
+   the others to their "%XX"), and "[" and "]" are taken as they are after
+   the host, where they are common and nobody disagrees.                     */
+::class URL public
+
+/** encode(text [, keep]): text with every byte but the letters, digits,
+    "-", ".", "_" and "~" of ASCII, and those of keep, as "%XX". */
+::method encode class unguarded
+  use strict arg text, keep = ""
+  return urlEncoded(text~string, keep~string)
+
+/** decode(text): text with each "%XX" as the byte it stands for. A "+" is
+    a "+". */
+::method decode class unguarded
+  use strict arg text
+  text = text~string
+  out = urlDecoded(text)
+  if out == .nil then
+    raise syntax 88.917 array("text", 'must have two hexadecimal digits after each "%"; found' urlVisible(text))
+  return out
+
+/** new(url) */
+::method init
+  use strict arg url
+  url = url~string
+  r = urlParts(url)
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("url", "must be a URL:" r[2]"; found" urlShown(url))
+  self~setParts(r)
+
+-- What urlParts returned.
+::method setParts private
+  expose scheme user password host port path query fragment
+  use arg r
+  scheme = r[2]; user = r[3]; password = r[4]; host = r[5]; port = r[6]
+  path = r[7]; query = r[8]; fragment = r[9]
+
+/** The scheme, in lowercase. */
+::attribute scheme get
+::method "scheme="
+  expose scheme
+  use strict arg value
+  value = value~string
+  if \urlScheme(value) then
+    raise syntax 88.917 array("scheme", 'must be a letter, and letters, digits, "+", "-" or "."; found' urlVisible(value))
+  scheme = value~lower
+
+/** Who, decoded; .nil if the URL has none. Without a user there is no
+    password: setting .nil takes both away. */
+::attribute user get
+::method "user="
+  expose user password
+  use strict arg value
+  if value == .nil then password = .nil
+  else value = value~string
+  user = value
+
+::attribute password get
+::method "password="
+  expose user password
+  use strict arg value
+  if value \== .nil then do
+    value = value~string
+    if user == .nil then user = ""
+  end
+  password = value
+
+/** A host name in its ASCII form, in lowercase, or an address, an IPv6 one
+    without brackets: what the sockets' new takes. */
+::attribute host get
+::method "host="
+  expose host
+  use strict arg value
+  value = value~string
+  r = urlHost(value)
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("host", "must be a host name or an address: it" r[2]"; found" urlVisible(value))
+  host = r[2]
+
+/** The port; the scheme's own if the URL gives none, .nil if the scheme
+    has none here. Setting .nil goes back to the scheme's. */
+::method port
+  expose scheme port
+  use strict arg
+  if port \== .nil then return port
+  return urlDefaultPort(scheme)
+::method "port="
+  expose port
+  use strict arg value
+  if value \== .nil then do
+    r = urlPort(value~string)
+    if r[1] \== "OK" | value~string == "" then
+      raise syntax 88.917 array("port", "must be .nil or a whole number from 1 to 65535; found" urlVisible(value~string))
+    value = r[2]
+  end
+  port = value
+
+::method path
+  expose scheme path
+  use strict arg
+  if path == "", wordPos(scheme, "http https ws wss") > 0 then return "/"
+  return path
+::method "path="
+  expose path
+  use strict arg value
+  value = value~string
+  if value \== "", value~left(1) \== "/" then
+    raise syntax 88.917 array("path", 'must be "" or begin with "/"; found' urlVisible(value))
+  path = self~checkPart("path", value)
+
+::attribute query get
+::method "query="
+  expose query
+  use strict arg value
+  if value \== .nil then value = self~checkPart("query", value~string)
+  query = value
+
+::attribute fragment get
+::method "fragment="
+  expose fragment
+  use strict arg value
+  if value \== .nil then value = self~checkPart("fragment", value~string)
+  fragment = value
+
+::method checkPart private
+  use arg what, value
+  r = urlPart(value, what)
+  if r[1] == "OK" then return r[2]
+  raise syntax 88.917 array(what, "must be written as in a URL: it has" r[2]"; found" urlVisible(value))
+
+/** resolve(reference): the URL that reference, one in a page or in a
+    redirection of this URL, stands for: a new URL (RFC 3986, 5.2). */
+::method resolve
+  expose scheme user password host port query
+  use strict arg reference
+  reference = reference~string
+  first = reference~verify(":/?#", "M")
+  if first > 0, reference~subchar(first) == ":" then r = urlParts(reference)
+  else if reference~left(2) == "//" then r = urlParts(scheme":"reference)
+  else do
+    r = urlTail(reference)
+    if r[1] == "OK" then do
+      p = r[2]; q = r[3]
+      select
+        when p == "" then do
+          p = self~path
+          if q == .nil then q = query
+        end
+        when p~left(1) == "/" then p = urlWithoutDots(p)
+        otherwise
+          base = self~path
+          if base == "" then base = "/"
+          p = urlWithoutDots(base~left(base~lastPos("/")) || p)
+      end
+      r = .array~of("OK", scheme, user, password, host, port, p, q, r[4])
+    end
+  end
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("reference", "must be a URL or a relative one:" r[2]"; found" urlShown(reference))
+  if first > 0 then r[7] = urlWithoutDots(r[7])
+  new = self~copy
+  new~setParts(r)
+  return new
+
+/** The URL, its password too, so that new makes the same one of it; the
+    port only if it is not the scheme's own. */
+::method string
+  expose scheme user password path query fragment
+  use strict arg
+  s = scheme"://"
+  if user \== .nil then do
+    s ||= urlEncoded(user, "!$&'()*+,;=")
+    if password \== .nil then s ||= ":" || urlEncoded(password, "!$&'()*+,;=:")
+    s ||= "@"
+  end
+  s ||= self~authority || self~path
+  if query \== .nil then s ||= "?" || query
+  if fragment \== .nil then s ||= "#" || fragment
+  return s
+
+::method makeString
+  use strict arg
+  return self~string
+
+-- host[:port], as HTTP's Host header has them
+::method authority package
+  expose scheme host port
+  s = host
+  if s~pos(":") > 0 then do
+    parse var s address "%" zone
+    s = "["address
+    if zone \== "" then s ||= "%25" || urlEncoded(zone, "")
+    s ||= "]"
+  end
+  if port \== .nil, port \== urlDefaultPort(scheme) then s ||= ":"port
+  return s
+
+-- What an HTTP request asks for: the path and the query.
+::method target package
+  expose query
+  if query == .nil then return self~path
+  return self~path"?"query
+
+-- A URL's parts: "OK" and scheme, user, password, host, port, path, query
+-- and fragment (.nil for what it does not have), or "ERROR" and what is
+-- wrong with it, which never shows the password.
+::routine urlParts
+  use arg url
+  if url == "" then return .array~of("ERROR", "it is empty")
+  p = url~pos(":")
+  if p == 0 then return .array~of("ERROR", 'it has no scheme, such as "https://"')
+  scheme = url~left(p - 1)
+  if \urlScheme(scheme) then return .array~of("ERROR", 'it does not begin with a scheme, such as "https://"')
+  if url~substr(p + 1, 2) \== "//" then return .array~of("ERROR", 'it has no "//" and host after its scheme')
+  rest = url~substr(p + 3)
+  p = rest~verify("/?#", "M")
+  if p == 0 then p = rest~length + 1
+  authority = rest~left(p - 1)
+  tail = urlTail(rest~substr(p))
+  user = .nil; password = .nil
+  if authority~countStr("@") > 1 then
+    return .array~of("ERROR", 'it has more than one "@" before its path (in a user or a password, "@" is written %40)')
+  p = authority~pos("@")
+  if p > 0 then do
+    who = authority~left(p - 1)
+    authority = authority~substr(p + 1)
+    p = who~pos(":")
+    if p > 0 then do
+      r = urlPart(who~substr(p + 1), "password")
+      -- not which character it is: it is the password's
+      if r[1] \== "OK" then return .array~of("ERROR", 'its password has a character that has to be written %XX, or a "%" that is not one')
+      password = urlDecoded(r[2])
+      who = who~left(p - 1)
+    end
+    r = urlPart(who, "user")
+    if r[1] \== "OK" then return .array~of("ERROR", "its user has" r[2])
+    user = urlDecoded(r[2])
+  end
+  if authority~left(1) == "[" then do
+    p = authority~pos("]")
+    if p == 0 then return .array~of("ERROR", 'its host has no "]"')
+    host = authority~substr(2, p - 2)
+    after = authority~substr(p + 1)
+    if after \== "", after~left(1) \== ":" then return .array~of("ERROR", 'it has something between "]" and its port or path')
+    portText = after~substr(2)
+    if host~pos(":") == 0 then return .array~of("ERROR", "its host has brackets, which are only for an IPv6 address")
+    p = host~pos("%")
+    if p > 0 then do                         -- RFC 6874: [fe80::1%25eth0]
+      zone = host~substr(p + 3)
+      if host~substr(p, 3) \== "%25" | zone == "" | zone~verify(urlUnreserved() || "%") > 0 then zone = .nil
+      else zone = urlDecoded(zone)
+      if zone == .nil then return .array~of("ERROR", "its host has a zone that is not %25 and its name")
+      host = host~left(p) || zone
+    end
+  end
+  else do
+    if authority~countStr(":") > 1 then
+      return .array~of("ERROR", 'it has more than one ":" in its host and port (an IPv6 address is written in brackets)')
+    p = authority~pos(":")
+    if p == 0 then p = authority~length + 1
+    host = authority~left(p - 1)
+    portText = authority~substr(p + 1)
+  end
+  h = urlHost(host)
+  if h[1] \== "OK" then return .array~of("ERROR", "its host" h[2])
+  port = urlPort(portText)
+  if port[1] \== "OK" then return .array~of("ERROR", "its port" port[2])
+  if tail[1] \== "OK" then return tail
+  return .array~of("OK", scheme~lower, user, password, h[2], port[2], tail[2], tail[3], tail[4])
+
+-- path[?query][#fragment]: "OK" and the three, or "ERROR" and why not.
+::routine urlTail
+  use arg text
+  fragment = .nil; query = .nil
+  p = text~pos("#")
+  if p > 0 then do
+    r = urlPart(text~substr(p + 1), "fragment")
+    if r[1] \== "OK" then return .array~of("ERROR", "its fragment has" r[2])
+    fragment = r[2]
+    text = text~left(p - 1)
+  end
+  p = text~pos("?")
+  if p > 0 then do
+    r = urlPart(text~substr(p + 1), "query")
+    if r[1] \== "OK" then return .array~of("ERROR", "its query has" r[2])
+    query = r[2]
+    text = text~left(p - 1)
+  end
+  r = urlPart(text, "path")
+  if r[1] \== "OK" then return .array~of("ERROR", "its path has" r[2])
+  return .array~of("OK", r[2], query, fragment)
+
+::routine urlScheme
+  use arg text
+  letters = "abcdefghijklmnopqrstuvwxyz"
+  text = text~lower
+  if text == "" then return .false
+  return letters~pos(text~left(1)) > 0 & text~verify(letters"0123456789+-.") == 0
+
+-- The port of a URL that gives none (IANA's; 1080 for the proxies').
+::routine urlDefaultPort
+  use arg scheme
+  ports = "http 80 https 443 ws 80 wss 443 ftp 21 ftps 990 socks 1080 socks4 1080 socks4a 1080 socks5 1080 socks5h 1080" -
+          "smtp 25 smtps 465 imap 143 imaps 993 pop3 110 pop3s 995 ldap 389 ldaps 636 ssh 22 sftp 22 telnet 23"
+  p = wordPos(scheme, ports)
+  if p == 0 then return .nil
+  return ports~word(p + 1)
+
+-- "OK" and the port (.nil for ""), or "ERROR" and what it is not.
+::routine urlPort
+  use arg text
+  if text == "" then return .array~of("OK", .nil)
+  bad = .array~of("ERROR", "is not a whole number from 1 to 65535")
+  if text~verify("0123456789") > 0 then return bad
+  text = text~strip("L", "0")
+  if text == "" | text~length > 5 then return bad
+  if text > 65535 then return bad
+  return .array~of("OK", text)
+
+-- A host, an IPv6 address without its brackets: "OK" and how the sockets
+-- take it, or "ERROR" and what is wrong with it.
+::routine urlHost
+  use arg host
+  if host == "" then return .array~of("ERROR", "is empty")
+  if host~pos(":") > 0 then do
+    parse var host address "%" zone
+    address = address~lower
+    if address~verify("0123456789abcdef:.") > 0 | ipv6Bytes(address) == .nil | (host~pos("%") > 0 & zone == "") then
+      return .array~of("ERROR", "is not an IPv6 address")
+    if zone~verify(xrange("21"x, "7E"x)) > 0 then
+      return .array~of("ERROR", "has a zone that is not a name")
+    if zone \== "" then address ||= "%" || zone
+    return .array~of("OK", address)
+  end
+  if host~verify(xrange("00"x, "7F"x)) > 0 then do
+    r = .Network~nToASCII(host)
+    if r[1] \== "OK" then return .array~of("ERROR", "is not a host name:" r[2])
+    host = r[2]
+  end
+  host = host~lower
+  p = host~verify("abcdefghijklmnopqrstuvwxyz0123456789-_.")
+  if p > 0 then
+    return .array~of("ERROR", "has" urlCharacter(host~subchar(p))', and only letters, digits, "-", "_" and "." may be in a name')
+  name = host
+  if name~right(1) == "." then name = name~left(name~length - 1)
+  if name == "" | ("."name".")~pos("..") > 0 then return .array~of("ERROR", "has an empty label")
+  -- What ends in a number is an address, and must be one that every program
+  -- reads alike: not 127.1, 0x7f.1, 2130706433 or 010.0.0.1.
+  last = name~substr(name~lastPos(".") + 1)
+  if last~verify("0123456789") == 0 | (last~left(2) == "0x" & last~substr(3)~verify("0123456789abcdef") == 0) then do
+    v4 = ipv4Bytes(host)
+    if v4 \== .nil then
+      if v4~subchar(1)~c2d"."v4~subchar(2)~c2d"."v4~subchar(3)~c2d"."v4~subchar(4)~c2d \== host then v4 = .nil
+    if v4 == .nil then
+      return .array~of("ERROR", "ends in a number and is not an IPv4 address: four numbers from 0 to 255, without leading zeros")
+  end
+  return .array~of("OK", host)
+
+-- A part as a URL writes it: "OK" and the part, what is not ASCII in it
+-- encoded, or "ERROR" and what it has that cannot be there.
+::routine urlPart
+  use arg text, what
+  allowed = urlUnreserved()"!$&'()*+,;="
+  select case what
+    when "user"     then nop
+    when "password" then allowed ||= ":"
+    when "path"     then allowed ||= ":@/[]"
+    otherwise            allowed ||= ":@/[]?"
+  end
+  if text~verify(allowed) == 0 then return .array~of("OK", text)
+  out = .mutableBuffer~new
+  i = 1
+  do while i <= text~length
+    p = text~verify(allowed, "N", i)
+    if p == 0 then p = text~length + 1
+    out~append(text~substr(i, p - i))
+    i = p
+    if i > text~length then leave
+    ch = text~subchar(i)
+    select
+      when ch == "%" then do
+        if \urlEscape(text, i) then
+          return .array~of("ERROR", 'a "%" without two hexadecimal digits after it (the character itself is written %25)')
+        out~append(text~substr(i, 3))
+        i += 3
+      end
+      when ch >>= "80"x then do
+        n = utf8Size(text, i)
+        if n == 0 then return .array~of("ERROR", "something that is not in UTF-8 (the byte is written %"ch~c2x")")
+        out~append(urlEncoded(text~substr(i, n), ""))
+        i += n
+      end
+      otherwise return .array~of("ERROR", urlCharacter(ch)", which has to be written %"ch~c2x)
+    end
+  end
+  return .array~of("OK", out~string)
+
+-- A character that is not where it can be, for an error's text.
+::routine urlCharacter
+  use arg ch
+  if ch == " " then return "a blank"
+  if ch << " " | ch == "7F"x then return "a control character"
+  if ch == '"' then return "a quote"
+  return 'a "'ch'"'
+
+-- Whether there is a "%XX" at i.
+::routine urlEscape
+  use arg text, i
+  if i + 2 > text~length then return .false
+  return text~substr(i + 1, 2)~verify("0123456789ABCDEFabcdef") == 0
+
+::routine urlUnreserved
+  return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+
+::routine urlEncoded
+  use arg text, keep
+  keep ||= urlUnreserved()
+  if text~verify(keep) == 0 then return text
+  out = .mutableBuffer~new
+  do i = 1 to text~length
+    ch = text~subchar(i)
+    if keep~pos(ch) > 0 then out~append(ch)
+    else out~append("%", ch~c2x)
+  end
+  return out~string
+
+-- .nil if a "%" is not followed by two hexadecimal digits.
+::routine urlDecoded
+  use arg text
+  p = text~pos("%")
+  if p == 0 then return text
+  out = .mutableBuffer~new
+  begin = 1
+  do while p > 0
+    if \urlEscape(text, p) then return .nil
+    out~append(text~substr(begin, p - begin), text~substr(p + 1, 2)~x2c)
+    begin = p + 3
+    p = text~pos("%", begin)
+  end
+  return out~append(text~substr(begin))~string
+
+-- A path without its "." and ".." segments (RFC 3986, 5.2.4); "%2E" is a
+-- "." too.
+::routine urlWithoutDots
+  use arg path
+  if path == "" then return ""
+  segments = .array~new
+  begin = 2
+  do until last
+    p = path~pos("/", begin)
+    last = p == 0
+    if last then p = path~length + 1
+    segment = path~substr(begin, p - begin)
+    begin = p + 1
+    select case segment~caselessChangeStr("%2E", ".")
+      when "." then if last then segments~append("")
+      when ".." then do
+        if segments~items > 0 then segments~delete(segments~last)
+        if last then segments~append("")
+      end
+      otherwise segments~append(segment)
+    end
+  end
+  return "/" || segments~makeString("L", "/")
+
+-- A URL for an error's text, without its password. Whatever is wrong with
+-- the URL, and wherever it seems to end: all from the first ":" after the
+-- scheme to the last "@".
+::routine urlShown
+  use arg url
+  begin = 1
+  p = url~pos("://")
+  if p > 0, p == url~pos(":") then begin = p + 3
+  at = url~lastPos("@")
+  colon = url~pos(":", begin)
+  if colon > 0, at > colon then url = url~left(colon) || "***" || url~substr(at)
+  return urlVisible(url)
+
+-- A text for an error's: its control characters as %XX, and what is not
+-- UTF-8 as Rexx writes it.
+::routine urlVisible
+  use arg text
+  controls = xrange("00"x, "1F"x) || "7F"x
+  if text~verify(controls, "M") > 0 then do
+    out = .mutableBuffer~new
+    do i = 1 to text~length
+      ch = text~subchar(i)
+      if controls~pos(ch) > 0 then out~append("%", ch~c2x)
+      else out~append(ch)
+    end
+    text = out~string
+  end
+  return shownBytes(text)
+
+
+/*============================================================================*/
 /* DNS (Network~lookup): the question, the exchange, the answer               */
 /*============================================================================*/
 
@@ -8960,24 +9474,37 @@ halted:
   use arg url, method, body, kind, limit, seconds, started
   signal on halt name halted
   numeric digits 20
+  -- only what RFC 3986 allows: CR LF in a certificate's address would
+  -- write a request of its own (Rony's F2, 13/12/2026)
+  if \uriClean(url) then return .array~of("ERROR", "not a valid address:" uriShown(url))
+  if url~left(7)~lower \== "http://" then return .array~of("ERROR", "not an http:// address")
+  u = httpResolve(.nil, url)
+  if u == .nil then return .array~of("ERROR", "not a valid address:" uriShown(url))
   do redirects = 0 to 3
-    -- only what RFC 3986 allows: CR LF in a certificate's address would
-    -- write a request of its own (Rony's F2, 13/12/2026)
-    if \uriClean(url) then return .array~of("ERROR", "not a valid address:" uriShown(url))
-    u = httpUrl(url)
-    if u == .nil then return .array~of("ERROR", "not an http:// address")
     r = httpOnce(u, method, body, kind, limit, seconds, started)
     if r[1] \== "REDIRECT" then return r
     location = r[2]
-    if \uriClean(location) then return .array~of("ERROR", "redirected to" uriShown(location)", not a valid address")
-    if location~left(1) == "/" then location = "http://" || u[4] || location
-    if location~left(7)~lower \== "http://" then
+    if uriClean(location) then u = httpResolve(u, location)
+    else u = .nil
+    if u == .nil then return .array~of("ERROR", "redirected to" uriShown(location)", not a valid address")
+    if u~scheme \== "http" then
       return .array~of("ERROR", "redirected to" location", not an http:// address")
-    url = location
   end
   return .array~of("ERROR", "more than three redirects")
 halted:
   raise propagate
+
+-- The URL that address is, from base (.nil: none); .nil if it is none.
+::routine httpResolve
+  use arg base, address
+  u = .nil
+  do
+    if base == .nil then u = .URL~new(address)
+    else u = base~resolve(address)
+  catch syntax
+    u = .nil
+  end
+  return u
 
 -- Whether u has only what RFC 3986 allows in a URI (unreserved and reserved
 -- characters, '%'): no control characters, spaces, non-ASCII.
@@ -9000,46 +9527,6 @@ halted:
 ::routine uriAllowed
   return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%"
 
--- An http:// URL's parts: an Array (host, port, path, host and port as
--- written), or .nil if it is not one.
-::routine httpUrl
-  use arg url
-  if url~left(7)~lower \== "http://" then return .nil
-  rest = url~substr(8)
-  p = rest~verify("/?#", "M")
-  if p == 0 then do
-    authority = rest; path = "/"
-  end
-  else do
-    authority = rest~left(p - 1); path = rest~substr(p)
-    if path~left(1) \== "/" then path = "/" || path
-  end
-  p = path~pos("#")
-  if p > 0 then path = path~left(p - 1)
-  if authority~pos("@") > 0 then authority = authority~substr(authority~lastPos("@") + 1)
-  port = 80
-  if authority~left(1) == "[" then do
-    q = authority~pos("]")
-    if q == 0 then return .nil
-    host = authority~substr(2, q - 2)
-    after = authority~substr(q + 1)
-    if after \== "" then do
-      if after~left(1) \== ":" then return .nil
-      port = after~substr(2)
-    end
-  end
-  else do
-    q = authority~lastPos(":")
-    if q > 0 then do
-      host = authority~left(q - 1); port = authority~substr(q + 1)
-    end
-    else host = authority
-  end
-  if port == "" then port = 80
-  if host == "" | \port~dataType("W") then return .nil
-  if port < 1 | port > 65535 then return .nil
-  return .array~of(host, port + 0, path, authority)
-
 -- One request: "OK" and the data, "REDIRECT" and where, or "ERROR" and why.
 ::routine httpOnce
   use arg u, method, body, kind, limit, seconds, started
@@ -9050,8 +9537,8 @@ halted:
   do
     left = timeLeft(seconds, started)
     if left \== .nil, left <= 0 then return .array~of("ERROR", "timed out")
-    s = .TCPSocket~new(u[1], u[2], left)
-    request = method u[3] "HTTP/1.1" || crlf || "Host:" u[4] || crlf || "User-Agent: ooSockets" || crlf -
+    s = .TCPSocket~new(u~host, u~port, left)
+    request = method u~target "HTTP/1.1" || crlf || "Host:" u~authority || crlf || "User-Agent: ooSockets" || crlf -
               || "Connection: close" || crlf
     if method == "POST" then
       request = request || "Content-Type: application/ocsp-request" || crlf || "Content-Length:" body~length || crlf
