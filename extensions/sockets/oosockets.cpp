@@ -13301,9 +13301,11 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
     Sock *s = (Sock *)cself;
     RexxArrayObject r = optionOf(context, s == nullptr ? BAD_SOCKET : s->fd, name, set, value);
     // A TCPServerSocket, or a UDPSocket, on a name's several addresses
-    // (P15): what is set on the first is set on the others, as far as they take it (an option of
-    // IPv6's on a socket of IPv4); the first's answer is the answer.
-    if (set && s != nullptr && s->fd != BAD_SOCKET && !s->listeners.empty()
+    // (P15), or a UDPSocket on every address that is two (MCAST_SPLIT: its
+    // helper): what is set on the first is set on the others, as far as they
+    // take it (an option of IPv6's on a socket of IPv4); the first's answer is
+    // the answer.
+    if (set && s != nullptr && s->fd != BAD_SOCKET && (!s->listeners.empty() || s->helper != BAD_SOCKET)
         && strcmp(context->ObjectToStringValue(context->ArrayAt(r, 1)), "OK") == 0)
     {
         for (sock_t l : s->listeners)
@@ -13312,6 +13314,10 @@ RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set,
             {
                 optionOf(context, l, name, set, value);
             }
+        }
+        if (s->helper != BAD_SOCKET)
+        {
+            optionOf(context, s->helper, name, set, value);
         }
     }
     return r;
@@ -16119,6 +16125,10 @@ RexxMethod2(RexxArrayObject, udp_broadcast, CSELF, cself, int, value)
                 setsockopt(l, SOL_SOCKET, SO_BROADCAST, (const char *)&flag, sizeof(flag));
             }
         }
+        if (s->helper != BAD_SOCKET)          // on every address, where split: IPv4's
+        {
+            setsockopt(s->helper, SOL_SOCKET, SO_BROADCAST, (const char *)&flag, sizeof(flag));
+        }
     }
     int flag = 0;
     socklen_type len = sizeof(flag);
@@ -16655,6 +16665,12 @@ static int ensureHelper(Sock *s)
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&s->mcTtl, sizeof(s->mcTtl));
         setsockopt(h, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&s->mcLoop, sizeof(s->mcLoop));
         setIf4(h, s->mcIf);
+        int broadcast = 0;                    // set before the helper was needed
+        socklen_type broadcastLen = sizeof(broadcast);
+        if (getsockopt(s->fd, SOL_SOCKET, SO_BROADCAST, (char *)&broadcast, &broadcastLen) == 0 && broadcast != 0)
+        {
+            setsockopt(h, SOL_SOCKET, SO_BROADCAST, (const char *)&broadcast, sizeof(broadcast));
+        }
         wantDestination(h);           // made before wantDest and filter are set
         s->helper = h;
     }

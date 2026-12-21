@@ -57,6 +57,20 @@
  * machine sends to itself, only as it is seen on one interface; fragments put
  * together, within FRAGMENT_SECONDS, FRAGMENT_DATAGRAMS and FRAGMENT_BYTES.
  *
+ * What the machine itself sends to a group or to everybody arrives once (Linux:
+ * a broadcast always, to a group if the machine is in it on the interface it
+ * leaves by). Each system shows it its own way (measured: branch
+ * own-multicast-probe, probes/capture/OWN.md), so (OWN_...):
+ *
+ * - macOS, DragonFly: the copy that comes back is what the system gives its
+ *   own sockets, and only it is seen (BIOCSSEESENT 0): it arrives.
+ * - Solaris, illumos: seen as it goes, and the same again if it comes back:
+ *   the second arrives (or the one, with a hop limit of 0).
+ * - FreeBSD, NetBSD, OpenBSD, Windows, Linux's PF_PACKET: what goes is seen,
+ *   but not always what comes back (Windows: often twice, broadcasts on every
+ *   interface): it arrives once, if it is a broadcast or the machine is in the
+ *   group on that interface (member()).
+ *
  * Who receives reads the interfaces, under mu, into one queue; nobody reads
  * while nobody receives, and then the system's own buffers keep what comes
  * (and drop what does not fit), as a socket's.
@@ -78,6 +92,18 @@
 #else
   #include <sys/time.h>
   #include <net/bpf.h>
+  #include <net/if_dl.h>
+#endif
+
+#if defined(__APPLE__) || defined(__DragonFly__)
+  #define OWN_COMES_BACK 1
+#elif defined(__sun)
+  #define OWN_TWICE 1
+#else
+  #define OWN_BY_MEMBERSHIP 1
+  #if !defined(_WIN32) && !defined(__FreeBSD__)
+    #define OWN_MEMBERSHIP_BY_ECHO 1     // no list of the groups joined
+  #endif
 #endif
 
 // The Internet checksum, not complemented (oosockets.cpp, "RawSocket").
@@ -196,6 +222,10 @@ private:
     static const size_t QUEUE_BYTES = 1 << 20;
     static const int SCAN_MS = 1000;             // how often the interfaces are looked at
     static const int READS = 64;                 // at most, of one interface in a pump
+    static const int OWN_MS = 1000;              // the machine's own copies of one packet: within
+    static const size_t OWN_PACKETS = 1024;      // ... and of so many at a time
+    static const int MEMBER_MS = 100;            // what member() says, for so long
+    static const int ECHO_MS = 20;               // what member() waits for its echo
 
     struct Port
     {
@@ -251,6 +281,8 @@ private:
     std::map<std::string, Fragments> pending;
     size_t pendingBytes = 0;
     Clock::time_point nextScan;
+    std::map<std::string, Clock::time_point> own;   // the machine's own, by ownKey()
+    std::map<std::string, std::pair<Clock::time_point, bool>> groups;   // member(), by group and index
     int openErr = 0;
     std::string openText;
     std::vector<char> buffer;
@@ -469,12 +501,15 @@ private:
         return false;
     }
 
-    // Whether a packet seen on p is one that arrives, seen where it counts.
-    bool arrives(const Port &p, const std::string &from, const std::string &to) const
+    enum Arrival { NOT, ARRIVES, OWN };
+
+    // Whether a packet seen on p is one that arrives, seen where it counts;
+    // OWN: the machine's own to a group or to everybody (ownArrives decides).
+    Arrival arrives(const Port &p, const std::string &from, const std::string &to) const
     {
         if (!onlyTo.empty() && to != onlyTo)
         {
-            return false;
+            return NOT;
         }
         const Local *mine = localOf(to);
         bool ours = localOf(from) != nullptr;
@@ -486,26 +521,283 @@ private:
         }
         if (!six && mine == nullptr && to[0] == 127)
         {
-            return p.loopback;
+            return p.loopback ? ARRIVES : NOT;
         }
 #endif
         if (mine == nullptr)
         {
-            // What the machine itself sends to a group is seen as it leaves.
-            return toEverybody(to) && (!ours || p.loopback);
+            return !toEverybody(to) ? NOT : ours ? OWN : ARRIVES;
         }
         if (!ours)
         {
-            return true;
+            return ARRIVES;
         }
         // From this machine to itself: on the loopback interface, but on
         // Solaris, illumos and Windows, on the one that has the address.
 #if defined(_WIN32) || defined(__sun)
-        return p.index == mine->index;
+        return p.index == mine->index ? ARRIVES : NOT;
 #else
-        return p.loopback;
+        return p.loopback ? ARRIVES : NOT;
 #endif
     }
+
+    // What tells the copies of one packet of the machine's own: all of it but
+    // the checksums, which may be filled in on one copy only.
+    std::string ownKey(const unsigned char *b, size_t n, size_t header) const
+    {
+        std::string key((const char *)b, n);
+        if (!six && n >= 20)
+        {
+            key[10] = key[11] = 0;
+        }
+        bool first = six || (n >= 8 && (get16(b + 6) & 0x1fff) == 0);
+        size_t sum = header + (protocol == IPPROTO_UDP ? 6 : 16);
+        if (first && sum + 2 <= n)
+        {
+            key[sum] = key[sum + 1] = 0;
+        }
+        return key;
+    }
+
+    // Whether a packet of the machine's own to a group or to everybody (b,
+    // its header first, header long; Windows' IPv6: none) arrives, seen on p.
+    bool ownArrives(const Port &p, const std::string &from, const std::string &to, const unsigned char *b, size_t n,
+                    size_t header, int hops)
+    {
+#ifdef _WIN32
+        const Local *source = localOf(from);     // broadcasts are seen on every interface
+        if (source == nullptr || source->index != p.index)
+        {
+            return false;
+        }
+#else
+        (void)from;
+#endif
+        Clock::time_point now = Clock::now();
+        for (std::map<std::string, Clock::time_point>::iterator it = own.begin(); it != own.end();)
+        {
+            std::map<std::string, Clock::time_point>::iterator old = it++;
+            if (now - old->second >= std::chrono::milliseconds((int)OWN_MS))
+            {
+                own.erase(old);
+            }
+        }
+        if (own.size() >= OWN_PACKETS)
+        {
+            own.clear();
+        }
+        std::string key = ownKey(b, n, header);
+        bool seen = own.find(key) != own.end();
+#if defined(OWN_TWICE)
+        if (hops == 0 || p.loopback)             // it did not go out: what is seen came back
+        {
+            return true;
+        }
+        if (!seen)
+        {
+            own[key] = now;
+            return false;
+        }
+        own.erase(key);
+        return true;
+#else
+        (void)hops;
+        if (seen)
+        {
+            return false;
+        }
+        own[key] = now;
+  #ifdef OWN_BY_MEMBERSHIP
+        return !isGroup(to) || member(to, p);
+  #else
+        return true;
+  #endif
+#endif
+    }
+
+    bool isGroup(const std::string &to) const
+    {
+        return six ? (unsigned char)to[0] == 0xff : ((unsigned char)to[0] & 0xf0) == 0xe0;
+    }
+
+#ifdef OWN_BY_MEMBERSHIP
+    // Whether the machine is in a group on p's interface. Asked again after
+    // MEMBER_MS, not at every packet: the system may be slow to say.
+    bool member(const std::string &group, const Port &p)
+    {
+        Clock::time_point now = Clock::now();
+        std::string key = group + std::to_string(p.index);
+        std::map<std::string, std::pair<Clock::time_point, bool>>::iterator it = groups.find(key);
+        if (it != groups.end() && now - it->second.first < std::chrono::milliseconds((int)MEMBER_MS))
+        {
+            return it->second.second;
+        }
+        if (groups.size() >= 256)
+        {
+            groups.clear();
+        }
+        bool in = askMember(group, p);
+        groups[key] = std::make_pair(now, in);
+        return in;
+    }
+
+    // A link-local group's interface, which the BSDs keep inside it, out.
+    static std::string plainGroup(std::string g)
+    {
+        if (g.size() == 16 && (unsigned char)g[0] == 0xff && ((unsigned char)g[1] & 0x0f) <= 2)
+        {
+            g[2] = g[3] = 0;
+        }
+        return g;
+    }
+
+  #if defined(_WIN32)
+    bool askMember(const std::string &group, const Port &p)
+    {
+        ULONG flags = GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_DNS_SERVER;
+        ULONG size = 16384;
+        std::vector<char> buf(size);
+        ULONG rc = GetAdaptersAddresses(six ? AF_INET6 : AF_INET, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+        if (rc == ERROR_BUFFER_OVERFLOW)
+        {
+            buf.resize(size);
+            rc = GetAdaptersAddresses(six ? AF_INET6 : AF_INET, flags, nullptr, (IP_ADAPTER_ADDRESSES *)buf.data(), &size);
+        }
+        for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)buf.data(); rc == NO_ERROR && a != nullptr; a = a->Next)
+        {
+            if ((six ? a->Ipv6IfIndex : a->IfIndex) != p.index)
+            {
+                continue;
+            }
+            for (IP_ADAPTER_MULTICAST_ADDRESS *m = a->FirstMulticastAddress; m != nullptr; m = m->Next)
+            {
+                if (m->Address.lpSockaddr != nullptr && m->Address.lpSockaddr->sa_family == (six ? AF_INET6 : AF_INET)
+                    && addressBytes(m->Address.lpSockaddr) == group)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+  #elif !defined(OWN_MEMBERSHIP_BY_ECHO)
+    bool askMember(const std::string &group, const Port &p)
+    {
+        struct ifmaddrs *all = nullptr;
+        if (getifmaddrs(&all) != 0)
+        {
+            return false;
+        }
+        bool in = false;
+        for (struct ifmaddrs *m = all; m != nullptr && !in; m = m->ifma_next)
+        {
+            if (m->ifma_addr == nullptr || m->ifma_addr->sa_family != (six ? AF_INET6 : AF_INET)
+                || m->ifma_name == nullptr || m->ifma_name->sa_family != AF_LINK)
+            {
+                continue;
+            }
+            std::string g = six ? std::string((const char *)&((struct sockaddr_in6 *)m->ifma_addr)->sin6_addr, 16)
+                                : std::string((const char *)&((struct sockaddr_in *)m->ifma_addr)->sin_addr, 4);
+            in = ((struct sockaddr_dl *)m->ifma_name)->sdl_index == p.index && plainGroup(g) == plainGroup(group);
+        }
+        freeifmaddrs(all);
+        return in;
+    }
+  #else
+    // NetBSD and OpenBSD tell no program the groups joined. A packet sent to
+    // the group with a hop limit of 0 does not leave the machine, and comes
+    // back to a raw socket only if the machine is in the group on that
+    // interface (measured there and on Linux; not on FreeBSD, where it always
+    // comes back). Protocol 253, for experiments: a raw socket of it elsewhere
+    // on this machine may see it.
+    bool askMember(const std::string &group, const Port &p)
+    {
+        static const int PROBE = 253;
+        int family = six ? AF_INET6 : AF_INET;
+        int r = socket(family, SOCK_RAW, PROBE);
+        int s = socket(family, SOCK_RAW, PROBE);
+        bool in = false;
+        if (r >= 0 && s >= 0)
+        {
+            fcntl(r, F_SETFL, O_NONBLOCK);
+            struct sockaddr_storage to;
+            memset(&to, 0, sizeof(to));
+            socklen_t toLen;
+            if (six)
+            {
+                struct sockaddr_in6 *a = (struct sockaddr_in6 *)&to;
+                a->sin6_family = AF_INET6;
+                memcpy(&a->sin6_addr, group.data(), 16);
+                if (((unsigned char)group[1] & 0x0f) <= 2)
+                {
+                    a->sin6_scope_id = p.index;
+                }
+                toLen = sizeof(*a);
+                unsigned index = p.index;
+                int zero = 0, one = 1;
+                setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, &index, sizeof(index));
+                setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &zero, sizeof(zero));
+                setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &one, sizeof(one));
+            }
+            else
+            {
+                struct sockaddr_in *a = (struct sockaddr_in *)&to;
+                a->sin_family = AF_INET;
+                memcpy(&a->sin_addr, group.data(), 4);
+                toLen = sizeof(*a);
+                struct in_addr via;
+                via.s_addr = htonl(INADDR_ANY);
+                for (const Local &l : locals)
+                {
+                    if (l.index == p.index)
+                    {
+                        memcpy(&via, l.bytes.data(), 4);
+                        break;
+                    }
+                }
+                unsigned char zero = 0, one = 1;     // a byte: OpenBSD wants no int
+                setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &via, sizeof(via));
+                setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &zero, sizeof(zero));
+                setsockopt(s, IPPROTO_IP, IP_MULTICAST_LOOP, &one, sizeof(one));
+            }
+            static unsigned counter = 0;
+            std::string mark = "ooSockets member? " + std::to_string((unsigned long)getpid()) + " "
+                               + std::to_string(++counter);
+            if (sendto(s, mark.data(), mark.size(), 0, (struct sockaddr *)&to, toLen) == (ssize_t)mark.size())
+            {
+                Clock::time_point end = Clock::now() + std::chrono::milliseconds((int)ECHO_MS);
+                while (!in && Clock::now() < end)
+                {
+                    struct pollfd w;
+                    w.fd = r;
+                    w.events = POLLIN;
+                    w.revents = 0;
+                    int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(end - Clock::now()).count();
+                    if (poll(&w, 1, left < 1 ? 1 : left) <= 0)
+                    {
+                        break;
+                    }
+                    char got[512];
+                    ssize_t k;
+                    while (!in && (k = recv(r, got, sizeof(got), 0)) > 0)
+                    {
+                        in = std::string(got, (size_t)k).find(mark) != std::string::npos;
+                    }
+                }
+            }
+        }
+        if (r >= 0)
+        {
+            close(r);
+        }
+        if (s >= 0)
+        {
+            close(s);
+        }
+        return in;
+    }
+  #endif
+#endif
 
     /* ---- the packets ----------------------------------------------------- */
 
@@ -685,7 +977,8 @@ private:
             n = length;                          // without Ethernet's padding
         }
         std::string from((const char *)b + 12, 4), to((const char *)b + 16, 4);
-        if (!arrives(p, from, to))
+        Arrival a = arrives(p, from, to);
+        if (a == NOT || (a == OWN && !ownArrives(p, from, to, b, n, header, b[8])))
         {
             return;
         }
@@ -724,7 +1017,8 @@ private:
         }
         std::string from = withoutScope(std::string((const char *)b + 8, 16));
         std::string to = withoutScope(std::string((const char *)b + 24, 16));
-        if (arrives(p, from, to))
+        Arrival a = arrives(p, from, to);
+        if (a == ARRIVES || (a == OWN && ownArrives(p, from, to, b, n, 40, b[7])))
         {
             after6(p, from, to, b[7], b[6], b + 40, n - 40, true);
         }
@@ -909,7 +1203,9 @@ private:
             }
             std::string from = addressBytes((struct sockaddr *)&a);
             std::string to = addressBytes((struct sockaddr *)&dest.addr);
-            if (arrives(p, from, to) && (p.protocol == protocol || isOurs6(from, to, b, (size_t)n)))
+            Arrival arrival = arrives(p, from, to);
+            if (arrival != NOT && (p.protocol == protocol || isOurs6(from, to, b, (size_t)n))
+                && (arrival == ARRIVES || ownArrives(p, from, to, b, (size_t)n, 0, hops)))
             {
                 deliver(p, from, to, hops, std::string(buffer.data(), (size_t)n));
             }
@@ -1015,11 +1311,12 @@ private:
 
     bool openPort(Port &p, const Wanted &w)
     {
-        int fd = socket(PF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, htons(six ? ETH_P_IPV6 : ETH_P_IP));
+        // ETH_P_ALL: only it is given what goes out too (readPort takes the family's)
+        int fd = socket(PF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, htons(ETH_P_ALL));
         struct sockaddr_ll a;
         memset(&a, 0, sizeof(a));
         a.sll_family = AF_PACKET;
-        a.sll_protocol = htons(six ? ETH_P_IPV6 : ETH_P_IP);
+        a.sll_protocol = htons(ETH_P_ALL);
         a.sll_ifindex = (int)w.index;
         if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0)
         {
@@ -1047,7 +1344,8 @@ private:
             {
                 return errno == EAGAIN || errno == EINTR;
             }
-            if (a.sll_pkttype != PACKET_OUTGOING)    // loopback: each packet comes twice
+            if (a.sll_protocol == htons(six ? ETH_P_IPV6 : ETH_P_IP)
+                && (a.sll_pkttype != PACKET_OUTGOING || !p.loopback))    // loopback: each packet comes twice
             {
                 packet(p, (const unsigned char *)buffer.data(), (size_t)n);
             }
@@ -1102,28 +1400,42 @@ private:
             code.push_back(i);
         };
         const unsigned short equal = BPF_JMP | BPF_JEQ | BPF_K;
+        // The IP packet at, of the family and the protocol: kept; else not.
+        auto ip = [&](size_t at)
+        {
+            add(BPF_LD | BPF_B | BPF_ABS, 0, 0, (unsigned)at);
+            add(BPF_ALU | BPF_AND | BPF_K, 0, 0, 0xf0);
+            add(equal, 1, 0, six ? 0x60 : 0x40);
+            add(BPF_RET | BPF_K, 0, 0, 0);
+            add(BPF_LD | BPF_B | BPF_ABS, 0, 0, (unsigned)at + (six ? 6 : 9));
+            add(equal, 0, 1, (unsigned)protocol);
+            add(BPF_RET | BPF_K, 0, 0, 0xffffffffu);
+            for (int extension : extensions)
+            {
+                if (six)
+                {
+                    add(equal, 0, 1, (unsigned)extension);
+                    add(BPF_RET | BPF_K, 0, 0, 0xffffffffu);
+                }
+            }
+            add(BPF_RET | BPF_K, 0, 0, 0);
+        };
         if (ethernet)
         {
+            // DragonFly: the machine's own multicast that comes back has no
+            // Ethernet header (measured, branch own-multicast-probe): ip(0).
             add(BPF_LD | BPF_H | BPF_ABS, 0, 0, 12);
-            add(equal, 1, 0, six ? 0x86dd : 0x0800);
-            add(BPF_RET | BPF_K, 0, 0, 0);
+            size_t test = code.size();
+            add(equal, 0, 0, six ? 0x86dd : 0x0800);
+            size_t start = code.size();
+            ip(link);
+            code[test].jf = (unsigned char)(code.size() - start);
+            ip(0);
         }
-        add(BPF_LD | BPF_B | BPF_ABS, 0, 0, (unsigned)link);
-        add(BPF_ALU | BPF_AND | BPF_K, 0, 0, 0xf0);
-        add(equal, 1, 0, six ? 0x60 : 0x40);
-        add(BPF_RET | BPF_K, 0, 0, 0);
-        add(BPF_LD | BPF_B | BPF_ABS, 0, 0, (unsigned)link + (six ? 6 : 9));
-        add(equal, 0, 1, (unsigned)protocol);
-        add(BPF_RET | BPF_K, 0, 0, 0xffffffffu);
-        for (int extension : extensions)
+        else
         {
-            if (six)
-            {
-                add(equal, 0, 1, (unsigned)extension);
-                add(BPF_RET | BPF_K, 0, 0, 0xffffffffu);
-            }
+            ip(link);
         }
-        add(BPF_RET | BPF_K, 0, 0, 0);
         struct bpf_program program;
         memset(&program, 0, sizeof(program));
         program.bf_len = (unsigned)code.size();
@@ -1165,11 +1477,11 @@ private:
             closesock(fd);
             return false;
         }
-#ifdef BIOCSSEESENT
+#if defined(BIOCSSEESENT) && defined(OWN_COMES_BACK)
         if (!w.loopback)                         // there, what is sent is what arrives
         {
             unsigned zero = 0;
-            ioctl(fd, BIOCSSEESENT, &zero);      // else arrives() drops it
+            ioctl(fd, BIOCSSEESENT, &zero);      // what goes: see OWN_COMES_BACK
         }
 #endif
         fcntl(fd, F_SETFL, O_NONBLOCK);
@@ -1200,9 +1512,16 @@ private:
                 {
                     break;
                 }
-                if (h.bh_caplen > p.link)
+                const unsigned char *frame = (const unsigned char *)&buffer[start];
+                size_t link = p.link;
+                if (link == 14 && h.bh_caplen >= 14 && get16(frame + 12) != (six ? 0x86ddu : 0x0800u)
+                    && frame[0] >> 4 == (six ? 6 : 4))
                 {
-                    packet(p, (const unsigned char *)&buffer[start + p.link], h.bh_caplen - p.link);
+                    link = 0;                    // see setFilter
+                }
+                if (h.bh_caplen > link)
+                {
+                    packet(p, frame + link, h.bh_caplen - link);
                 }
                 at += BPF_WORDALIGN(h.bh_hdrlen + h.bh_caplen);
             }
