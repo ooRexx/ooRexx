@@ -193,6 +193,7 @@ class RexxActivation : public ActivationBase
    RexxObject      * forward(RexxObject *, RexxString *, RexxClass *, RexxObject **, size_t, bool);
    void              returnFrom(RexxObject *result, bool raising = false);
    void              exitFrom(RexxObject *);
+   void              keepForTraceback(ArrayClass *);
    void              procedureExpose(RexxVariableBase **variables, size_t count);
    void              expose(RexxVariableBase **variables, size_t count);
    void              autoExpose(RexxVariableBase **variables, size_t count);

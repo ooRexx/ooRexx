@@ -1667,6 +1667,32 @@ RexxObject* RexxActivation::forward(RexxObject  *target, RexxString  *message,
 
 
 /**
+ * Keep what a traceback uses of an activation that is about to be popped
+ * before the C++ stack is unwound (EXIT and RAISE in internal calls).  The
+ * run() method of a popped activation is still on the C++ stack until a throw
+ * unwinds it, so the traceback of a condition object still has a line for it.
+ * But nothing marks the activation any more, and it does not mark what it
+ * refers to: what may belong to it only (the code of an INTERPRET, a context
+ * object, the name in a CALL (name)) has to be kept too.
+ *
+ * @param popped The array that keeps the objects, protected by the caller.
+ */
+void RexxActivation::keepForTraceback(ArrayClass *popped)
+{
+    popped->append(this);
+    popped->append(code);
+    if (contextObject != OREF_NULL)
+    {
+        popped->append(contextObject);
+    }
+    if (settings.messageName != OREF_NULL)
+    {
+        popped->append(settings.messageName);
+    }
+}
+
+
+/**
  * Process a REXX exit instruction
  *
  * @param resultObj The result object from the exit (optional)
@@ -1704,10 +1730,17 @@ void RexxActivation::exitFrom(RexxObject *resultObj)
     }
     else
     {
+        // the result belongs to nobody while the levels end, and the top
+        // level can raise an error, or call a termination exit, before the
+        // throw below (see keepForTraceback())
+        ProtectedObject keepResult(resultObj);
+        Protected<ArrayClass> popped = new_array((size_t)0);
+
         // start terminating with this level
         RexxActivation *activation = this;
         do
         {
+            activation->keepForTraceback(popped);
             // terminate this level
             activation->termination();
             // pop from the activity stack
@@ -2069,12 +2102,7 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
         raiseInfo->put(location, 7);
     }
 
-    // the activations that have been popped: their run() methods are still
-    // on the C++ stack, until the throw that ends this unwinds them, so the
-    // traceback of a condition object still has a line for each one.  A popped
-    // activation does not mark what it refers to: what the traceback uses and
-    // may belong to that activation only (the code of an INTERPRET, a context
-    // object, the name in a CALL (name)) has to be kept here too
+    // the activations that have been popped (see keepForTraceback())
     Protected<ArrayClass> popped = new_array((size_t)0);
 
     // end one level after another until we get to the top level.  This is a
@@ -2107,16 +2135,7 @@ void RexxActivation::raiseExit(RexxString *condition, RexxObject *rc, RexxString
         {
             activity->callTerminationExit(activation);
         }
-        popped->append(activation);
-        popped->append(activation->code);
-        if (activation->contextObject != OREF_NULL)
-        {
-            popped->append(activation->contextObject);
-        }
-        if (activation->settings.messageName != OREF_NULL)
-        {
-            popped->append(activation->settings.messageName);
-        }
+        activation->keepForTraceback(popped);
         // an INTERPRET hands the settings its code has changed (TRACE,
         // ADDRESS...) back to the code that runs it, as at its normal end
         // (bug #2215)
