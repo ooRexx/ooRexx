@@ -320,9 +320,8 @@ void RexxTarget::backwardLength(size_t offset)
     }
     // the end is the old last match position
     end = pattern_start;
-    // the new match position is the current start
-    pattern_start = start;
-    // the pattern end is the old pattern start
+    // the match position does not change, but the match is now zero length:
+    // <n is the same as -n followed by +n.
     pattern_end = pattern_start;
     // and set the location for word parsing.
     subcurrent = start;
