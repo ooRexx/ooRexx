@@ -76,7 +76,7 @@ return x
 /*----------------------------------------------------------------------------*/
 /* Method: Write                                                              */
 /* Description: write a message or block of bytes to the socket; returns the  */
-/*              number of bytes that could not be written (0: all written)    */
+/*              number of bytes written (fewer than asked for: it failed)     */
 /*----------------------------------------------------------------------------*/
 
 ::method write private
@@ -89,7 +89,7 @@ do while sent < msg~length
    if retc < 1 then leave
    sent = sent + retc
    end
-return msg~length - sent
+return sent
 
 /*----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -158,8 +158,8 @@ return chunk
 
 /*----------------------------------------------------------------------------*/
 /* Method: charOut                                                            */
-/* Description: write characters to the stream; returns the count of          */
-/*              characters that could not be written (0: all written)         */
+/* Description: write characters to the stream; returns the number of         */
+/*              characters written                                            */
 /* Arguments:                                                                 */
 /*         str   - (optional) the string to be written                        */
 /*         start - (optional) the start position (ignored)                    */
@@ -171,17 +171,17 @@ use strict arg str = '', start = 0
 -- we ignore start since this is not a persistent stream
 if opened = .false then do
    retc = self~open()
-   if retc <> 'READY:' then return str~length
+   if retc <> 'READY:' then return 0
    end
-left = self~write(str)
-if left > 0 then do
+written = self~write(str)
+if written < str~length then do
    state = 'NOTREADY'
    description = s~errno
-   raise notready array('Socket') return (left)
+   raise notready array('Socket') return (written)
    end
 state = 'READY'
 description = ''
-return 0
+return written
 
 /*----------------------------------------------------------------------------*/
 /* Method: chars                                                              */
@@ -305,8 +305,8 @@ return text
 
 /*----------------------------------------------------------------------------*/
 /* Method: lineOut                                                            */
-/* Description: write line to the socket; returns 0 if the line was written   */
-/*              and 1 if it was not                                           */
+/* Description: write line to the socket; returns the number of characters    */
+/*              written, with the CRLF that ends the line                     */
 /* Arguments:                                                                 */
 /*         str  - the string to be written                                    */
 /*         line - (optional) the line start position (ignored)                */
@@ -318,17 +318,18 @@ use strict arg str = '', line = 0
 -- we ignore line since this is not a persistent stream
 if opened = .false then do
    retc = self~open()
-   if retc <> 'READY:' then return 1
+   if retc <> 'READY:' then return 0
    end
-left = self~write(str || '0D0A'x)
-if left > 0 then do
+data = str || '0D0A'x
+written = self~write(data)
+if written < data~length then do
    state = 'NOTREADY'
    description = s~errno
-   raise notready array('Socket') return 1
+   raise notready array('Socket') return (written)
    end
 state = 'READY'
 description = ''
-return 0
+return written
 
 /*----------------------------------------------------------------------------*/
 /* Method: lines                                                              */

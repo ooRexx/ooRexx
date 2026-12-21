@@ -169,7 +169,7 @@ expose strmsock cmdresponse response smtperrno
 use strict arg cmd, respcode
 cmdresponse[cmdresponse~items + 1] = cmd
 retc = strmsock~lineout(cmd)
-if retc = 1 then return .true
+if strmsock~state <> 'READY' then return .true
 /* get the response, possibly multiple lines */
 cmdresponse[cmdresponse~items + 1] = strmsock~linein()
 startresp = cmdresponse~items
