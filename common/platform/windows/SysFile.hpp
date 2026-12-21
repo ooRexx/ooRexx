@@ -118,6 +118,8 @@ public:
     bool nextLine(size_t &bytesRead);
     bool seekForwardLines(int64_t startPosition, int64_t &lineCount, int64_t &endPosition);
 
+    static void consoleInterrupted();
+
     inline bool isTransient() { return transient; }
     inline bool isDevice() { return device; }
     inline bool isReadable() { return readable; }
@@ -134,6 +136,7 @@ public:
 protected:
     void   getStreamTypeInfo();
     ssize_t writeData(const char *data, size_t length);
+    int    readBlock(void *data, unsigned int length);
 
     int    fileHandle;      // separate file handle
     int    errInfo;         // last error info

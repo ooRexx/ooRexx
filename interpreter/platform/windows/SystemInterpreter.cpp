@@ -50,6 +50,7 @@
 #include "SystemInterpreter.hpp"
 #include "Interpreter.hpp"
 #include "FileNameBuffer.hpp"
+#include "SysFile.hpp"
 
 #include <fcntl.h>
 #include <io.h>
@@ -267,7 +268,10 @@ bool SystemInterpreter::processSignal(DWORD dwCtrlType)
     // to kill the process.
     if (dwCtrlType == CTRL_C_EVENT)
     {
-        return Interpreter::haltAllActivities(OREF_NULL);
+        bool result = Interpreter::haltAllActivities(OREF_NULL);
+        // a console read that this Ctrl+C has ended waits for the HALT
+        SysFile::consoleInterrupted();
+        return result;
     }
     return true;      /* ignore signal */
 }

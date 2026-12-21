@@ -47,6 +47,53 @@
 #include <time.h>
 #include <conio.h>
 #include <stdio.h>
+#include <windows.h>
+
+// set by the console's control handler once it has posted the HALT of a
+// Ctrl+C; see SysFile::readBlock()
+static HANDLE consoleInterruptEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+
+/**
+ * Called by the console's control handler after it has posted the HALT of a
+ * Ctrl+C, to wake up a console read that is waiting for it.
+ */
+void SysFile::consoleInterrupted()
+{
+    SetEvent(consoleInterruptEvent);
+}
+
+/**
+ * _read(), with one addition for the console.
+ *
+ * A console read ended by Ctrl+C returns no data, as Ctrl+Z does, and nothing
+ * in what it returns tells the two apart.  Windows runs the console's control
+ * handler, which posts the HALT, in a thread of its own, normally a fraction
+ * of a millisecond after the read has returned: without waiting for it, the
+ * program went on with the next clause, and the HALT came some clauses later,
+ * or never, if the program ended first.  So a console read that gives nothing
+ * waits a little for the handler.  For a Ctrl+Z, that is the whole wait, once
+ * per end of input.
+ *
+ * @param data   Where to read.
+ * @param length The most bytes to read.
+ *
+ * @return What _read() returns.
+ */
+int SysFile::readBlock(void *data, unsigned int length)
+{
+    if (!isTTY || consoleInterruptEvent == NULL)
+    {
+        return _read(fileHandle, data, length);
+    }
+    // a Ctrl+C from before this read does not count
+    ResetEvent(consoleInterruptEvent);
+    int result = _read(fileHandle, data, length);
+    if (result == 0)
+    {
+        WaitForSingleObject(consoleInterruptEvent, 100);
+    }
+    return result;
+}
 
 /**
  * Default constructor for a SysFile object.
@@ -338,7 +385,7 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
                 if (len >= bufferSize)
                 {
                     unsigned int request = len > 0x40000000 ? 0x40000000 : (unsigned int)len;
-                    int blockRead = _read(fileHandle, buf, request);
+                    int blockRead = readBlock(buf, request);
                     if (blockRead <= 0)
                     {
                         // not get anything?
@@ -360,7 +407,7 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
                     continue;
                 }
                 // read another chunk of data.
-                int blockRead = _read(fileHandle, buffer, (unsigned int)bufferSize);
+                int blockRead = readBlock(buffer, (unsigned int)bufferSize);
                 if (blockRead <= 0)
                 {
                     // not get anything?
@@ -398,7 +445,7 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
     {
         while (len > 0)
         {
-            int blockRead = _read(fileHandle, buf + bytesRead, (unsigned int)len);
+            int blockRead = readBlock(buf + bytesRead, (unsigned int)len);
             if (blockRead <= 0)
             {
                 // not get anything?
