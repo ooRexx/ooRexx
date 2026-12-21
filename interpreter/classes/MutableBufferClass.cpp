@@ -1390,6 +1390,9 @@ MutableBuffer *MutableBuffer::translate(RexxString *tableo, RexxString *tablei, 
     tableo = optionalStringArgument(tableo, GlobalNames::NULLSTRING, ARG_ONE);
     size_t outTableLength = tableo->getLength();
 
+    // only an omitted input table means "all the characters".  A null string
+    // given as the input table is a table with no characters, so nothing is translated.
+    bool haveInputTable = tablei != OREF_NULL;
     tablei = optionalStringArgument(tablei, GlobalNames::NULLSTRING, ARG_TWO);
     size_t inTableLength = tablei->getLength();
     const char *inTable = tablei->getStringData();
@@ -1415,7 +1418,7 @@ MutableBuffer *MutableBuffer::translate(RexxString *tableo, RexxString *tablei, 
         char ch = *scanPtr;
         size_t position;
 
-        if (tablei->getLength() != 0)
+        if (haveInputTable)
         {
             position = StringUtil::memPos(inTable, inTableLength, ch);
         }

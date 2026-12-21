@@ -705,6 +705,9 @@ RexxString *RexxString::translate(RexxString *tableo, RexxString *tablei, RexxSt
     tableo = optionalStringArgument(tableo, GlobalNames::NULLSTRING, ARG_ONE);
     size_t outTableLength = tableo->getLength();
 
+    // only an omitted input table means "all the characters".  A null string
+    // given as the input table is a table with no characters, so nothing is translated.
+    bool haveInputTable = tablei != OREF_NULL;
     tablei = optionalStringArgument(tablei, GlobalNames::NULLSTRING, ARG_TWO);
     size_t inTableLength = tablei->getLength();
     const char *inTable = tablei->getStringData();
@@ -740,7 +743,7 @@ RexxString *RexxString::translate(RexxString *tableo, RexxString *tablei, RexxSt
         size_t position;
         // if we have a real input table, then scan for the
         // character.
-        if (tablei != GlobalNames::NULLSTRING)
+        if (haveInputTable)
         {
             // search for the character
             position = StringUtil::memPos(inTable, inTableLength, ch);
