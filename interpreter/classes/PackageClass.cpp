@@ -2193,8 +2193,9 @@ DirectoryClass *PackageClass::getPackageLocal()
  */
 RexxObject    *PackageClass::options(RexxString *optionName, RexxString *newValue)
 {
-    RexxString * strOptionName  = optionalStringArgument(optionName, OREF_NULL, "optionName");
-    RexxString * strNewValue    = optionalStringArgument(newValue,   OREF_NULL, "newValue");
+    // these can be new strings (from a MAKESTRING method), and nothing else refers to them
+    Protected<RexxString> strOptionName  = optionalStringArgument(optionName, OREF_NULL, "optionName");
+    Protected<RexxString> strNewValue    = optionalStringArgument(newValue,   OREF_NULL, "newValue");
 
     saveInitialPackageSettings();
 
@@ -2202,15 +2203,16 @@ RexxObject    *PackageClass::options(RexxString *optionName, RexxString *newValu
 
     if (strOptionName==OREF_NULL)
     {
-        if (strNewValue!=OREF_NULL)     // no option for newValue given
+        if (!strNewValue.isNull())     // no option for newValue given
         {
             stringArgument(optionName, ARG_ONE);  // will raise error
         }
         return packageSettings.toString();
     }
 
-    // optionName is supplied, fetch current value
-    RexxObject * currentValue = OREF_NULL;
+    // optionName is supplied, fetch current value.  Translating the new
+    // options can run the garbage collector: protect the value to return
+    Protected<RexxObject> currentValue;
 
     typedef enum
     {
@@ -2657,10 +2659,12 @@ RexxObject    *PackageClass::options(RexxString *optionName, RexxString *newValu
  */
 RexxObject    *PackageClass::clzOptions(RexxString *optionName, RexxString *newValue)   // class level (override related)
 {
-    RexxString * strOptionName  = stringArgument(optionName, "optionName"); // first argument mandatory
-    RexxString * strNewValue    = optionalStringArgument(newValue,   OREF_NULL, "newValue");
+    // these can be new strings (from a MAKESTRING method), and nothing else refers to them
+    Protected<RexxString> strOptionName  = stringArgument(optionName, "optionName"); // first argument mandatory
+    Protected<RexxString> strNewValue    = optionalStringArgument(newValue,   OREF_NULL, "newValue");
 
-    RexxObject * currentValue   = OREF_NULL;
+    // translating the new options can run the garbage collector: protect the value to return
+    Protected<RexxObject> currentValue;
 
     typedef enum
     {
