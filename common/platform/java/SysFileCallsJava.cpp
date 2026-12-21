@@ -724,9 +724,10 @@ int orx_wasi_fstat(int fd, struct stat *st)
             return rxj_result(rc);
         }
         rxj_fill_stat(st, f);
-        if (f[F_TYPE] == 6)            /* a named pipe (\\.\pipe\name): its type alone, as */
-        {                              /* Windows' C library gives it, so that LINES and    */
-            st->st_mode = S_IFIFO;     /* CHARS count only what has been read already        */
+        if (f[F_TYPE] == 6)            /* a named pipe (\\.\pipe\name): its type alone,     */
+        {                              /* with no permissions, as Windows' C library gives  */
+            st->st_mode = S_IFIFO;     /* it: TRANSIENT, not readable, so LINES and CHARS   */
+                                       /* are 0, as natively                                */
             return 0;
         }
         int m = rxj_dev_modes[slot];
