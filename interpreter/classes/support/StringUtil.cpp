@@ -663,7 +663,7 @@ int  StringUtil::caselessCompare(const char *string1, const char *string2, size_
     // need to do this the hard way
     while (length--)
     {
-        int rc = Utilities::toUpper(*string1++) - Utilities::toUpper(*string2++);
+        int rc = (unsigned char)Utilities::toUpper(*string1++) - (unsigned char)Utilities::toUpper(*string2++);
         if (rc != 0)
         {
             return rc < 0 ? -1 : 1;
