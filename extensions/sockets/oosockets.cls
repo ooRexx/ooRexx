@@ -153,15 +153,55 @@
     TCPSocket connected to host and port through a proxy: its URL, a string
     or a URL, "http://[user:password@]proxy:port" (HTTP's CONNECT),
     "socks5://..." (SOCKS5; the name is looked up here) or "socks5h://..."
-    (the proxy looks it up); .nil, no proxy: as new. Network~proxyFor says
-    which. connectTimeout is for it all. What fails is 48.3; when it was the
+    (the proxy looks it up), "socks4://..." and "socks4a://..." the same with
+    SOCKS4, which has a user but no password; .nil, no proxy: as new.
+    Network~proxyFor says which. Or an Array of them, .nil a direct
+    connection (Network~proxiesFor's): tried in turn, the next only when one
+    cannot be reached. connectTimeout is for it all. What fails is 48.3; when it was the
     proxy that refused, additional[5] is "PROXY". remoteAddress is the
     proxy's. */
 ::method viaProxy class unguarded
   signal on halt name halted
   use strict arg proxy, host, port, connectTimeout = .nil
   if proxy == .nil then return self~new(host, port, connectTimeout)
+  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, .nil)
   return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout))
+halted:
+  raise propagate
+
+-- viaProxy with an Array of proxies (Network~proxiesFor's): tried in turn,
+-- .nil a direct connection; the next only when one cannot be reached (no
+-- connection to the proxy, or to the host directly), not when a proxy
+-- refuses. All in connectTimeout. options: a TLSSocket's, or .nil.
+::method viaEach class private unguarded
+  signal on halt name halted
+  use arg list, host, port, connectTimeout, options
+  tls = self~isSubclassOf(.TLSSocket) | self == .TLSSocket
+  if list~items == 0 then raise syntax 88.917 array("proxy", "must be .nil, a proxy's URL or an Array of them; found an empty Array")
+  timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
+  started = .DateTime~new
+  last = list~last
+  do i = 1 to last
+    left = timeout
+    if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
+    p = list[i]
+    do
+      if p == .nil then do
+        if tls then return self~new(host, port, options, left)
+        return self~new(host, port, left)
+      end
+      if tls then return self~new(.ProxyRoute~new(p, host, port, left, 48.4), options)
+      return self~new(.ProxyRoute~new(p, host, port, left))
+    catch c = syntax
+      goOn = i < last & c~code~left(3) == "48."
+      if goOn then do
+        if p == .nil then goOn = wordPos(c~additional[5], "SOCKET NAME") > 0
+        else goOn = c~additional[1]~startsWith("no connection to the proxy:")
+      end
+      if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
+      if \goOn then raise syntax (c~code) additional (c~additional)
+    end
+  end
 halted:
   raise propagate
 
@@ -271,8 +311,11 @@ halted:
   expose closed st desc name peerHost peerPort readTimeout writeTimeout
   signal on halt name halted
   use arg route
-  if route~proxy~scheme == "http" then why = self~askHttpProxy(route)
-  else why = self~askSocksProxy(route)
+  select case route~proxy~scheme
+    when "http" then why = self~askHttpProxy(route)
+    when "socks4", "socks4a" then why = self~askSocks4Proxy(route)
+    otherwise why = self~askSocksProxy(route)
+  end
   if why == .nil then do
     peerHost = route~host; peerPort = route~port   -- startTLS's name, and the errors'
     name = hostAndPort(peerHost, peerPort)
@@ -286,50 +329,75 @@ halted:
   raise propagate
 
 -- HTTP's CONNECT (RFC 9110, 9.3.6): .nil, or an Array: why not, the
--- error's name and its number (HTTP's).
+-- error's name and its number (HTTP's). With a user, the first request goes
+-- without the password, and the second answers what the proxy asked for:
+-- Digest (RFC 7616) if it offers it, else Basic (RFC 7617), so that a
+-- password never goes in clear to a proxy that takes Digest. The same
+-- connection, if the proxy keeps it, else a new one.
 ::method askHttpProxy private
   signal on halt name halted
   use arg route
   crlf = "0D0A"x
   where = hostAndPort(route~host, route~port)
-  request = "CONNECT" where "HTTP/1.1" || crlf || "Host:" where || crlf
   user = route~proxy~user
-  if user \== .nil then
-    request ||= "Proxy-Authorization: Basic" (user":"route~password)~encodeBase64 || crlf
-  why = self~tellProxy(route, request || crlf)
-  if why \== .nil then return why
-  room = 65536                               -- what the answer may take
-  loop until code >= 200                     -- 1xx: another answer follows
-    code = ""; schemes = ""
-    loop first = .true by 0
-      line = .mutableBuffer~new
-      do until ch == "0A"x
-        r = self~hearProxy(route, 1)
+  auth = ""; sent = ""; stale = .false
+  loop
+    request = "CONNECT" where "HTTP/1.1" || crlf || "Host:" where || crlf
+    if auth \== "" then request ||= "Proxy-Authorization:" auth || crlf
+    why = self~tellProxy(route, request || crlf)
+    if why \== .nil then return why
+    a = self~hearHttpProxy(route)
+    if a~isA(.Array) then return a
+    code = a~code
+    if code < 300 then return .nil
+    -- the first Digest whose algorithm is known; else Basic
+    known = .nil; names = ""
+    do c over a~challenges
+      names ||= " " || c[1]
+      if c[1]~lower == "digest", digestAlgorithm(c[2]) \== .nil then do
+        if known == .nil then known = c
+        else if known[1]~lower == "basic" then known = c
+      end
+      else if c[1]~lower == "basic", known == .nil then known = c
+    end
+    again = .false
+    select
+      when user == .nil then nop
+      when code \== 407 & code \== 401 then nop
+      when sent == "" then do                  -- the proxy asks: answer it
+        if known == .nil, a~challenges~items == 0 then known = .array~of("Basic", .directory~new)
+        if known \== .nil then do
+          if known[1]~lower == "basic", \.Network~proxyBasic then
+            return .array~of("the proxy asks for the password as Basic, in clear, and Network~proxyBasic is .false:" (code a~reason)~strip, "EACCES", code)
+          again = .true
+        end
+      end
+      -- a Digest nonce that has only run out: once more, with the new one
+      when sent == "digest", \stale, known \== .nil, known[1]~lower == "digest", -
+           known[2]["stale"] \== .nil, known[2]["stale"]~lower == "true" then do
+        stale = .true; again = .true
+      end
+      otherwise nop
+    end
+    if \again then leave
+    sent = known[1]~lower
+    if sent == "basic" then auth = "Basic" (user":"route~password)~encodeBase64~translate("", "0d0a"x)
+    else auth = self~digestAnswer(route, known[2], where)
+    if a~keeps then do                         -- what is left of the answer
+      if a~length > 0 then do
+        r = self~hearProxy(route, a~length)
         if r[1] \== "OK" then return r[2]
-        ch = r[2]
-        line~append(ch)
-        room -= 1
-        if room < 0 then return .array~of("the proxy's answer is longer than 65536 bytes", "EPROTO", 0)
-      end
-      line = line~string~strip("T", "0A"x)~strip("T", "0D"x)
-      if first then do
-        parse var line version code reason
-        if version~left(5) \== "HTTP/" | code~length \== 3 | code~verify("0123456789") > 0 then
-          return .array~of("the proxy did not answer as an HTTP proxy", "EPROTO", 0)
-        first = .false
-      end
-      else if line == "" then leave
-      else do
-        parse var line header ":" value
-        if header~strip~lower == "proxy-authenticate" then schemes ||= " " || value~word(1)
       end
     end
+    else do
+      why = self~proxyAgain(route)
+      if why \== .nil then return why
+    end
   end
-  if code < 300 then return .nil
-  reason = urlVisible(reason~strip~left(min(100, reason~strip~length)))
+  reason = a~reason
   answer = (code reason)~strip
   select
-    when code == 401, user \== .nil then       -- tinyproxy's
+    when code == 401, sent \== "" then        -- tinyproxy's
       return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
     when code \== 407 then do
       select case code
@@ -339,13 +407,147 @@ halted:
       end
       return .array~of("the proxy refused the connection:" answer, n, code)
     end
-    when schemes \== "", schemes~lower~wordPos("basic") == 0 then
-      return .array~of("the proxy asks for a kind of authentication that is not known here:" urlVisible(schemes~space(1, ","))~left(min(100, urlVisible(schemes~space(1, ","))~length)), "EACCES", code)
+    when known == .nil, names \== "" then do
+      names = urlVisible(names~space(1, ","))
+      return .array~of("the proxy asks for a kind of authentication that is not known here:" names~left(min(100, names~length)), "EACCES", code)
+    end
     when user == .nil then return .array~of("the proxy asks for a user and a password:" answer, "EACCES", code)
     otherwise return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
   end
 halted:
   raise propagate
+
+-- An HTTP proxy's answer, after the 1xx: a Directory (code, reason,
+-- challenges: an Array of Arrays, the scheme and a Directory of its
+-- parameters, by lowercase name; keeps: whether the connection can be used
+-- again; length: the bytes of the body), or an Array: why not (see
+-- askHttpProxy). It is read byte by byte, so that no byte of the host's is
+-- read; at most 16,384 bytes.
+::method hearHttpProxy private
+  signal on halt name halted
+  use arg route
+  room = 16384
+  loop until code >= 200                     -- 1xx: another answer follows
+    code = ""; reason = ""; version = ""
+    headers = .array~new
+    loop first = .true by 0
+      line = .mutableBuffer~new
+      do until ch == "0A"x
+        r = self~hearProxy(route, 1)
+        if r[1] \== "OK" then return r[2]
+        ch = r[2]
+        line~append(ch)
+        room -= 1
+        if room < 0 then return .array~of("the proxy's answer is longer than 16384 bytes", "EPROTO", 0)
+      end
+      line = line~string~strip("T", "0A"x)~strip("T", "0D"x)
+      if first then do
+        parse var line version code reason
+        if version~left(5) \== "HTTP/" | code~length \== 3 | code~verify("0123456789") > 0 then
+          return .array~of("the proxy did not answer as an HTTP proxy", "EPROTO", 0)
+        first = .false
+      end
+      else if line == "" then leave
+      else if line~left(1) == " " | line~left(1) == "09"x, headers~items > 0 then
+        headers[headers~items] ||= " " || line~strip   -- an old folded line
+      else headers~append(line)
+    end
+  end
+  a = .directory~new
+  a~code = code
+  a~reason = urlVisible(reason~strip~left(min(100, reason~strip~length)))
+  a~challenges = .array~new
+  connection = ""; length = .nil; chunked = .false
+  do h over headers
+    parse var h name ":" value
+    select case name~strip~lower
+      when "proxy-authenticate" then
+        do c over proxyChallenges(value)
+          a~challenges~append(c)
+        end
+      when "connection", "proxy-connection" then connection ||= "," || value~lower
+      when "content-length" then do
+        value = value~strip
+        if value~length > 0, value~length < 10, value~verify("0123456789") == 0 then length = value + 0
+        else chunked = .true                   -- not to be trusted: not used again
+      end
+      when "transfer-encoding" then chunked = .true
+      otherwise nop
+    end
+  end
+  words = connection~translate(" ", ",")~space(1)
+  if version == "HTTP/1.0" then a~keeps = wordPos("keep-alive", words) > 0
+  else a~keeps = wordPos("close", words) == 0
+  if chunked | length == .nil then a~keeps = .false
+  if length \== .nil, length > 1048576 then a~keeps = .false
+  a~length = length
+  return a
+halted:
+  raise propagate
+
+-- A new connection to the proxy, for the second request when it closed the
+-- first: .nil, or why not (see askHttpProxy).
+::method proxyAgain private
+  expose buffer atEnd
+  signal on halt name halted
+  use arg route
+  self~nFree
+  buffer = ""; atEnd = .false
+  timeout = route~timeLeft
+  if timeout == .nil then timeout = -1
+  else if timeout <= 0 then return .array~of("the proxy did not answer in time", "ETIMEDOUT", 0)
+  r = self~nConnect(route~proxy~host, route~proxy~port, timeout, 0, "", 0, .Network~lookupLeft)
+  loop while r[1] == "AGAIN"
+    r = self~nConnectMore(r[2])
+  end
+  select case r[1]
+    when "OK" then return .nil
+    when "TIMEOUT" then return .array~of("no connection to the proxy: timed out", "ETIMEDOUT", 0)
+    otherwise return .array~of("no connection to the proxy:" r[2], r[3], r[4])
+  end
+halted:
+  raise propagate
+
+-- Digest's Proxy-Authorization (RFC 7616) for a challenge's parameters; the
+-- method is CONNECT, but in the tests.
+::method digestAnswer private
+  use arg route, p, where, method = "CONNECT"
+  algorithm = digestAlgorithm(p)
+  hash = algorithm~changeStr("-sess", "")
+  user = route~proxy~user; password = route~password
+  realm = p["realm"]; if realm == .nil then realm = ""
+  nonce = p["nonce"]; if nonce == .nil then nonce = ""
+  qops = ""
+  if p["qop"] \== .nil then qops = p["qop"]~lower~translate(" ", ",")~space(1)
+  qop = ""
+  if wordPos("auth", qops) > 0 then qop = "auth"
+  else if wordPos("auth-int", qops) > 0 then qop = "auth-int"
+  cnonce = self~nRandomHex(16)
+  if cnonce == .nil then
+    raise syntax (errorCode(self)) additional (failureItems("the system gives no random numbers (" || -
+      route~host || ", port" route~port", through" hostAndPort(route~proxy~host, route~proxy~port)")", "EIO", 0, "", "SOCKET"))
+  ha1 = self~nDigest(hash, user":"realm":"password)
+  if algorithm~endsWith("-sess") then ha1 = self~nDigest(hash, ha1":"nonce":"cnonce)
+  a2 = method":"where
+  if qop == "auth-int" then a2 ||= ":" || self~nDigest(hash, "")
+  ha2 = self~nDigest(hash, a2)
+  if qop == "" then response = self~nDigest(hash, ha1":"nonce":"ha2)
+  else response = self~nDigest(hash, ha1":"nonce":00000001:"cnonce":"qop":"ha2)
+  hashed = .false
+  if p["userhash"] \== .nil then hashed = p["userhash"]~lower == "true"
+  if hashed then answer = 'Digest username="'self~nDigest(hash, user":"realm)'"'
+  else if user~verify(xrange("20"x, "7E"x)) == 0, user~pos('"') == 0, user~pos("\") == 0 then
+    answer = 'Digest username="'user'"'
+  else answer = "Digest username*=UTF-8''" || digestEncoded(user)
+  answer ||= ', realm="'quotedText(realm)'", nonce="'quotedText(nonce)'", uri="'where'", algorithm='algorithm
+  answer ||= ', response="'response'"'
+  if qop \== "" then answer ||= ", qop="qop", nc=00000001, cnonce=" || '"'cnonce'"'
+  if p["opaque"] \== .nil then answer ||= ', opaque="'quotedText(p["opaque"])'"'
+  if hashed then answer ||= ", userhash=true"
+  return answer
+
+::method nDigest private external "LIBRARY oosockets proxy_digest"
+::method nRandomHex private external "LIBRARY oosockets proxy_random_hex"
 
 -- SOCKS5 (RFC 1928, and 1929 for the user and the password): as
 -- askHttpProxy; the numbers are SOCKS5's.
@@ -409,6 +611,33 @@ halted:
   r = self~hearProxy(route, n + 2)
   if r[1] \== "OK" then return r[2]
   return .nil
+halted:
+  raise propagate
+
+-- SOCKS4, and SOCKS4a for a name that the proxy looks up: as askHttpProxy;
+-- the numbers are SOCKS4's (90 to 93). The user is the "user id", sent as
+-- it is; there is no password.
+::method askSocks4Proxy private
+  signal on halt name halted
+  use arg route
+  user = route~proxy~user
+  if user == .nil then user = ""
+  v4 = ipv4Bytes(route~address)
+  if v4 \== .nil then request = "0401"x || route~port~d2c(2) || v4 || user || "00"x
+  else request = "0401"x || route~port~d2c(2) || "00000001"x || user || "00"x || route~address || "00"x
+  why = self~tellProxy(route, request)
+  if why \== .nil then return why
+  r = self~hearProxy(route, 8)
+  if r[1] \== "OK" then return r[2]
+  code = r[2]~subchar(2)~c2d
+  if r[2]~left(1) \== "00"x | code < 90 | code > 93 then
+    return .array~of("the proxy did not answer as a SOCKS4 proxy", "EPROTO", 0)
+  select case code
+    when 90 then return .nil
+    when 91 then return .array~of("the proxy could not connect: it refused or failed", "SOCKS", code)
+    when 92 then return .array~of("the proxy could not connect: it cannot reach this machine's identd", "SOCKS", code)
+    otherwise return .array~of("the proxy could not connect: this machine's identd gave another user", "EACCES", code)
+  end
 halted:
   raise propagate
 
@@ -2528,6 +2757,7 @@ badValue:
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   call clientStaples options, "(" || host~string || ", port" port~string || ")"
+  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, options)
   return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout, 48.4), options)
 halted:
   raise propagate
@@ -7230,8 +7460,8 @@ halted:
 -- The class's own state: the limit of the lookups without a timeout of
 -- their own, and the name servers lookup asks, .nil the system's.
 ::method activate class
-  expose limit servers proxyDiscovery
-  limit = .nil; servers = .nil; proxyDiscovery = .true
+  expose limit servers proxyDiscovery proxyBasic
+  limit = .nil; servers = .nil; proxyDiscovery = .true; proxyBasic = .true
 
 /** lookupTimeout (P21): the seconds a lookup of a name may take when it has
     no timeout of its own; .nil, the default: as long as the system's
@@ -7338,7 +7568,8 @@ halted:
   echoes = .Echoes~new
   addresses = self~resolve(host, timeout)
   left = timeout - (.DateTime~new~fullDate - started) / 1000000
-  echoes~nStart(addresses, min(timeout, max(left, 0.001)))
+  r = echoes~nStart(addresses, min(timeout, max(left, 0.001)))
+  if r[1] \== "OK" then self~raiseLookup(r, host)
   do until r[1] \== "AGAIN"
     r = echoes~nWait
   end
@@ -7586,6 +7817,18 @@ halted:
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, "this machine's addresses")
 
+/** proxyBasic (class attribute): .true (the default), viaProxy may give an
+    HTTP proxy that asks for it the password as Basic, in clear, when it
+    offers no Digest; .false, never: it fails then (Rony, 22/12/2026; curl's
+    --proxy-digest). */
+::attribute proxyBasic get class unguarded
+::attribute proxyBasic set class unguarded
+  expose proxyBasic
+  use strict arg value
+  if value \== .true & value \== .false then
+    raise syntax 88.927 array("proxyBasic", value)
+  proxyBasic = value
+
 /** proxyDiscovery (class attribute): .true (the default), proxyFor lets the
     system ask the network which proxy to use, where the system's settings say
     so (WPAD); .false, never. */
@@ -7608,12 +7851,45 @@ halted:
     proxy's URL: 48.3.
     The system's settings may have a script to fetch: timeout, the seconds that
     it may take (.nil, the default: lookupTimeout's, or 10); then, and if it
-    cannot be fetched, it is as if there were none. */
+    cannot be fetched, it is as if there were none; 0 is refused. A script may
+    give several proxies: this is the first; proxiesFor gives them all. */
 ::method proxyFor class unguarded
-  expose proxyDiscovery
   signal on halt name halted
   use strict arg target, timeout = .nil
-  timeout = checkTimeout(timeout, "Network~proxyFor", "timeout")
+  list = self~proxyList(target, timeout, "Network~proxyFor")
+  -- an HTTPS proxy only if there is nothing else: viaProxy says it is not known
+  do p over list
+    if p~left(8) \== "https://" then return proxyMade(p)
+  end
+  return proxyMade(list[1])
+halted:
+  raise propagate
+
+/** proxiesFor(target [, timeout]) (P19): as proxyFor, but every proxy that
+    the settings give, in the order given: an Array, of URLs and of .nil, a
+    direct connection; for viaProxy, which tries them in turn. Only a
+    script gives more than one ("PROXY a:1; PROXY b:2; DIRECT"). An HTTPS
+    proxy, not known yet, is passed over, unless it is all there is. */
+::method proxiesFor class unguarded
+  signal on halt name halted
+  use strict arg target, timeout = .nil
+  list = self~proxyList(target, timeout, "Network~proxiesFor")
+  out = .array~new
+  do p over list
+    if p~left(8) \== "https://" then out~append(proxyMade(p))
+  end
+  if out~items == 0 then out~append(proxyMade(list[1]))
+  return out
+halted:
+  raise propagate
+
+-- proxyFor's and proxiesFor's: an Array of the proxies' URLs, strings, ""
+-- for a direct connection; never empty.
+::method proxyList class private unguarded
+  expose proxyDiscovery
+  signal on halt name halted
+  use arg target, timeout, who
+  if timeout \== .nil then timeout = checkTimeAbove0(timeout, "timeout")
   if timeout == .nil then timeout = self~lookupTimeout
   if timeout == .nil then timeout = 10
   scheme = ""; port = .nil
@@ -7630,7 +7906,7 @@ halted:
       raise syntax 88.917 array("target", "must be a host or a URL: it" r[2]"; found" urlVisible(target~string))
     host = r[2]
   end
-  if thisMachine(host) then return .nil
+  if thisMachine(host) then return .array~of("")
   if wordPos(scheme, "http ws") > 0 then do
     -- In a CGI program, HTTP_PROXY is the client's: its header "Proxy:"
     -- (httpoxy, CVE-2016-5385 and others). Windows knows no lowercase apart.
@@ -7648,7 +7924,7 @@ halted:
   end
   direct = value("no_proxy", , "ENVIRONMENT")
   if direct == "" then direct = value("NO_PROXY", , "ENVIRONMENT")
-  if proxyLeftOut(direct, host, port) then return .nil
+  if proxyLeftOut(direct, host, port) then return .array~of("")
   if proxy == "" then do
     kind = "https"
     if wordPos(scheme, "http ws") > 0 then kind = "http"
@@ -7661,15 +7937,19 @@ halted:
       r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
     end
     if r[1] \== "OK" then self~raiseLookup(r, "the system's proxy settings")
-    proxy = systemProxyFrom(r[2], kind, host, port)
-    if proxy == "" then return .nil
-    r = urlParts(proxy)
-    if r[1] == "OK" then return .URL~new(proxy)
-    raise syntax 48.3 additional (failureItems("the system's settings have a proxy that is not one:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+    list = systemProxiesFrom(r[2], kind, host, port)
+    if list~items == 0 then return .array~of("")
+    do proxy over list
+      if proxy == "" then iterate
+      r = urlParts(proxy)
+      if r[1] \== "OK" then
+        raise syntax 48.3 additional (failureItems("the system's settings have a proxy that is not one:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+    end
+    return list
   end
   if proxy~pos("://") == 0 then proxy = "http://"proxy
   r = urlParts(proxy)
-  if r[1] == "OK" then return .URL~new(proxy)
+  if r[1] == "OK" then return .array~of(proxy)
   raise syntax 48.3 additional (failureItems("the environment variable" name "is not a proxy's URL:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
 halted:
   raise propagate
@@ -8018,14 +8298,20 @@ halted:
   if r[1] \== "OK" then
     raise syntax 88.917 array("proxy", "must be .nil or a proxy's URL:" r[2]"; found" urlShown(text))
   proxy = .URL~new(text)
-  if wordPos(proxy~scheme, "http socks5 socks5h") == 0 then
-    raise syntax 88.917 array("proxy", "must be the URL of an HTTP, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
+  if wordPos(proxy~scheme, "http socks4 socks4a socks5 socks5h") == 0 then
+    raise syntax 88.917 array("proxy", "must be the URL of an HTTP, SOCKS4, SOCKS4a, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
   password = proxy~password
   if password == .nil then password = ""
   if proxy~user \== .nil then do
     if proxy~scheme == "http" then do
       if proxy~user~pos(":") > 0 then
         raise syntax 88.917 array("proxy", 'must have a user without ":"; found' urlShown(text))
+    end
+    else if proxy~scheme~left(6) == "socks4" then do
+      if proxy~password \== .nil then
+        raise syntax 88.917 array("proxy", "must have no password, since SOCKS4 has none; found" urlShown(text))
+      if proxy~user~length > 255 | proxy~user~pos("00"x) > 0 then
+        raise syntax 88.917 array("proxy", "must have a user of at most 255 bytes, without NUL; found" urlShown(text))
     end
     else if proxy~user == "" | proxy~user~length > 255 | password == "" | password~length > 255 then
       raise syntax 88.917 array("proxy", "must have a user and a password of 1 to 255 bytes, or none; found" urlShown(text))
@@ -8045,6 +8331,23 @@ halted:
   port = r[2]
   timeout = checkTimeout(timeout, "viaProxy", "connectTimeout")
   address = host
+  if proxy~scheme~left(6) == "socks4", ipv6Bytes(host) \== .nil then
+    raise syntax 88.917 array("host", "must be an IPv4 address or a name, since a SOCKS4 proxy knows no other; found" host)
+  if proxy~scheme == "socks4", ipv4Bytes(host) == .nil then do
+    -- the name is looked up here, and only IPv4 can be sent
+    do
+      addresses = .Network~resolve(host, timeout)
+    catch c = syntax
+      raise syntax (code) additional (c~additional)
+    end
+    address = .nil
+    do a over addresses until address \== .nil
+      if a~pos(":") == 0 then address = a
+    end
+    if address == .nil then
+      raise syntax (code) additional (failureItems("the host has no IPv4 address, and a SOCKS4 proxy knows no other (" || -
+        host || ", port" port", through" hostAndPort(proxy~host, proxy~port)")", "EAFNOSUPPORT", 0, "", "PROXY"))
+  end
   if proxy~scheme == "socks5", ipv4Bytes(host) == .nil, ipv6Bytes(host) == .nil then do
     -- the name is looked up here; an IPv4 address, if it has one: many
     -- proxies have no IPv6
@@ -8068,6 +8371,100 @@ halted:
   expose timeout started
   if timeout == .nil then return .nil
   return timeout - (.DateTime~new - started)~totalSeconds
+
+-- A Proxy-Authenticate header's challenges (RFC 9110, 11.6.1; several may
+-- be in one header, between commas): an Array of Arrays, the scheme and a
+-- Directory of its parameters by lowercase name, unquoted.
+::routine proxyChallenges
+  use arg text
+  out = .array~new
+  tchar = xrange("a", "z") || xrange("A", "Z") || "0123456789!#$%&'*+-.^_`|~"
+  i = 1; n = text~length
+  loop while i <= n
+    -- the scheme
+    i = skipBlanks(text, i, .true)
+    if i > n then leave
+    e = text~verify(tchar, "N", i); if e == 0 then e = n + 1
+    if e == i then do; i += 1; iterate; end   -- not a token: passed over
+    params = .directory~new
+    out~append(.array~of(text~substr(i, e - i), params))
+    i = e
+    -- its parameters, or a token68
+    loop
+      j = skipBlanks(text, i, .false)
+      if j > n then do; i = j; leave; end
+      if text~subchar(j) == "," then do
+        k = skipBlanks(text, j + 1, .true)
+        e = text~verify(tchar, "N", k); if e == 0 then e = n + 1
+        if e == k | text~subchar(skipBlanks(text, e, .false)) \== "=" then do; i = j + 1; leave; end   -- the next challenge
+        j = k
+      end
+      e = text~verify(tchar, "N", j); if e == 0 then e = n + 1
+      name = text~substr(j, e - j)
+      k = skipBlanks(text, e, .false)
+      if name == "" | text~subchar(k) \== "=" | text~subchar(k + 1) == "=" then do   -- a token68
+        e = text~verify(tchar || "/", "N", j); if e == 0 then e = n + 1
+        e = text~verify("=", "N", e); if e == 0 then e = n + 1
+        i = max(e, j + 1); iterate
+      end
+      k = skipBlanks(text, k + 1, .false)
+      if text~subchar(k) == '"' then do
+        value = .mutableBuffer~new
+        k += 1
+        loop while k <= n, text~subchar(k) \== '"'
+          if text~subchar(k) == "\" then k += 1
+          value~append(text~subchar(k)); k += 1
+        end
+        value = value~string; k += 1
+      end
+      else do
+        e = text~verify(tchar, "N", k); if e == 0 then e = n + 1
+        value = text~substr(k, e - k); k = e
+      end
+      if params[name~lower] == .nil then params[name~lower] = value
+      i = k
+    end
+  end
+  return out
+
+-- The first character at or after i that is not a blank (nor a comma, if
+-- commas too): n + 1 if none.
+::routine skipBlanks
+  use arg text, i, commas
+  set = " " || "09"x
+  if commas then set ||= ","
+  p = text~verify(set, "N", i)
+  if p == 0 then return text~length + 1
+  return p
+
+-- A Digest challenge's algorithm, as written in the answer, if known here:
+-- MD5 (if none is named), SHA-256, SHA-512-256, and their -sess forms; .nil,
+-- another.
+::routine digestAlgorithm
+  use arg p
+  a = p["algorithm"]
+  if a == .nil then return "MD5"
+  known = "MD5 MD5-sess SHA-256 SHA-256-sess SHA-512-256 SHA-512-256-sess"
+  w = wordPos(a~upper, known~upper)
+  if w == 0 then return .nil
+  return known~word(w)
+
+-- A text inside a quoted string: '"' and "\" escaped.
+::routine quotedText
+  use arg text
+  return text~changeStr("\", "\\")~changeStr('"', '\"')
+
+-- RFC 8187's encoding of a UTF-8 text (for username*).
+::routine digestEncoded
+  use arg text
+  out = .mutableBuffer~new
+  keep = xrange("a", "z") || xrange("A", "Z") || "0123456789!#$&+-.^_`|~"
+  do i = 1 to text~length
+    c = text~subchar(i)
+    if keep~pos(c) > 0 then out~append(c)
+    else out~append("%" || c~c2x)
+  end
+  return out~string
 
 -- An address's bytes, 4 or 16 (an IPv4 one written as IPv6: 4), or .nil.
 ::routine addressBytes
@@ -8103,29 +8500,42 @@ halted:
   end
   return .false
 
+-- A proxy's URL as proxyFor gives it: a URL; "", .nil.
+::routine proxyMade
+  use arg text
+  if text == "" then return .nil
+  return .URL~new(text)
+
 -- What the system's settings say (sysproxy.h: an Array) for a URL of this kind
--- ("http", "https"): the proxy's URL, a string; "", none.
-::routine systemProxyFrom
+-- ("http", "https"): an Array of the proxies' URLs, strings, in order, "" for
+-- a direct connection; empty, none. A script's "SOCKS" is SOCKS4, as the
+-- browsers take it (Chromium's proxy_string_util.cc: "Default to v4 for
+-- compatibility"); so is Windows' "socks=" (Chromium's proxy_config.cc);
+-- macOS's own SOCKS proxy is SOCKS5 (Chromium's proxy_chain_util_apple.cc).
+::routine systemProxiesFrom
   use arg says, kind, host, port
+  list = .array~new
   select case says[1]
     when "LIST" then do
-      later = ""
       do entry over says~section(2)
         parse var entry what name number
-        if what == "direct" then return ""
+        if what == "direct" then do
+          list~append("")
+          iterate
+        end
         if name~pos(":") > 0, name~left(1) \== "[" then name = "["name"]"
         if number > 0 then name ||= ":"number
         select case what
-          when "http" then return "http://"name
-          when "socks" then return "socks5h://"name
-          otherwise if later == "" then later = "https://"name
+          when "http" then list~append("http://"name)
+          when "socks" then list~append("socks5h://"name)
+          when "socks4" then list~append("socks4://"name)
+          otherwise list~append("https://"name)   -- viaProxy says that it is not known
         end
       end
-      return later                             -- viaProxy says that it is not known
     end
     when "SETTINGS" then do
       -- "a:1", for all; or "http=a:1;https=b:2;socks=c:3"
-      if windowsLeftOut(says[3], kind, host, port) then return ""
+      if windowsLeftOut(says[3], kind, host, port) then return list
       all = ""; mine = ""; socks = ""
       do item over says[2]~translate("  ", ";" || "09"x)~space(1)~makeArray(" ")
         parse var item what "=" name
@@ -8139,16 +8549,18 @@ halted:
       end
       if mine == "" then mine = all
       if mine \== "" then do
-        if mine~pos("://") > 0 then return mine
-        return "http://"mine
+        if mine~pos("://") > 0 then list~append(mine)
+        else list~append("http://"mine)
       end
-      if socks == "" then return ""
-      parse var socks "://" name
-      if name == "" then name = socks
-      return "socks5h://"name
+      else if socks \== "" then do
+        parse var socks "://" name
+        if name == "" then name = socks
+        list~append("socks4://"name)
+      end
     end
-    otherwise return ""
+    otherwise nop
   end
+  return list
 
 -- Whether Windows' list of what goes without a proxy has the host: items
 -- between ";" or blanks: "[scheme://]host[:port]", where "*" is any

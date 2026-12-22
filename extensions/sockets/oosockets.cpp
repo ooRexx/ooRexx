@@ -82,7 +82,7 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <random>
+#include <random>                           // (not for randomness: systemRandom)
 #include <ctime>
 
 #ifdef _WIN32
@@ -149,6 +149,10 @@
     #include <sys/sockio.h>               // SIOCATMARK there
   #endif
   #include <sys/stat.h>
+  #include <cstdlib>                       // arc4random_buf (macOS, the BSDs)
+  #if defined(__linux__) || defined(__sun)
+    #include <sys/random.h>                // getrandom
+  #endif
   #include <pwd.h>                         // getpwuid_r: the peer's user (P16's rest)
   #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__)
     #include <sys/param.h>                 // __FreeBSD_version
@@ -179,6 +183,7 @@
 #include "ossl.h"                           // OpenSSL loaded when first used
 #include "idna.h"                           // internationalized host names (R3)
 #include "sysproxy.h"                       // the system's proxy settings (R11)
+#include "digest.h"                         // HTTP Digest's hashes, for proxies
 
 #ifdef __APPLE__
   #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
@@ -812,6 +817,76 @@ static RexxArrayObject againSent(RexxMethodContext *context, size_t sent, double
     context->ArrayAppend(r, context->StringSize(sent));
     context->ArrayAppend(r, context->DoubleToObject(left));
     return r;
+}
+
+// n bytes from the system's own randomness, never from a library's that may
+// throw (Rony, 22/12/2026): BCryptGenRandom on Windows, arc4random_buf on
+// macOS and the BSDs, getrandom on Linux and Solaris/illumos, else
+// /dev/urandom. False if none answers.
+static bool systemRandom(void *buf, size_t n)
+{
+#ifdef _WIN32
+    return BCryptGenRandom(nullptr, (PUCHAR)buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    arc4random_buf(buf, n);
+    return true;
+#else
+    unsigned char *p = (unsigned char *)buf;
+    size_t have = 0;
+  #if defined(__linux__) || defined(__sun)
+    while (have < n)
+    {
+        ssize_t r = getrandom(p + have, n - have, 0);
+        if (r > 0)
+        {
+            have += (size_t)r;
+        }
+        else if (r < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        else
+        {
+            break;                     // ENOSYS: an old kernel; the file below
+        }
+    }
+  #endif
+    if (have < n)
+    {
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            return false;
+        }
+        while (have < n)
+        {
+            ssize_t r = read(fd, p + have, n - have);
+            if (r > 0)
+            {
+                have += (size_t)r;
+            }
+            else if (!(r < 0 && errno == EINTR))
+            {
+                break;
+            }
+        }
+        close(fd);
+    }
+    return have == n;
+#endif
+}
+
+// A random number for a file's name, where nothing depends on it being
+// secret: the system's, or the clock's if it has none.
+static unsigned nameRandom()
+{
+    unsigned u = 0;
+    if (!systemRandom(&u, sizeof(u)))
+    {
+        static std::atomic<unsigned> count{0};
+        u = (unsigned)std::chrono::steady_clock::now().time_since_epoch().count() ^ (++count * 2654435761u);
+    }
+    return u;
 }
 
 static RexxArrayObject closedResult(RexxMethodContext *context)
@@ -9107,7 +9182,7 @@ static const wchar_t KEY_PREFIX[] = L"oosockets-";
 static std::wstring randomHex(int bytes)
 {
     unsigned char rnd[32];
-    BCryptGenRandom(nullptr, rnd, (ULONG)bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    systemRandom(rnd, (size_t)bytes);
     std::wstring s;
     for (int i = 0; i < bytes; i++)
     {
@@ -10997,6 +11072,38 @@ RexxMethod1(logical_t, tls_short_lived, RexxStringObject, der)
 {
     CertFacts c = certFacts(std::string(context->StringData(der), context->StringLength(der)));
     return c.ok && shortLived(c);
+}
+
+// nDigest(name, data): Digest's hash (RFC 7616) of data, "MD5", "SHA-256" or
+// "SHA-512-256", in lowercase hexadecimal; .nil for another name.
+RexxMethod2(RexxObjectPtr, proxy_digest, CSTRING, name, RexxStringObject, data)
+{
+    std::string out;
+    if (!httpdigest::httpDigest(name, std::string(context->StringData(data), context->StringLength(data)), out))
+    {
+        return context->Nil();
+    }
+    return context->NewString(out.data(), out.size());
+}
+
+// nRandomHex(n): n random bytes (at most 64), from the system's randomness,
+// in lowercase hexadecimal (a Digest answer's cnonce); .nil if the system
+// gives none.
+RexxMethod1(RexxObjectPtr, proxy_random_hex, int, n)
+{
+    static const char hex[] = "0123456789abcdef";
+    unsigned char bytes[64];
+    if (n < 1 || n > 64 || !systemRandom(bytes, (size_t)n))
+    {
+        return context->Nil();
+    }
+    std::string out;
+    for (int i = 0; i < n; i++)
+    {
+        out.push_back(hex[bytes[i] >> 4]);
+        out.push_back(hex[bytes[i] & 15]);
+    }
+    return context->NewString(out.data(), out.size());
 }
 
 RexxMethod1(RexxArrayObject, tls_sha256, RexxStringObject, data)
@@ -16654,8 +16761,12 @@ RexxMethod0(RexxArrayObject, socket_local_host_name)
 // that are up, each once; elsewhere empty.
 RexxMethod0(RexxArrayObject, network_dns_setup)
 {
-    std::random_device rd;
-    unsigned id = (unsigned)rd() & 0xffff;
+    unsigned short id16 = 0;
+    if (!systemRandom(&id16, sizeof(id16)))
+    {
+        return errorArray(context, "the system gives no random numbers", "EIO", 0, "", "SOCKET");
+    }
+    unsigned id = id16;
     RexxArrayObject servers = context->NewArray(0);
 #ifdef _WIN32
     ULONG size = 16384;
@@ -22819,7 +22930,7 @@ static Sock *unixEnd(sock_t fd, bool dgram, bool connected)
 // Whether the end Windows' pair accepted (b) is the one it connected (a):
 // b's peer is this process (SIO_AF_UNIX_GETPEERPID), and 16 random bytes
 // written on a arrive on b. a and b are blocking here.
-static bool pairIsOurs(sock_t a, sock_t b, std::random_device &rd)
+static bool pairIsOurs(sock_t a, sock_t b)
 {
     ULONG pid = 0;
     DWORD bytes = 0;
@@ -22828,7 +22939,11 @@ static bool pairIsOurs(sock_t a, sock_t b, std::random_device &rd)
     {
         return false;
     }
-    unsigned token[4] = {(unsigned)rd(), (unsigned)rd(), (unsigned)rd(), (unsigned)rd()};
+    unsigned token[4];
+    if (!systemRandom(token, sizeof(token)))
+    {
+        return false;
+    }
     if (send(a, (const char *)token, (int)sizeof(token), 0) != (int)sizeof(token))
     {
         return false;
@@ -22875,14 +22990,13 @@ RexxMethod1(RexxArrayObject, unix_pair, CSTRING, kind)
     // ours, by its peer's process id and a random token sent across, else
     // both are closed and it is tried again on another path (Rony,
     // 11/12/2026).
-    std::random_device rd;
     int e = 0;
     bool made = false;
     for (int tries = 0; tries < 8 && !made; tries++)
     {
         char name[64];
         snprintf(name, sizeof(name), "oosockets-%lu-%08x%08x.sock", (unsigned long)GetCurrentProcessId(),
-                 (unsigned)rd(), (unsigned)rd());
+                 nameRandom(), nameRandom());
         std::string path = std::string(dir, n) + name;
         UnixAddr a;
         socklen_type len = 0;
@@ -22930,7 +23044,7 @@ RexxMethod1(RexxArrayObject, unix_pair, CSTRING, kind)
         DeleteFileA(path.c_str());
         if (e == 0)
         {
-            made = pairIsOurs(fds[0], fds[1], rd);
+            made = pairIsOurs(fds[0], fds[1]);
         }
         if (!made)
         {
@@ -23031,12 +23145,11 @@ static RexxArrayObject unixAutoName(RexxMethodContext *context, sock_t fd)
     {
         dir += '/';
     }
-    std::random_device rd;
     int err = 0;
     for (int tries = 0; tries < 16; tries++)
     {
         char name[64];
-        snprintf(name, sizeof(name), "oosockets-%ld-%08x.sock", (long)getpid(), (unsigned)rd());
+        snprintf(name, sizeof(name), "oosockets-%ld-%08x.sock", (long)getpid(), nameRandom());
         std::string path = dir + name;
         UnixAddr a;
         socklen_type len = 0;
@@ -24617,10 +24730,9 @@ RexxMethod2(RexxArrayObject, echo_start, RexxArrayObject, addresses, double, tim
 {
     std::unique_ptr<EchoRun> run(new EchoRun);
     run->deadline = deadlineFrom(timeout);
-    std::random_device random;
-    for (size_t i = 0; i < ECHO_TOKEN; i++)
+    if (!systemRandom(run->token, ECHO_TOKEN))
     {
-        run->token[i] = (char)random();
+        return errorArray(context, "the system gives no random numbers", "EIO", 0, "", "SOCKET");
     }
     size_t n = context->ArrayItems(addresses);
     for (size_t i = 1; i <= n; i++)
@@ -24978,6 +25090,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_peer_certificates, socket_peer_certificates),
     REXX_METHOD(socket_accepted_issuers, socket_accepted_issuers),
     REXX_METHOD(tls_sha256,      tls_sha256),
+    REXX_METHOD(proxy_digest,    proxy_digest),
+    REXX_METHOD(proxy_random_hex, proxy_random_hex),
     REXX_METHOD(tls_short_lived, tls_short_lived),
     REXX_METHOD(tls_store_problem, tls_store_problem),
     REXX_METHOD(socket_stapled,  socket_stapled),

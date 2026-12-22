@@ -42,7 +42,9 @@
    systemProxy(url, ms, discover) gives a list of texts:
      "NONE"                       no settings, or none that give a proxy
      "LIST", entry...             what to try, in order: "http HOST PORT",
-                                  "https HOST PORT", "socks HOST PORT", "direct"
+                                  "https HOST PORT", "socks HOST PORT" (the
+                                  settings': macOS's SOCKS5), "socks4 HOST PORT"
+                                  (a script's "SOCKS", as browsers take it), "direct"
      "SETTINGS", proxies, bypass  as Windows writes them ("a:1", or
                                   "http=a:1;https=b:2;socks=c:3"; "*.local;<local>"),
                                   which Windows leaves to the program to read
@@ -179,7 +181,8 @@ inline bool runScript(HMODULE dll, const wchar_t *script, bool detect, const std
                         out.push_back("direct");
                         continue;
                     }
-                    const char *kind = e.ProxyScheme == INTERNET_SCHEME_SOCKS ? "socks"
+                    // only a script's: "SOCKS" there is SOCKS4 (Chromium, Firefox)
+                    const char *kind = e.ProxyScheme == INTERNET_SCHEME_SOCKS ? "socks4"
                                      : e.ProxyScheme == INTERNET_SCHEME_HTTPS ? "https" : "http";
                     out.push_back(std::string(kind) + " " + narrow(e.pwszProxy) + " " + std::to_string((int)e.ProxyPort));
                 }
@@ -329,8 +332,10 @@ inline std::string text(CFTypeRef t)
     return buf;
 }
 
-// The entries of a list of CFNetwork's, but its scripts.
-inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out)
+// The entries of a list of CFNetwork's, but its scripts. A SOCKS proxy is
+// "socks4" if a script gave it (its "SOCKS" is SOCKS4 for the browsers),
+// "socks" if the settings did (SOCKS5, the only one macOS knows).
+inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out, bool fromScript)
 {
     for (CFIndex i = 0; i < CFArrayGetCount(list); i++)
     {
@@ -355,7 +360,7 @@ inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out)
         }
         if (!host.empty())
         {
-            out.push_back(std::string(http ? "http " : "socks ") + host + " " + std::to_string(port));
+            out.push_back(std::string(http ? "http " : fromScript ? "socks4 " : "socks ") + host + " " + std::to_string(port));
         }
     }
 }
@@ -402,7 +407,7 @@ inline bool runScript(const Net &net, CFURLRef script, CFURLRef url, int ms, Pro
     {
         return false;
     }
-    entries(net, run.list, out);
+    entries(net, run.list, out, true);
     CFRelease(run.list);
     return true;
 }
@@ -453,7 +458,7 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
         }
         if (out.size() == 1)
         {
-            entries(net, list, out);
+            entries(net, list, out, false);
         }
         CFRelease(list);
     }
