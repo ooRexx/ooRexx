@@ -175,9 +175,8 @@ return mime
 
 ::method init
 expose mimever type encoding id description disposition content multiparts
-use strict arg
+use strict arg type = 'multipart/mixed'
 mimever = '1.0'
-type = 'multipart/mixed'
 encoding = ''
 id = ''
 description = ''
