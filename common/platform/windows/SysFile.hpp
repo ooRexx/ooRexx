@@ -150,6 +150,7 @@ protected:
     bool   device;          // this stream is a device.
     bool   writeable;       // stream is capable of output
     bool   readable;        // stream is capable in input
+    bool   namedPipe;       // a pipe that we opened by its name
     bool   isTTY;           // a keyboard based stream.
     char  *buffer;          // our read/write buffer.
     size_t bufferSize;      // the size of the buffer

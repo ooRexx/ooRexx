@@ -1872,8 +1872,9 @@ int64_t StreamInfo::lines(bool quick)
     // is this a non-persisent stream?
     if (fileInfo.isTransient())
     {
-        // just return a success/failure indicator
-        return fileInfo.hasData() ? 1 : 0;
+        // just return a success/failure indicator.  A stream opened for WRITE
+        // may have been opened for reading too: do not wait for data there.
+        return !write_only && fileInfo.hasData() ? 1 : 0;
     }
     // non-input stream?  Never have lines for those
     if (!read_only && !read_write)
@@ -1995,8 +1996,9 @@ int64_t StreamInfo::chars()
     // is this a non-persisent stream?
     if (fileInfo.isTransient())
     {
-        // just return a success/failure indicator
-        return fileInfo.hasData() ? 1 : 0;
+        // just return a success/failure indicator.  A stream opened for WRITE
+        // may have been opened for reading too: do not wait for data there.
+        return !write_only && fileInfo.hasData() ? 1 : 0;
     }
     // non-input stream?  Never have lines for those
     if (!read_only && !read_write)

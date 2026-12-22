@@ -112,6 +112,7 @@ SysFile::SysFile()
     device = false;
     writeable = false;
     readable = false;
+    namedPipe = false;
     isTTY = false;
     buffer = NULL;
     bufferSize = DEFAULT_BUFFER_SIZE;
@@ -168,6 +169,14 @@ bool SysFile::open(const char *name, int openFlags, int openMode, int shareMode)
     }
 
     getStreamTypeInfo();
+    // Windows says that a pipe is a pipe, but gives no permissions for it:
+    // whether we can read from it depends on how we have opened it
+    struct _stati64 fileInfo;
+    namedPipe = _fstati64(fileHandle, &fileInfo) == 0 && (fileInfo.st_mode & _S_IFMT) == _S_IFIFO;
+    if (namedPipe)
+    {
+        readable = (openFlags & (_O_WRONLY | _O_RDWR)) != _O_WRONLY;
+    }
     // set the default buffer size (and allocate the buffer)
     setBuffering(true, 0);
     return true;
@@ -185,6 +194,7 @@ bool SysFile::open(int handle)
 {
     // we didn't open this.
     openedHandle = false;
+    namedPipe = false;
     fileHandle = handle;
     ungetchar = -1;            // -1 indicates no char
     getStreamTypeInfo();
@@ -1300,6 +1310,21 @@ bool SysFile::hasData()
     if (isTTY)
     {
         return (_kbhit() != 0) ? 1 : 0;
+    }
+
+    // _eof() only knows about the data that has arrived already, and the other
+    // end of a named pipe may still be writing: as on Unix, we read a character
+    // (this waits until there is one, or the other end closes the pipe), and
+    // keep it for the next read.
+    if (namedPipe)
+    {
+        char c;
+        size_t bytesRead;
+        if (!read(&c, 1, bytesRead) || bytesRead == 0)
+        {
+            return false;
+        }
+        return ungetc(c);
     }
 
     // we've already checked for buffered input, now check to see if the .
