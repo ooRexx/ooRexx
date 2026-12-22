@@ -9177,13 +9177,18 @@ struct WinIdentity
 };
 
 static const wchar_t KEY_PREFIX[] = L"oosockets-";
+static const char NO_RANDOM[] = "Windows gives no random numbers";
 
-// Random bytes as hex (wide), for a key's name or a password used once.
+// Random bytes as hex (wide), for a key's name or a password used once; "" if
+// the system gives none.
 static std::wstring randomHex(int bytes)
 {
     unsigned char rnd[32];
-    systemRandom(rnd, (size_t)bytes);
     std::wstring s;
+    if (!systemRandom(rnd, (size_t)bytes))
+    {
+        return s;
+    }
     for (int i = 0; i < bytes; i++)
     {
         wchar_t two[3];
@@ -9195,12 +9200,18 @@ static std::wstring randomHex(int bytes)
 
 // The name of a key persisted for Schannel, new each time:
 // "oosockets-<process id>-<32 hex>". The process id lets a later process
-// tell the keys left by one that died before deleting them (sweepKeys).
+// tell the keys left by one that died before deleting them (sweepKeys). "" if
+// the system gives no random numbers.
 static std::wstring keyName()
 {
+    std::wstring random = randomHex(16);
+    if (random.empty())
+    {
+        return random;
+    }
     wchar_t pid[16];
     swprintf(pid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
-    return std::wstring(KEY_PREFIX) + pid + L"-" + randomHex(16);
+    return std::wstring(KEY_PREFIX) + pid + L"-" + random;
 }
 
 // Whether the process id of a key's name is a process that has ended:
@@ -9294,7 +9305,17 @@ static bool attachKey(WinIdentity &id, const std::string &pkcs8, const wchar_t *
         why = "cannot read the private key: " + secText(st);
         return false;
     }
-    std::wstring name = keyName();
+    std::wstring name;
+    if (persist)
+    {
+        name = keyName();
+        if (name.empty())
+        {
+            NCryptFreeObject(prov);
+            why = NO_RANDOM;
+            return false;
+        }
+    }
     std::wstring pw = secret != nullptr ? secret : L"";
     NCryptBuffer buffers[2];
     ULONG nb = 0;
@@ -9463,7 +9484,12 @@ static bool winIdentity(const std::string &data, const char *password, bool pers
         // of ours, as for PEM. The file's own keys go with its store.
         std::wstring secret = randomHex(16);
         std::string pkcs8;
-        bool ok = exportKey(leaf, secret, pkcs8, why);
+        bool ok = !secret.empty();
+        if (!ok)
+        {
+            why = NO_RANDOM;
+        }
+        ok = ok && exportKey(leaf, secret, pkcs8, why);
         if (ok)
         {
             id.store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
@@ -13587,9 +13613,9 @@ RexxMethod1(RexxStringObject, network_to_unicode, RexxStringObject, name)
     return context->String(out.c_str(), out.size());
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
 // What the system's settings say of proxies (sysproxy.h) for a URL. They may
-// have a script to fetch, so it is asked in a thread of its own, as a lookup.
+// have a script to fetch, or be another program's to give (GNOME's), so it is
+// asked in a thread of its own, as a lookup.
 struct ProxyAsked
 {
     ProxyAnswer answer;                // written before done is set
@@ -13614,7 +13640,6 @@ static void proxyThread(std::shared_ptr<ProxyAsked> p, std::string url, int ms, 
     p->cv.notify_all();
     lookupThreads--;
 }
-#endif
 
 // Network~proxyFor: "OK" and an Array of what systemProxy says, or "AGAIN", to
 // be called again with the same arguments. ms: what a script may take.
@@ -13652,10 +13677,15 @@ RexxMethod3(RexxArrayObject, network_system_proxy, CSTRING, url, int, ms, logica
         }
     }
 #endif
-#if defined(_WIN32) || defined(__APPLE__)
     if (answer.empty())
     {
+#if defined(_WIN32) || defined(__APPLE__)
         std::string key = std::string(discover ? "1" : "0") + std::to_string(ms) + " " + url;
+#else
+        // a desktop's settings are the same for every URL: one thread at most,
+        // even if it never ends
+        std::string key;
+#endif
         std::shared_ptr<ProxyAsked> p;
         {
             std::lock_guard<std::mutex> guard(proxiesMu);
@@ -13715,13 +13745,17 @@ RexxMethod3(RexxArrayObject, network_system_proxy, CSTRING, url, int, ms, logica
             return statusResult(context, "AGAIN");
         }
         answer = p->answer;
-    }
-#else
-    if (answer.empty())
-    {
-        answer = systemProxy(url, ms, discover != 0);
-    }
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // read again the next time: it costs little
+        lock.unlock();
+        std::lock_guard<std::mutex> guard(proxiesMu);
+        auto at = proxiesAsked.find(key);
+        if (at != proxiesAsked.end() && at->second == p)
+        {
+            proxiesAsked.erase(at);
+        }
 #endif
+    }
     RexxArrayObject texts = context->NewArray(answer.size());
     for (const std::string &t : answer)
     {

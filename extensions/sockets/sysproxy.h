@@ -48,6 +48,12 @@
      "SETTINGS", proxies, bypass  as Windows writes them ("a:1", or
                                   "http=a:1;https=b:2;socks=c:3"; "*.local;<local>"),
                                   which Windows leaves to the program to read
+     "DESKTOP", http, https, socks, except, reversed [, user, password]
+                                  what a desktop of another Unix system has: for
+                                  each kind "", or "[SCHEME://][USER@]HOST[:PORT]",
+                                  the port also after a blank; the hosts without a
+                                  proxy, or, if reversed is "1", the only ones with
+                                  it; and the http one's user, if it is apart
    The settings may name a script (PAC), or say that the network is to be asked
    for one (WPAD: not looked at if discover is false). The system finds it,
    fetches it and runs it (Rony, 21/12/2026: no code of ours for that), in ms
@@ -472,9 +478,274 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
 
 #else
 
+// The other Unix systems have no settings of the system's own: the desktops
+// have them (Rony, 22/12/2026: read by us, as Chromium does, not by libproxy,
+// whose versions differ; Chromium's proxy_config_service_linux.cc). Which
+// desktop, XDG_CURRENT_DESKTOP says: without one (a service, cron), none.
+// GNOME, and those that keep its settings: GSettings, libgio, loaded when first
+// asked. KDE Plasma 5 and 6: the file kioslaverc.
+
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <fstream>
+#include <map>
+
+namespace sysproxy
+{
+
+inline std::string environment(const char *name)
+{
+    const char *v = getenv(name);
+    return v != nullptr ? v : "";
+}
+
+inline std::string trimmed(const std::string &s)
+{
+    size_t from = s.find_first_not_of(" \t\r\n");
+    return from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(" \t\r\n") - from + 1);
+}
+
+// 'G', GNOME's settings; 'K', KDE's; 0, none known.
+inline char desktop()
+{
+    std::string all = environment("XDG_CURRENT_DESKTOP") + ":";
+    size_t from = 0, colon;
+    while ((colon = all.find(':', from)) != std::string::npos)
+    {
+        std::string name = all.substr(from, colon - from);
+        from = colon + 1;
+        if (name == "KDE")
+        {
+            return 'K';
+        }
+        for (const char *g : {"GNOME", "Unity", "X-Cinnamon", "Cinnamon", "Deepin", "DDE", "Pantheon", "UKUI", "COSMIC", "MATE"})
+        {
+            if (name == g)
+            {
+                return 'G';
+            }
+        }
+    }
+    return 0;
+}
+
+// The part of GIO that reads settings, its types all pointers here (no header
+// of GLib's to build). g_settings_new and the reading of a key that a schema
+// has not end the program: each is asked for first.
+struct Gio
+{
+    void *(*sourceDefault)();
+    void *(*sourceLookup)(void *, const char *, int);
+    int (*hasKey)(void *, const char *);
+    void *(*settingsNew)(void *, void *, const char *);
+    char *(*getString)(void *, const char *);
+    int (*getInt)(void *, const char *);
+    int (*getBoolean)(void *, const char *);
+    char **(*getStrings)(void *, const char *);
+    void (*strfreev)(char **);
+    void (*free)(void *);
+    void (*unref)(void *);
+    void (*schemaUnref)(void *);
+    bool ok;
+
+    template <typename F> void find(void *lib, F &f, const char *name)
+    {
+        f = lib != nullptr ? (F)dlsym(lib, name) : nullptr;
+        ok = ok && f != nullptr;
+    }
+
+    Gio() : ok(true)
+    {
+        void *lib = nullptr;                       // never closed
+        // OpenBSD's has a number of its own; NetBSD's packages are not looked in
+        for (const char *name : {"libgio-2.0.so.0", "libgio-2.0.so", "/usr/pkg/lib/libgio-2.0.so.0"})
+        {
+            if (lib == nullptr)
+            {
+                lib = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+            }
+        }
+        find(lib, sourceDefault, "g_settings_schema_source_get_default");
+        find(lib, sourceLookup, "g_settings_schema_source_lookup");
+        find(lib, hasKey, "g_settings_schema_has_key");
+        find(lib, settingsNew, "g_settings_new_full");
+        find(lib, getString, "g_settings_get_string");
+        find(lib, getInt, "g_settings_get_int");
+        find(lib, getBoolean, "g_settings_get_boolean");
+        find(lib, getStrings, "g_settings_get_strv");
+        find(lib, strfreev, "g_strfreev");
+        find(lib, free, "g_free");
+        find(lib, unref, "g_object_unref");
+        find(lib, schemaUnref, "g_settings_schema_unref");
+    }
+};
+
+// One of GNOME's groups of settings; what it has not is "", 0, false.
+class GnomeSettings
+{
+public:
+    GnomeSettings(const Gio &g, const char *id) : gio(g), schema(nullptr), settings(nullptr)
+    {
+        void *source = gio.sourceDefault();
+        schema = source != nullptr ? gio.sourceLookup(source, id, 1) : nullptr;
+        settings = schema != nullptr ? gio.settingsNew(schema, nullptr, nullptr) : nullptr;
+    }
+    ~GnomeSettings()
+    {
+        if (settings != nullptr) { gio.unref(settings); }
+        if (schema != nullptr) { gio.schemaUnref(schema); }
+    }
+    GnomeSettings(const GnomeSettings &) = delete;
+    GnomeSettings &operator=(const GnomeSettings &) = delete;
+
+    bool has(const char *key) const { return settings != nullptr && gio.hasKey(schema, key); }
+    std::string text(const char *key) const
+    {
+        char *v = has(key) ? gio.getString(settings, key) : nullptr;
+        std::string s = v != nullptr ? v : "";
+        gio.free(v);
+        return trimmed(s);
+    }
+    bool on(const char *key) const { return has(key) && gio.getBoolean(settings, key); }
+    std::string list(const char *key) const
+    {
+        char **v = has(key) ? gio.getStrings(settings, key) : nullptr;
+        std::string s;
+        for (char **p = v; p != nullptr && *p != nullptr; p++)
+        {
+            s += (s.empty() ? "" : ",") + std::string(*p);
+        }
+        if (v != nullptr) { gio.strfreev(v); }
+        return s;
+    }
+    // host and port; port 0: none
+    std::string proxy() const
+    {
+        std::string host = text("host");
+        int port = has("port") ? gio.getInt(settings, "port") : 0;
+        return host.empty() || port == 0 ? host : host + " " + std::to_string(port);
+    }
+
+private:
+    const Gio &gio;
+    void *schema;
+    void *settings;
+};
+
+inline ProxyAnswer gnomeProxy()
+{
+    static const Gio gio;
+    ProxyAnswer none(1, "NONE");
+    if (!gio.ok)
+    {
+        return none;
+    }
+    // "none"; "auto", a script, named (autoconfig-url) or for the network to
+    // name: none of ours can run one yet, so it is as one that cannot be had
+    GnomeSettings all(gio, "org.gnome.system.proxy");
+    if (all.text("mode") != "manual")
+    {
+        return none;
+    }
+    GnomeSettings http(gio, "org.gnome.system.proxy.http");
+    GnomeSettings https(gio, "org.gnome.system.proxy.https");
+    GnomeSettings socks(gio, "org.gnome.system.proxy.socks");
+    // (use-same-proxy and http's "enabled" are not used, says the schema)
+    ProxyAnswer out = {"DESKTOP", http.proxy(), https.proxy(), socks.proxy(), all.list("ignore-hosts"), "0"};
+    if (http.on("use-authentication"))             // the HTTP proxy's, for http:// alone
+    {
+        out.push_back(http.text("authentication-user"));
+        out.push_back(http.text("authentication-password"));
+    }
+    return out;
+}
+
+// The group "Proxy Settings" of one of KDE's files; what is there already, of
+// a file that comes first, stays.
+inline void readKde(const std::string &path, std::map<std::string, std::string> &keys)
+{
+    std::ifstream f(path.c_str());
+    std::string line;
+    bool ours = false;
+    while (std::getline(f, line))
+    {
+        line = trimmed(line);
+        if (line.empty() || line[0] == '#')
+        {
+            continue;
+        }
+        if (line[0] == '[')
+        {
+            // "[Proxy Settings]", or with "[$i]" after it; not a group inside it
+            ours = line == "[Proxy Settings]" || line.compare(0, 18, "[Proxy Settings][$") == 0;
+            continue;
+        }
+        size_t eq = line.find('=');
+        if (!ours || eq == std::string::npos)
+        {
+            continue;
+        }
+        std::string key = line.substr(0, eq);
+        key = trimmed(key.substr(0, key.find('[')));      // "key[$e]"
+        keys.insert(std::make_pair(key, trimmed(line.substr(eq + 1))));
+    }
+}
+
+inline ProxyAnswer kdeProxy()
+{
+    std::map<std::string, std::string> keys;
+    std::string dir = environment("XDG_CONFIG_HOME");
+    if (dir.empty() && !environment("HOME").empty())
+    {
+        dir = environment("HOME") + "/.config";
+    }
+    if (!dir.empty())
+    {
+        readKde(dir + "/kioslaverc", keys);
+    }
+    std::string dirs = environment("XDG_CONFIG_DIRS");
+    dirs = (dirs.empty() ? "/etc/xdg" : dirs) + ":";
+    size_t from = 0, colon;
+    while ((colon = dirs.find(':', from)) != std::string::npos)
+    {
+        if (colon > from)
+        {
+            readKde(dirs.substr(from, colon - from) + "/kioslaverc", keys);
+        }
+        from = colon + 1;
+    }
+    // 1, proxies; 4, the names of the environment's variables that have them;
+    // 0, none; 2 and 3, a script, named or for the network to name (see gnomeProxy)
+    std::string type = keys["ProxyType"];
+    if (type != "1" && type != "4")
+    {
+        return ProxyAnswer(1, "NONE");
+    }
+    ProxyAnswer out(1, "DESKTOP");
+    for (const char *name : {"httpProxy", "httpsProxy", "socksProxy", "NoProxyFor"})
+    {
+        std::string v = keys[name];
+        if (type == "4")
+        {
+            v = v.empty() ? "" : trimmed(environment(v.c_str()));
+        }
+        out.push_back(v.compare(0, 3, "//:") == 0 ? "" : v);     // KDE's way to write none
+    }
+    std::string reversed = keys["ReversedException"];
+    out.push_back(reversed == "true" || atoi(reversed.c_str()) != 0 ? "1" : "0");
+    return out;
+}
+
+} // namespace sysproxy
+
 inline ProxyAnswer systemProxy(const std::string &, int, bool)
 {
-    return ProxyAnswer(1, "NONE");
+    switch (sysproxy::desktop())
+    {
+        case 'G': return sysproxy::gnomeProxy();
+        case 'K': return sysproxy::kdeProxy();
+        default:  return ProxyAnswer(1, "NONE");
+    }
 }
 
 #endif

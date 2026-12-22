@@ -181,6 +181,17 @@ halted:
   timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
   started = .DateTime~new
   last = list~last
+  -- what is wrong in any of them, before connecting to the first
+  do i = 1 to last
+    if list[i] == .nil then iterate
+    do
+      x = .ProxyRoute~new(list[i], host, port, .nil)
+    catch c = syntax
+      if c~code == 88.917, c~additional[1] == "proxy" then
+        raise syntax 88.917 array("proxy", "item" i c~additional[2])
+      raise syntax (c~code) additional (c~additional)
+    end
+  end
   do i = 1 to last
     left = timeout
     if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
@@ -7847,7 +7858,8 @@ halted:
     https_proxy for any other and for a host; if it is not set, all_proxy; and
     no_proxy, the hosts to connect to directly. In lowercase or in capitals, in
     this order. If none of them gives a proxy, the system's own settings, on
-    Windows and macOS. This machine itself has never a proxy. What is not a
+    Windows and macOS, and the desktop's elsewhere: GNOME's and KDE's (what
+    XDG_CURRENT_DESKTOP says), whose scripts are not run yet. This machine itself has never a proxy. What is not a
     proxy's URL: 48.3.
     The system's settings may have a script to fetch: timeout, the seconds that
     it may take (.nil, the default: lookupTimeout's, or 10); then, and if it
@@ -7932,8 +7944,12 @@ halted:
     asked = .URL~new(kind"://h/")
     asked~host = host
     if port \== .nil then asked~port = port
+    started = .DateTime~new
     r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
     loop while r[1] == "AGAIN"
+      -- a script's time is looked at natively; this is for a desktop whose
+      -- settings never come: as if there were none
+      if (.DateTime~new - started)~totalSeconds > timeout + 2 then return .array~of("")
       r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
     end
     if r[1] \== "OK" then self~raiseLookup(r, "the system's proxy settings")
@@ -8558,9 +8574,72 @@ halted:
         list~append("socks4://"name)
       end
     end
+    when "DESKTOP" then do
+      out = desktopLeftOut(says[5], host, port)
+      if says[6] == "1" then out = \out         -- KDE's: only those have the proxy
+      if out then return list
+      if kind == "http" then mine = says[2]
+      else mine = says[3]
+      if mine \== "" then do
+        user = ""; password = ""
+        if kind == "http", says~items > 6 then do
+          user = says[7]; password = says[8]
+        end
+        list~append(desktopProxy(mine, "http", user, password))
+      end
+      -- for what has none of its own (Chromium's fallback); SOCKS5, unless it
+      -- is written "socks4://"
+      else if says[4] \== "" then list~append(desktopProxy(says[4], "socks5h", "", ""))
+    end
     otherwise nop
   end
   return list
+
+-- A desktop's proxy, "[SCHEME://][USER@]HOST[:PORT]" or with a blank before the
+-- port (KDE), as a URL, a string: only checked later. scheme is the one it has
+-- if none of those that say more is written ("http://" in KDE's is no more
+-- than how it writes a host). user, password: if they are apart (GNOME).
+::routine desktopProxy
+  use arg text, scheme, user, password
+  p = text~pos("://")
+  if p > 0 then do
+    given = text~left(p - 1)~lower
+    text = text~substr(p + 3)
+    select case given
+      when "socks4", "socks4a", "socks5" then scheme = given
+      when "socks", "socks5h" then scheme = "socks5h"
+      otherwise nop
+    end
+  end
+  parse var text text number .
+  text = text~strip("T", "/")
+  at = text~lastPos("@")
+  host = text~substr(at + 1)
+  if host~left(1) \== "[", host~countStr(":") > 1 then text = text~left(at)"["host"]"
+  if number~dataType("W"), number > 0 then text ||= ":"number
+  if user \== "", at == 0 then do
+    who = urlEncoded(user, "")
+    if password \== "" then who ||= ":" || urlEncoded(password, "")
+    text = who"@"text
+  end
+  return scheme"://"text
+
+-- Whether a desktop's list has the host: no_proxy's forms, which are those of
+-- GLib too, and KDE's "<local>", any name without a dot. A URL counts as its
+-- host.
+::routine desktopLeftOut
+  use arg list, host, port
+  items = .array~new
+  do item over list~translate("  ", "," || "09"x)~space(1)~makeArray(" ")
+    if item~lower == "<local>" then do
+      if host~pos(".") == 0, host~pos(":") == 0 then return .true
+      iterate
+    end
+    p = item~pos("://")
+    if p > 0 then parse value item~substr(p + 3) with item "/"
+    items~append(item)
+  end
+  return proxyLeftOut(items~makeString("L", ","), host, port)
 
 -- Whether Windows' list of what goes without a proxy has the host: items
 -- between ";" or blanks: "[scheme://]host[:port]", where "*" is any
