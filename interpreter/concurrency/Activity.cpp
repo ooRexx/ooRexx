@@ -3960,6 +3960,11 @@ RexxString* Activity::pullInput(RexxActivation *activation)
             // from a PULL that is a Rexx method), try again from linein
             value = (line == OREF_NULL || line == TheNilObject) ? lineIn(activation) : line->requestString();
         }
+        // no queue object: the same as an empty queue
+        else
+        {
+            value = lineIn(activation);
+        }
     }
     return value;
 }
@@ -3976,7 +3981,9 @@ RexxObject* Activity::lineOut(RexxString *line)
 {
     size_t length = line->getLength();
     const char *data = line->getStringData();
-    printf("%.*s" line_end, (int)length, data);
+    // not printf(): it would stop at a null character
+    fwrite(data, 1, length, stdout);
+    fputs(line_end, stdout);
     return IntegerZero;
 }
 

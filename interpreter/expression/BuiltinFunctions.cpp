@@ -2228,6 +2228,10 @@ BUILTIN(LINEIN)
         if (context->getActivity()->callPullExit(context, result))
         {
             RexxObject *stream = context->getLocalEnvironment(GlobalNames::STDQUE);
+            if (stream == OREF_NULL)      // no .STDQUE: the same as an empty queue
+            {
+                return GlobalNames::NULLSTRING;
+            }
             ProtectedObject result;
             // we do this using a LINEIN method
             return stream->sendMessage(GlobalNames::LINEIN, result);
@@ -2240,6 +2244,11 @@ BUILTIN(LINEIN)
         Protected<RexxString> fullname;
         // get a stream for this name
         RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+        ProtectedObject streamProtect(stream);
+        if (stream == OREF_NULL)      // no .INPUT: nothing to read
+        {
+            return GlobalNames::NULLSTRING;
+        }
         ProtectedObject result;
         switch (argcount)
         {
@@ -2290,6 +2299,11 @@ BUILTIN(CHARIN)
     bool added = false;
     Protected<RexxString> fullname;
     RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+    ProtectedObject streamProtect(stream);
+    if (stream == OREF_NULL)      // no .INPUT: nothing to read
+    {
+        return GlobalNames::NULLSTRING;
+    }
     ProtectedObject result;
     switch (argcount)
     {
@@ -2305,6 +2319,32 @@ BUILTIN(CHARIN)
             break;
     }
     return GlobalNames::NULLSTRING;
+}
+
+
+/**
+ * LINEOUT and CHAROUT to a default stream that is not in .LOCAL: they write
+ * to the standard output, as SAY does then, or to the standard error.
+ *
+ * @param name    The stream name, or OREF_NULL.
+ * @param string  The data, or OREF_NULL (nothing is written).
+ * @param newLine Write also a line end.
+ *
+ * @return The residual count, 0.
+ */
+static RexxObject *defaultOutput(RexxString *name, RexxString *string, bool newLine)
+{
+    if (string != OREF_NULL)
+    {
+        bool error = name != OREF_NULL && (name->strCaselessCompare("STDERR") || name->strCaselessCompare("STDERR:"));
+        FILE *file = error ? stderr : stdout;
+        fwrite(string->getStringData(), 1, string->getLength(), file);
+        if (newLine)
+        {
+            fputs(line_end, file);
+        }
+    }
+    return IntegerZero;
 }
 
 
@@ -2334,6 +2374,10 @@ BUILTIN(LINEOUT)
             if (string != OREF_NULL)
             {
                 RexxObject *stream = context->getLocalEnvironment(GlobalNames::STDQUE);
+                if (stream == OREF_NULL)  // no .STDQUE: ignored, as QUEUE does
+                {
+                    return IntegerZero;
+                }
                 ProtectedObject result;
                 return stream->sendMessage(GlobalNames::QUEUE, string, result);
             }
@@ -2349,6 +2393,11 @@ BUILTIN(LINEOUT)
         Protected<RexxString> fullName;
         // resolve the stream name and send the message based on the arguments
         RexxObject *stream = context->resolveStream(name, false, fullName, &added);
+        ProtectedObject streamProtect(stream);
+        if (stream == OREF_NULL)      // no .OUTPUT or .ERROR
+        {
+            return defaultOutput(name, string, true);
+        }
         ProtectedObject result;
         RexxObject *closeResult;
         switch (argcount)
@@ -2401,6 +2450,11 @@ BUILTIN(CHAROUT)
     Protected<RexxString> fullname;
     // resolve the stream name
     RexxObject *stream = context->resolveStream(name, false, fullname, &added);
+    ProtectedObject streamProtect(stream);
+    if (stream == OREF_NULL)      // no .OUTPUT or .ERROR
+    {
+        return defaultOutput(name, string, false);
+    }
     ProtectedObject result;
     switch (argcount)
     {
@@ -2455,6 +2509,10 @@ BUILTIN(LINES)
     if (check_queue(name))
     {
         RexxObject *stream = context->getLocalEnvironment(GlobalNames::STDQUE);
+        if (stream == OREF_NULL)          // no .STDQUE: the same as an empty queue
+        {
+            return IntegerZero;
+        }
         result = stream->sendMessage(GlobalNames::QUEUED, resultObj);
     }
     else
@@ -2463,6 +2521,11 @@ BUILTIN(LINES)
         Protected<RexxString> fullname;
         // resolve the stream
         RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+        ProtectedObject streamProtect(stream);
+        if (stream == OREF_NULL)      // no .INPUT: nothing to read
+        {
+            return IntegerZero;
+        }
         result = stream->sendMessage(GlobalNames::LINES, option, resultObj);
     }
 
@@ -2504,8 +2567,31 @@ BUILTIN(CHARS)
     bool added;
     Protected<RexxString> fullname;
     RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+    ProtectedObject streamProtect(stream);
+    if (stream == OREF_NULL)      // no .INPUT: nothing to read
+    {
+        return IntegerZero;
+    }
     ProtectedObject result;
     return stream->sendMessage(GlobalNames::CHARS, result);
+}
+
+
+/**
+ * The stream for the STREAM function.  If it is a default stream that is not in
+ * .LOCAL, a new stream object with that name answers.
+ */
+static RexxObject *commandStream(RexxActivation *context, RexxString *name, Protected<RexxString> &fullname, bool *added)
+{
+    RexxObject *stream = context->resolveStream(name, true, fullname, added);
+    if (stream == OREF_NULL)
+    {
+        RexxObject *t = OREF_NULL;   // required for the findClass call
+        RexxClass *streamClass = TheRexxPackage->findClass(GlobalNames::STREAM, t);
+        ProtectedObject result;
+        stream = streamClass->sendMessage(GlobalNames::NEW, name, result);
+    }
+    return stream;
 }
 
 
@@ -2561,7 +2647,8 @@ BUILTIN(STREAM)
 
                 Protected<RexxString> fullname;
                 // get the stream object and get the state
-                RexxObject *stream = context->resolveStream(name, true, fullname, NULL);
+                RexxObject *stream = commandStream(context, name, fullname, NULL);
+                ProtectedObject streamProtect(stream);
                 ProtectedObject result;
                 return stream->sendMessage(GlobalNames::STATE, result);
                 break;
@@ -2577,7 +2664,8 @@ BUILTIN(STREAM)
                 }
 
                 Protected<RexxString> fullname;
-                RexxObject *stream = context->resolveStream(name, true, fullname, NULL);
+                RexxObject *stream = commandStream(context, name, fullname, NULL);
+                ProtectedObject streamProtect(stream);
                 ProtectedObject result;
                 return stream->sendMessage(GlobalNames::DESCRIPTION, result);
                 break;
@@ -2605,7 +2693,8 @@ BUILTIN(STREAM)
                 {
                     Protected<RexxString> fullname;
                     bool added;
-                    RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+                    RexxObject *stream = commandStream(context, name, fullname, &added);
+                    ProtectedObject streamProtect(stream);
                     ProtectedObject resultObj;
                     RexxString *result = (RexxString *)stream->sendMessage(GlobalNames::COMMAND, command, resultObj);
                     // if open failed, remove the stream object from stream table again
@@ -2620,7 +2709,8 @@ BUILTIN(STREAM)
                 {
                     bool added;
                     Protected<RexxString> fullname;
-                    RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+                    RexxObject *stream = commandStream(context, name, fullname, &added);
+                    ProtectedObject streamProtect(stream);
                     ProtectedObject resultObj;
                     RexxString *result = (RexxString *)stream->sendMessage(GlobalNames::COMMAND, command, resultObj);
                     // remove this from the table after the close
@@ -2633,7 +2723,8 @@ BUILTIN(STREAM)
                 {
                     bool added;
                     Protected<RexxString> fullname;
-                    RexxObject *stream = context->resolveStream(name, true, fullname, &added);
+                    RexxObject *stream = commandStream(context, name, fullname, &added);
+                    ProtectedObject streamProtect(stream);
                     // this is a real operation, so pass along to the stream object
                     ProtectedObject resultObj;
                     RexxString *result = (RexxString *)stream->sendMessage(GlobalNames::COMMAND, command, resultObj);
@@ -2643,7 +2734,8 @@ BUILTIN(STREAM)
                 else
                 {
                     Protected<RexxString> fullname;
-                    RexxObject *stream = context->resolveStream(name, true, fullname, NULL);
+                    RexxObject *stream = commandStream(context, name, fullname, NULL);
+                    ProtectedObject streamProtect(stream);
                     ProtectedObject result;
                     return stream->sendMessage(GlobalNames::COMMAND, command, result);
                 }
@@ -2671,6 +2763,10 @@ BUILTIN(QUEUED)
     if (context->getActivity()->callQueueSizeExit(context, queuesize))
     {
         RexxObject *queue = context->getLocalEnvironment(GlobalNames::STDQUE);
+        if (queue == OREF_NULL)           // no .STDQUE: the same as an empty queue
+        {
+            return IntegerZero;
+        }
         ProtectedObject result;
         return queue->sendMessage(GlobalNames::QUEUED, result);
     }
@@ -2937,6 +3033,10 @@ BUILTIN(RXQUEUE)
                 reportException(Error_Incorrect_call_maxarg, "RXQUEUE", IntegerOne);
             }
             RexxObject *queue = context->getLocalEnvironment(GlobalNames::STDQUE);
+            if (queue == OREF_NULL)       // no .STDQUE: no name to return
+            {
+                queue = TheNilObject;     // an error: .NIL has no GET method
+            }
             return queue->sendMessage(GlobalNames::GET, result);
         }
 
@@ -2980,6 +3080,10 @@ BUILTIN(RXQUEUE)
                 reportException(Error_Incorrect_call_symbol, GlobalNames::RXQUEUE, IntegerTwo, queueName);
             }
             RexxObject *queue = context->getLocalEnvironment(GlobalNames::STDQUE);
+            if (queue == OREF_NULL)       // no .STDQUE: no queue to change
+            {
+                queue = TheNilObject;     // an error: .NIL has no SET method
+            }
             return queue->sendMessage(GlobalNames::SET, queueName, result);
         }
 

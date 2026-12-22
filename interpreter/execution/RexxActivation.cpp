@@ -2443,7 +2443,8 @@ VariableDictionary* RexxActivation::getObjectVariables()
  *                 pointer to NULL for a lookup without adding
  *                 to the stream table.
  *
- * @return The backing stream object for the name.
+ * @return The backing stream object for the name, or OREF_NULL if it is one
+ *         of the default streams and that is not in .LOCAL.
  */
 RexxObject* RexxActivation::resolveStream(RexxString *name, bool input, Protected<RexxString> &fullName, bool *added)
 {
