@@ -1368,6 +1368,9 @@ PackageClass *PackageClass::loadRequires(Activity *activity, RexxString *target,
  */
 void PackageClass::addPackage(PackageClass *p)
 {
+    // the instance caches its packages with weak references: perhaps nothing
+    // else holds this one until it is in our list, and adding it allocates
+    ProtectedObject protectedPackage(p);
     // force the directives to be processed first
     install();
     // we only create this on the first use
