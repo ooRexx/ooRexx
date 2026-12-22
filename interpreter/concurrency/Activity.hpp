@@ -174,6 +174,7 @@ class Activity : public RexxInternalObject
     void        unwindToDepth(size_t depth);
     void        unwindToFrame(RexxActivation *frame);
     void        cleanupStackFrame(ActivationBase *poppedStackFrame);
+    void        disableCalledFrames(ActivationBase *activation);
     ArrayClass  *generateStackFrames(bool skipFirst);
 
     // allow TraceObject's callerStackFrame entry to indicate the caller that caused the spawned activity

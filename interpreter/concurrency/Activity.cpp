@@ -1251,6 +1251,11 @@ void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, A
         }
     }
 
+    // terminating a frame closes its streams, which can run Rexx code.  A
+    // condition there replaces conditionobj, or clears it once it has been
+    // trapped, so keep the one we are raising
+    Protected<DirectoryClass> exobj = conditionobj;
+
     // if we're raised within a real Rexx context, we need to deal with forwarded
     // frames
     if (topFrame == activation)
@@ -1270,13 +1275,13 @@ void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, A
     }
 
     // and go raise as a condition
-    if (!raiseCondition(conditionobj))
+    if (!raiseCondition(exobj))
     {
         // we're raising a syntax error and this was not trapped by the
         // top condition.  We start propagating this condition until we either
         // find a frame that traps this or we run out of frames.
         // fill in the propagation status
-        conditionobj->put(TheTrueObject, GlobalNames::PROPAGATED);
+        exobj->put(TheTrueObject, GlobalNames::PROPAGATED);
         // if we have an Rexx context to work with, unwind to that point,
         if (activation != OREF_NULL)
         {
@@ -1285,7 +1290,7 @@ void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, A
             popStackFrame(activation);     // remove it from the stack
         }
         // go propagate
-        raisePropagate(conditionobj);
+        raisePropagate(exobj);
     }
 }
 
@@ -1711,6 +1716,8 @@ void Activity::reraiseException(DirectoryClass *exobj)
  */
 void Activity::raisePropagate(DirectoryClass *conditionObj)
 {
+    // conditionobj may no longer hold this once a frame has been removed
+    ProtectedObject p(conditionObj);
     RexxString *condition = (RexxString *)conditionObj->get(GlobalNames::CONDITION);
     ActivationBase *activation = getTopStackFrame();
 
@@ -1751,7 +1758,9 @@ void Activity::raisePropagate(DirectoryClass *conditionObj)
  */
 void Activity::throwCondition(DirectoryClass *conditionObj)
 {
-    // anchored while it propagates (see reraiseException())
+    // anchored while it propagates (see reraiseException()); protected too,
+    // because an error while a frame is terminated replaces conditionobj
+    ProtectedObject p(conditionObj);
     conditionobj = conditionObj;
     conditionObj->put(TheTrueObject, GlobalNames::THROWN);
     conditionObj->put(TheFalseObject, GlobalNames::PROPAGATED);
@@ -2223,12 +2232,47 @@ void Activity::popStackFrame(bool  reply)
 
 
 /**
+ * Take what a Rexx activation called, directly or not, out of the
+ * list of activation frames.  This is for an activation that is
+ * being terminated by an error: the C++ code of the calls has not
+ * returned yet, but their activations are no longer there.
+ *
+ * @param activation The Rexx activation.
+ */
+void Activity::disableCalledFrames(ActivationBase *activation)
+{
+    ActivationFrame *frame = activationFrames;
+    while (frame != NULL && !frame->isFrameOf(activation))
+    {
+        frame = frame->next;
+    }
+    // not there if its run() has returned
+    if (frame != NULL)
+    {
+        while (activationFrames != frame)
+        {
+            activationFrames->disableFrame();
+        }
+    }
+}
+
+
+/**
  * Clean up a popped stack frame.
  *
  * @param poppedStackFrame
  */
 void Activity::cleanupStackFrame(ActivationBase *poppedStackFrame)
 {
+    // the frame is no longer in the activation stack, and its termination can
+    // run Rexx code (closing its streams)
+    ProtectedObject p(poppedStackFrame);
+    // what this frame called has been terminated already, and nothing protects
+    // it, but it is still in the list that tracebacks are built from
+    if (poppedStackFrame->isRexxContext())
+    {
+        disableCalledFrames(poppedStackFrame);
+    }
     // make sure this frame is terminated first
     poppedStackFrame->termination();
     // ensure this never marks anything

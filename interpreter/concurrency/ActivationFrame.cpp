@@ -62,6 +62,11 @@ PackageClass *RexxActivationFrame::getPackage()
     return activation->getEffectivePackageObject();
 }
 
+bool RexxActivationFrame::isFrameOf(ActivationBase *a)
+{
+    return activation == a;
+}
+
 RexxObject *RexxActivationFrame::getContextObject()
 {
     return activation->getContextObject();

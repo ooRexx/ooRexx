@@ -41,6 +41,7 @@
 #include "Activity.hpp"
 
 class RexxActivation;
+class ActivationBase;
 class NativeActivation;
 class MethodClass;
 class StackFrameClass;
@@ -88,6 +89,8 @@ friend class Activity;
     virtual BaseExecutable *executable() = 0;
     virtual StackFrameClass *createStackFrame() = 0;
     virtual PackageClass *getPackage() = 0;
+    // is this the frame of this Rexx activation?
+    virtual bool isFrameOf(ActivationBase *a) { return false; }
 
  protected:
 
@@ -108,6 +111,7 @@ class RexxActivationFrame : public ActivationFrame
     BaseExecutable *executable() override;
     StackFrameClass *createStackFrame() override;
     PackageClass *getPackage() override;
+    bool isFrameOf(ActivationBase *a) override;
     RexxObject *getContextObject();
 
  protected:
