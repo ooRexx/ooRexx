@@ -48,6 +48,8 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <errno.h>
 #include "SysProcess.hpp"
 
 #ifdef AIX
@@ -99,13 +101,34 @@ void SysLocalAPIManager::startServerProcess()
 
     if (pid != 0)
     {
-        // we are the parent process
+        // we are the parent process.  The child ends as soon as it has started
+        // the server; collect it here.
+        int status = 0;
+        pid_t ended;
+        do
+        {
+            ended = waitpid(pid, &status, 0);
+        } while (ended < 0 && errno == EINTR);
+
+        if (ended == pid && !(WIFEXITED(status) && WEXITSTATUS(status) == 0))
+        {
+            throw new ServiceException(API_FAILURE, "Unable to start API server");
+        }
         return;
     }
     // if we get here we are the child process
 
     // become the session leader
     setsid();
+
+    // The server runs in a child of this process, which ends now: the server
+    // is not a child of the process that needed it, which may wait for its
+    // own children (SysWait() would never return).
+    pid = fork();
+    if (pid != 0)
+    {
+        _exit(pid < 0 ? 1 : 0);
+    }
 
     // housekeeping - chdir to the root subdir and close all open files
     int ignore = chdir("/");

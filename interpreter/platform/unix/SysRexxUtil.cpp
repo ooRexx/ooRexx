@@ -1773,7 +1773,8 @@ RexxRoutine0(int, SysFork)
 *                                                                        *
 * Syntax:    call SysWait()                                              *
 *                                                                        *
-* Return:    exit code of child                                          *
+* Return:    status of the child, as wait() gives it, or -1 if there is  *
+*            no child to wait for                                        *
 *************************************************************************/
 
 // (not in a WebAssembly build, which has no child processes to wait for)
@@ -1781,7 +1782,11 @@ RexxRoutine0(int, SysFork)
 RexxRoutine0(int, SysWait)
 {
     int iStatus;
-    wait(&iStatus);
+    // if wait() fails, it does not set the status
+    if (wait(&iStatus) < 0)
+    {
+        return -1;
+    }
     return iStatus;
 }
 #endif
