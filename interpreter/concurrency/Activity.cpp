@@ -1588,6 +1588,11 @@ RexxString* Activity::buildMessage(wholenumber_t messageCode, ArrayClass *substi
  */
 RexxString* Activity::messageSubstitution(RexxString *message, ArrayClass  *additional)
 {
+    // getting the string value of a substitution can run Rexx code (OBJECTNAME),
+    // and the message text is usually a new string that nothing else holds
+    ProtectedObject p1(message);
+    ProtectedObject p2(additional);
+
     size_t substitutions = additional->size();
     // build this up into a mutable buffer.
     Protected<MutableBuffer> newMessage = new MutableBuffer();
@@ -1615,7 +1620,8 @@ RexxString* Activity::messageSubstitution(RexxString *message, ArrayClass  *addi
         // NOTE:  pos returns the position origin 1, but getChar()
         // is origin 0.  This really picks up the next character.
         size_t selector = message->getChar(subposition);
-        RexxString *stringVal = GlobalNames::NULLSTRING;
+        // the append below can need a larger buffer, so this must be protected too
+        Protected<RexxString> stringVal = GlobalNames::NULLSTRING;
         // if this a bad selector, substitute anyway, but give a generic marker
         if (selector < '0' || selector > '9')
         {
