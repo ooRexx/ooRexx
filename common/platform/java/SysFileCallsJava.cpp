@@ -724,13 +724,14 @@ int orx_wasi_fstat(int fd, struct stat *st)
             return rxj_result(rc);
         }
         rxj_fill_stat(st, f);
-        if (f[F_TYPE] == 6)            /* a named pipe (\\.\pipe\name): its type alone,     */
-        {                              /* with no permissions, as Windows' C library gives  */
-            st->st_mode = S_IFIFO;     /* it: TRANSIENT, not readable, so LINES and CHARS   */
-                                       /* are 0, as natively                                */
+        int m = rxj_dev_modes[slot];
+        /* a named pipe (\\.\pipe\name): a FIFO, readable if it was opened for reading, as
+           natively since r14264 (bug #2295), so that LINES and CHARS wait for a character */
+        if (f[F_TYPE] == 6)
+        {
+            st->st_mode = S_IFIFO | (m == O_RDONLY ? 0444 : m == O_WRONLY ? 0222 : 0666);
             return 0;
         }
-        int m = rxj_dev_modes[slot];
         st->st_mode = S_IFREG | (m == O_RDONLY ? 0444 : m == O_WRONLY ? 0200 : 0644);
         return 0;
     }
