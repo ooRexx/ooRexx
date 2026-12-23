@@ -1634,9 +1634,21 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
         return errno;
     }
 
+    // opening the target empties it, so check first what would make the copy
+    // fail after that: a directory can be opened, but not read
+    if (S_ISDIR(fromStat.st_mode))
+    {
+        return EISDIR;
+    }
+
     // and we need to be able to
     struct stat64 toStat;
     bool toFileCreated = (stat64(toFile, &toStat) == -1);
+    // two different names can still be the same file (hard links)
+    if (!toFileCreated && fromStat.st_dev == toStat.st_dev && fromStat.st_ino == toStat.st_ino)
+    {
+        return EEXIST;
+    }
     AutoClose toHandle = open64(toFile, O_WRONLY | O_CREAT | O_TRUNC, 0666); // default access mode for the moment (like fopen)
     if (toHandle == -1)
     {
