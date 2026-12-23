@@ -466,6 +466,9 @@ void StreamInfo::checkStreamType()
                 binaryRecordLength = size64 <= SIZE_MAX ? (size_t)size64 : 0;
                 if (binaryRecordLength == 0)
                 {
+                    // the open fails, so don't leave the stream open: all
+                    // record operations divide by the record length
+                    close();
                     // raise an exception for this
                     raiseException(Rexx_Error_Incorrect_method);
                 }
