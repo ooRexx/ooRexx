@@ -441,6 +441,12 @@ void CommandHandler::callRexxObject(Activity *activity, RexxActivation *activati
             // handler's frames; rc is the error number (major * 1000 + minor)
             wholenumber_t code = 0;
             rc->numberValue(code);
+            // RAISE puts anything that is not an array in one, but it asks the
+            // object, whose ISA method may not tell the truth
+            if (!additional->isInstanceOf(TheArrayClass))
+            {
+                additional = new_array(additional);
+            }
             reportException((RexxErrorCodes)code, (ArrayClass *)additional);
         }
         RexxString *text = (description == OREF_NULL || description == TheNilObject) ? command : description->requestString();
