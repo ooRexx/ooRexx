@@ -182,6 +182,7 @@ const char *SSL_get_servername(const SSL *s, const int type);
 const char *SSL_get_version(const SSL *s);
 int SSL_is_init_finished(const SSL *s);
 SSL *SSL_new(SSL_CTX *ctx);
+int SSL_pending(const SSL *s);
 int SSL_peek_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_read_ex(SSL *ssl, void *buf, size_t num, size_t *readbytes);
 int SSL_set1_host(SSL *s, const char *hostname);

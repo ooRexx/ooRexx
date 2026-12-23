@@ -110,6 +110,8 @@
 ::method nAddress  private unguarded external "LIBRARY oosockets sock_address"
 ::method nStartTLS private external "LIBRARY oosockets socket_starttls"
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
+::method nThroughTLS private external "LIBRARY oosockets socket_through_tls"
+::method nHeld private unguarded external "LIBRARY oosockets socket_held"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
 ::method nStapled private unguarded external "LIBRARY oosockets socket_stapled"
@@ -149,9 +151,13 @@
 
 /* ---- making one --------------------------------------------------------- */
 
-/** viaProxy(proxy, host, port [, connectTimeout]) (class method, P19): a
-    TCPSocket connected to host and port through a proxy: its URL, a string
-    or a URL, "http://[user:password@]proxy:port" (HTTP's CONNECT),
+/** viaProxy(proxy, host, port [, connectTimeout [, proxyOptions]]) (class
+    method, P19): a TCPSocket connected to host and port through a proxy: its
+    URL, a string or a URL, "http://[user:password@]proxy:port" (HTTP's
+    CONNECT), "https://..." (the same, over TLS to the proxy, whose
+    certificate is checked: with proxyOptions, a TLSOptions, or as the system
+    says; what goes to the host is in clear for the proxy, so secure is
+    .false),
     "socks5://..." (SOCKS5; the name is looked up here) or "socks5h://..."
     (the proxy looks it up), "socks4://..." and "socks4a://..." the same with
     SOCKS4, which has a user but no password; .nil, no proxy: as new.
@@ -162,20 +168,23 @@
     proxy's. */
 ::method viaProxy class unguarded
   signal on halt name halted
-  use strict arg proxy, host, port, connectTimeout = .nil
+  use strict arg proxy, host, port, connectTimeout = .nil, proxyOptions = .nil
+  call checkProxyOptions proxyOptions
   if proxy == .nil then return self~new(host, port, connectTimeout)
-  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, .nil)
-  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout))
+  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, .nil, proxyOptions)
+  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout, 48.3, proxyOptions))
 halted:
   raise propagate
 
 -- viaProxy with an Array of proxies (Network~proxiesFor's): tried in turn,
 -- .nil a direct connection; the next only when one cannot be reached (no
 -- connection to the proxy, or to the host directly), not when a proxy
--- refuses. All in connectTimeout. options: a TLSSocket's, or .nil.
+-- refuses; a TLS connection to a proxy that fails is one that cannot be
+-- reached, as in the browsers. All in connectTimeout. options: a TLSSocket's,
+-- or .nil; proxyOptions, those of the TLS to a proxy, or .nil.
 ::method viaEach class private unguarded
   signal on halt name halted
-  use arg list, host, port, connectTimeout, options
+  use arg list, host, port, connectTimeout, options, proxyOptions
   tls = self~isSubclassOf(.TLSSocket) | self == .TLSSocket
   if list~items == 0 then raise syntax 88.917 array("proxy", "must be .nil, a proxy's URL or an Array of them; found an empty Array")
   timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
@@ -201,13 +210,14 @@ halted:
         if tls then return self~new(host, port, options, left)
         return self~new(host, port, left)
       end
-      if tls then return self~new(.ProxyRoute~new(p, host, port, left, 48.4), options)
-      return self~new(.ProxyRoute~new(p, host, port, left))
+      if tls then return self~new(.ProxyRoute~new(p, host, port, left, 48.4, proxyOptions), options)
+      return self~new(.ProxyRoute~new(p, host, port, left, 48.3, proxyOptions))
     catch c = syntax
       goOn = i < last & c~code~left(3) == "48."
       if goOn then do
         if p == .nil then goOn = wordPos(c~additional[5], "SOCKET NAME") > 0
-        else goOn = c~additional[1]~startsWith("no connection to the proxy:")
+        else goOn = c~additional[1]~startsWith("no connection to the proxy:") | -
+                    c~additional[1]~startsWith("no TLS connection to the proxy:")
       end
       if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
       if \goOn then raise syntax (c~code) additional (c~additional)
@@ -309,7 +319,14 @@ halted:
     otherwise
       raise syntax (errorCode(self)) additional (failureItems(whom || r[2] "(" || host || ", port" port")", r[3], r[4], r[5], r[6]))
   end
-  if route \== .nil then self~throughProxy(route)
+  if route \== .nil then do
+    why = self~tlsToProxy(route)
+    if why \== .nil then do
+      self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
+      raise syntax (errorCode(self)) additional (failureItems(why[1] "(" || host || ", port" port")", why[2], why[3], why[4], "PROXY"))
+    end
+    self~throughProxy(route)
+  end
   return
 halted:
   raise propagate
@@ -319,15 +336,19 @@ halted:
 -- Connected to route's proxy: asks it for the connection to the host. If it
 -- does not give it, the socket is closed and a SYNTAX condition raised.
 ::method throughProxy private
-  expose closed st desc name peerHost peerPort readTimeout writeTimeout
+  expose closed st desc name peerHost peerPort readTimeout writeTimeout proxyTls
   signal on halt name halted
   use arg route
   select case route~proxy~scheme
-    when "http" then why = self~askHttpProxy(route)
+    when "http", "https" then why = self~askHttpProxy(route)
     when "socks4", "socks4a" then why = self~askSocks4Proxy(route)
     otherwise why = self~askSocksProxy(route)
   end
   if why == .nil then do
+    if route~proxy~scheme == "https" then do
+      self~nThroughTLS                       -- the TLS made is the proxy's; the socket has none
+      proxyTls = .true
+    end
     peerHost = route~host; peerPort = route~port   -- startTLS's name, and the errors'
     name = hostAndPort(peerHost, peerPort)
     readTimeout = .nil; writeTimeout = .nil
@@ -336,6 +357,36 @@ halted:
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
   text = why[1] "(" || route~host || ", port" route~port", through" hostAndPort(route~proxy~host, route~proxy~port)")"
   raise syntax (errorCode(self)) additional (failureItems(text, why[2], why[3], "", "PROXY"))
+halted:
+  raise propagate
+
+-- The TLS handshake with an https:// proxy, just connected to: .nil (also
+-- for another proxy, which has none), or an Array: why not, the error's name,
+-- its number and the system's text. http/1.1 is what we speak to it.
+::method tlsToProxy private
+  expose proxyDers
+  signal on halt name halted
+  use arg route
+  if route~proxy~scheme \== "https" then return .nil
+  left = route~timeLeft
+  if left == .nil then left = -1
+  else left = max(0, left)
+  options = route~options
+  if options == .nil then options = .TLSOptions~new
+  else options = options~copy
+  options~protocols = .array~of("http/1.1")
+  r = self~shakeHands(route~proxy~host, options, left)
+  no = "no TLS connection to the proxy: "
+  select case r[1]
+    when "OK" then do
+      presented = self~nPeerCertificates
+      if \options~pinned(presented) then return .array~of(no"certificate is not one of those pinned", "", 0, "")
+      proxyDers = presented[2]               -- for proxyCertificate
+      return .nil
+    end
+    when "TIMEOUT" then return .array~of(no"timed out", "ETIMEDOUT", 0, "")
+    otherwise return .array~of(no || r[2], r[3], r[4], r[5])
+  end
 halted:
   raise propagate
 
@@ -378,7 +429,7 @@ halted:
       when sent == "" then do                  -- the proxy asks: answer it
         if known == .nil, a~challenges~items == 0 then known = .array~of("Basic", .directory~new)
         if known \== .nil then do
-          if known[1]~lower == "basic", \.Network~proxyBasic then
+          if known[1]~lower == "basic", \.Network~proxyBasic, route~proxy~scheme \== "https" then
             return .array~of("the proxy asks for the password as Basic, in clear, and Network~proxyBasic is .false:" (code a~reason)~strip, "EACCES", code)
           again = .true
         end
@@ -512,7 +563,7 @@ halted:
     r = self~nConnectMore(r[2])
   end
   select case r[1]
-    when "OK" then return .nil
+    when "OK" then return self~tlsToProxy(route)
     when "TIMEOUT" then return .array~of("no connection to the proxy: timed out", "ETIMEDOUT", 0)
     otherwise return .array~of("no connection to the proxy:" r[2], r[3], r[4])
   end
@@ -879,9 +930,9 @@ halted:
 
 -- Urgent data and TLS: the byte would go past TLS.
 ::method noTlsForUrgent private unguarded
-  expose tls name
+  expose tls name proxyTls
   use arg who
-  if tls then
+  if tls | var("proxyTls") then
     raise syntax 48.4 additional (failureItems("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS"))
 
 /* ---- input -------------------------------------------------------------- */
@@ -1654,6 +1705,31 @@ halted:
 halted:
   raise propagate
 
+/** proxyCertificate: the certificate that the https:// proxy of viaProxy
+    presented, a Certificate, verified as proxyOptions said; .nil if the
+    connection goes through no such proxy. peerCertificate is the host's.
+    Still there once the socket is closed. */
+::method proxyCertificate unguarded
+  use strict arg
+  chain = self~proxyChain
+  if chain~items == 0 then return .nil
+  return chain[1]
+
+/** proxyCertificates: an array of the certificates that the https:// proxy
+    presented, its own first, as peerCertificates has the host's; empty if
+    the connection goes through no such proxy. */
+::method proxyCertificates unguarded
+  use strict arg
+  return self~proxyChain~copy
+
+-- The https:// proxy's certificates, as Certificates (made once).
+::method proxyChain private unguarded
+  expose proxyDers proxyChainKept
+  if var("proxyChainKept") then return proxyChainKept
+  if \var("proxyDers") then return .array~new
+  proxyChainKept = certificateChain(proxyDers)
+  return proxyChainKept
+
 /** stapledResponse: the OCSP response the server stapled for its
     certificate, an OCSPResponse, checked in the handshake (see
     TLSOptions~ocspStapling); .nil if it stapled none, the client did not
@@ -1875,7 +1951,10 @@ halted:
   end
   if \self~tryEnterRead then return
   do
-    self~fill(0, .true)
+    -- again while TLS has more that has arrived: the system does not know of it
+    do until r \== "OK" | \self~nHeld
+      r = self~fill(0, .true)
+    end
   finally
     self~leaveRead
   end
@@ -1901,17 +1980,7 @@ halted:
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
-  r = self~nStartTLS(host, options~settings, timeout)
-  fetching = .nil                            -- see RevocationFetching
-  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
-    if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
-    else do
-      if fetching == .nil then fetching = .RevocationFetching~new(options~onlineRevocationTimeout)
-      f = fetching~round(r[3], r[2])
-      self~nRevocationFetched(f[1], f[2])
-      r = self~nTLSMore(f[3])
-    end
-  end
+  r = self~shakeHands(host, options, timeout)
   if r[1] == "OK" then do
     tls = .true
     -- TLSOptions~pin: verified as ever, the server's certificate must
@@ -1924,6 +1993,26 @@ halted:
   if r[1] == "TIMEOUT" then
     raise syntax 48.4 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "TLS"))
   raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
+halted:
+  raise propagate
+
+-- The client's handshake itself, with host or with a proxy: the native
+-- layer's last answer. timeout: -1, as long as it takes.
+::method shakeHands private unguarded
+  signal on halt name halted
+  use arg host, options, timeout
+  r = self~nStartTLS(host, options~settings, timeout)
+  fetching = .nil                            -- see RevocationFetching
+  loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
+    if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
+    else do
+      if fetching == .nil then fetching = .RevocationFetching~new(options~onlineRevocationTimeout)
+      f = fetching~round(r[3], r[2])
+      self~nRevocationFetched(f[1], f[2])
+      r = self~nTLSMore(f[3])
+    end
+  end
+  return r
 halted:
   raise propagate
 
@@ -2758,18 +2847,20 @@ badValue:
 
 ::class TLSSocket public subclass TCPSocket
 
-/** viaProxy(proxy, host, port [, options [, connectTimeout]]) (class
-    method): as TCPSocket's; the proxy only passes the bytes on, and the TLS
-    handshake is with host. */
+/** viaProxy(proxy, host, port [, options [, connectTimeout [,
+    proxyOptions]]]) (class method): as TCPSocket's; the proxy only passes the
+    bytes on, and the TLS handshake is with host. options is for the host
+    alone, and proxyOptions for an https:// proxy alone. */
 ::method viaProxy class unguarded
   signal on halt name halted
-  use strict arg proxy, host, port, options = .nil, connectTimeout = .nil
+  use strict arg proxy, host, port, options = .nil, connectTimeout = .nil, proxyOptions = .nil
+  call checkProxyOptions proxyOptions
   if proxy == .nil then return self~new(host, port, options, connectTimeout)
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
   call clientStaples options, "(" || host~string || ", port" port~string || ")"
-  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, options)
-  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout, 48.4), options)
+  if proxy~isA(.Array) then return self~viaEach(proxy, host, port, connectTimeout, options, proxyOptions)
+  return self~new(.ProxyRoute~new(proxy, host, port, connectTimeout, 48.4, proxyOptions), options)
 halted:
   raise propagate
 
@@ -7829,9 +7920,9 @@ halted:
   self~raiseLookup(r, "this machine's addresses")
 
 /** proxyBasic (class attribute): .true (the default), viaProxy may give an
-    HTTP proxy that asks for it the password as Basic, in clear, when it
+    http:// proxy that asks for it the password as Basic, in clear, when it
     offers no Digest; .false, never: it fails then (Rony, 22/12/2026; curl's
-    --proxy-digest). */
+    --proxy-digest). An https:// proxy gets it over TLS, whatever this says. */
 ::attribute proxyBasic get class unguarded
 ::attribute proxyBasic set class unguarded
   expose proxyBasic
@@ -7869,10 +7960,6 @@ halted:
   signal on halt name halted
   use strict arg target, timeout = .nil
   list = self~proxyList(target, timeout, "Network~proxyFor")
-  -- an HTTPS proxy only if there is nothing else: viaProxy says it is not known
-  do p over list
-    if p~left(8) \== "https://" then return proxyMade(p)
-  end
   return proxyMade(list[1])
 halted:
   raise propagate
@@ -7880,17 +7967,15 @@ halted:
 /** proxiesFor(target [, timeout]) (P19): as proxyFor, but every proxy that
     the settings give, in the order given: an Array, of URLs and of .nil, a
     direct connection; for viaProxy, which tries them in turn. Only a
-    script gives more than one ("PROXY a:1; PROXY b:2; DIRECT"). An HTTPS
-    proxy, not known yet, is passed over, unless it is all there is. */
+    script gives more than one ("PROXY a:1; HTTPS b:2; DIRECT"). */
 ::method proxiesFor class unguarded
   signal on halt name halted
   use strict arg target, timeout = .nil
   list = self~proxyList(target, timeout, "Network~proxiesFor")
   out = .array~new
   do p over list
-    if p~left(8) \== "https://" then out~append(proxyMade(p))
+    out~append(proxyMade(p))
   end
-  if out~items == 0 then out~append(proxyMade(list[1]))
   return out
 halted:
   raise propagate
@@ -8303,23 +8388,24 @@ halted:
 ::attribute host get
 ::attribute port get
 ::attribute address get                      -- the host as the proxy gets it
+::attribute options get                      -- the TLSOptions for an https:// proxy, or .nil
 
 ::method init
-  expose proxy password host port address timeout started
+  expose proxy password host port address timeout started options
   signal on halt name halted
-  use arg proxy, host, port, timeout, code = 48.3
+  use arg proxy, host, port, timeout, code = 48.3, options = .nil
   started = .DateTime~new
   text = proxy~string
   r = urlParts(text)
   if r[1] \== "OK" then
     raise syntax 88.917 array("proxy", "must be .nil or a proxy's URL:" r[2]"; found" urlShown(text))
   proxy = .URL~new(text)
-  if wordPos(proxy~scheme, "http socks4 socks4a socks5 socks5h") == 0 then
-    raise syntax 88.917 array("proxy", "must be the URL of an HTTP, SOCKS4, SOCKS4a, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
+  if wordPos(proxy~scheme, "http https socks4 socks4a socks5 socks5h") == 0 then
+    raise syntax 88.917 array("proxy", "must be the URL of an HTTP, HTTPS, SOCKS4, SOCKS4a, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
   password = proxy~password
   if password == .nil then password = ""
   if proxy~user \== .nil then do
-    if proxy~scheme == "http" then do
+    if proxy~scheme~left(4) == "http" then do
       if proxy~user~pos(":") > 0 then
         raise syntax 88.917 array("proxy", 'must have a user without ":"; found' urlShown(text))
     end
@@ -8387,6 +8473,13 @@ halted:
   expose timeout started
   if timeout == .nil then return .nil
   return timeout - (.DateTime~new - started)~totalSeconds
+
+-- viaProxy's proxyOptions: .nil or a TLSOptions that a client can use.
+::routine checkProxyOptions
+  use arg options
+  if options == .nil then return
+  if \options~isA(.TLSOptions) then raise syntax 88.914 array("proxyOptions", "TLSOptions")
+  call clientStaples options, "(proxyOptions)"
 
 -- A Proxy-Authenticate header's challenges (RFC 9110, 11.6.1; several may
 -- be in one header, between commas): an Array of Arrays, the scheme and a
@@ -8545,7 +8638,7 @@ halted:
           when "http" then list~append("http://"name)
           when "socks" then list~append("socks5h://"name)
           when "socks4" then list~append("socks4://"name)
-          otherwise list~append("https://"name)   -- viaProxy says that it is not known
+          otherwise list~append("https://"name)
         end
       end
     end

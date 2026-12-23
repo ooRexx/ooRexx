@@ -351,7 +351,8 @@ inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out, bool from
             out.push_back("direct");
             continue;
         }
-        // kCFProxyTypeHTTPS: an HTTP proxy, for https:// URLs
+        // kCFProxyTypeHTTPS: an HTTP proxy, for https:// URLs. A script's
+        // "HTTPS h:p" (TLS to the proxy) does not come at all (measured, macOS 15).
         bool http = net.is(d, "kCFProxyTypeHTTP") || net.is(d, "kCFProxyTypeHTTPS");
         if (!http && !net.is(d, "kCFProxyTypeSOCKS"))
         {

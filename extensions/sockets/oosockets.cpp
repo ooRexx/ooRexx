@@ -391,6 +391,12 @@ struct Sock : PeerCheck
     // made under mu, and mu is never held while waiting for the network.
     SSL_CTX *ctx = nullptr;
     SSL *ssl = nullptr;
+    BIO *bio = nullptr;          // the SSL's, freed with it
+    // Through an https:// proxy: the TLS connection to the proxy, which all
+    // that this Sock sends and receives goes through (see "Through a TLS
+    // proxy"). Its fd is this one's; its lock is taken after this one's.
+    Sock *outer = nullptr;
+    short wireWants = 0;         // what outer waits for, when it could not go on
 #ifdef _WIN32
     Sch *sch = nullptr;          // Windows: TLS by Schannel instead (also under mu)
     std::shared_ptr<SchCred> schCred;  // TLSServerSocket with Schannel: for those it accepts
@@ -1569,6 +1575,8 @@ static void schSayGoodbye(Sock *s, Sch *c);
 enum CloseMode { CLOSE_NORMAL, CLOSE_ABORT };
 
 static void removeUnixFile(Sock *s);
+static void outerGoodbye(Sock *s);
+static void outerClosed(Sock *s);
 
 static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
 {
@@ -1619,6 +1627,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
         l.l_onoff = 1;
         l.l_linger = 0;
         setsockopt(s->fd, SOL_SOCKET, SO_LINGER, (const char *)&l, sizeof(l));
+        outerClosed(s);
         closesock(s->fd);
         s->fd = BAD_SOCKET;
         return;
@@ -1632,7 +1641,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
             schSayGoodbye(s, s->sch);
         }
 #endif
-        if (s->ssl != nullptr || TLS_BY_SCHANNEL(s))
+        if (s->ssl != nullptr || TLS_BY_SCHANNEL(s) || s->outer != nullptr)
         {
             if (s->ssl != nullptr)
             {
@@ -1640,6 +1649,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
                 SSL_shutdown(s->ssl);
                 ERR_clear_error();
             }
+            outerGoodbye(s);
             // What has arrived and was not read (TLS 1.3 session tickets,
             // typically) would make the close a reset (RST), and the peer
             // could lose what it has not read yet: drop it first.
@@ -1660,6 +1670,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
 #else
         shutdown(s->fd, SHUT_RDWR);
 #endif
+        outerClosed(s);
         closesock(s->fd);
         s->fd = BAD_SOCKET;
     }
@@ -1695,6 +1706,19 @@ static bool wouldBlock(int code)
 #endif
 }
 
+// The wire under a Sock's TLS: its socket or, through a TLS proxy, the TLS
+// connection to the proxy (see "Through a TLS proxy"). As send and recv on a
+// non-blocking socket: how many bytes; 0 from wireRecv, the end; -1 and the
+// error in err. Under the Sock's lock.
+static long wireSend(Sock *s, const char *data, size_t len, int &err);
+static long wireRecv(Sock *s, char *data, size_t len, int &err);
+
+// What to wait for on the socket, when TLS wants to read or to write.
+static short wireWait(Sock *s, short wanted)
+{
+    return s->outer != nullptr && s->wireWants != 0 ? s->wireWants : wanted;
+}
+
 // Our BIO: send and recv on the Sock's socket. Not OpenSSL's socket BIO,
 // which writes with write(): on Linux, a SIGPIPE when the peer is gone.
 static int bioWrite(BIO *b, const char *data, int len)
@@ -1703,12 +1727,12 @@ static int bioWrite(BIO *b, const char *data, int len)
     BIO_clear_retry_flags(b);
     for (;;)
     {
-        long n = (long)send(s->fd, data, len, SEND_FLAGS);
+        int e = 0;
+        long n = wireSend(s, data, (size_t)len, e);
         if (n >= 0)
         {
             return (int)n;
         }
-        int e = lastError();
         if (interrupted(e))
         {
             continue;
@@ -1729,7 +1753,8 @@ static int bioRead(BIO *b, char *data, int len)
     BIO_clear_retry_flags(b);
     for (;;)
     {
-        long n = (long)recv(s->fd, data, len, 0);
+        int e = 0;
+        long n = wireRecv(s, data, (size_t)len, e);
         if (n > 0)
         {
             return (int)n;
@@ -1741,7 +1766,6 @@ static int bioRead(BIO *b, char *data, int len)
 #endif
             return 0;
         }
-        int e = lastError();
         if (interrupted(e))
         {
             continue;
@@ -2292,6 +2316,7 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
     {
         int rc, sslErr;
         sock_t fd;
+        short wants;
         {
             std::lock_guard<std::mutex> guard(s->mu);
             if (s->fd == BAD_SOCKET || s->ssl == nullptr)
@@ -2344,6 +2369,7 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
                 return out;
             }
             sslErr = SSL_get_error(s->ssl, rc);
+            wants = wireWait(s, sslErr == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT);
             out.handshaking = !SSL_is_init_finished(s->ssl);
             out.socketError = s->ioError;
             out.sslError = ERR_peek_last_error();
@@ -2360,7 +2386,7 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
         if (sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE)
         {
             int err = 0;
-            int w = waitSlice(fd, sslErr == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, hasDeadline, deadline, &err);
+            int w = waitSlice(fd, wants, hasDeadline, deadline, &err);
             if (w == 0)
             {
                 out.status = TLS_TIMEOUT;
@@ -7921,6 +7947,8 @@ static std::string schCloseNotify(Sch *c)
     return schControl(c, &t, sizeof(t));
 }
 
+static int wireFlush(Sock *s, int &err);
+
 // Sends what is waiting in out (non-blocking): 1 all of it, 0 the socket
 // takes no more now, -1 an error (in err).
 static int schFlush(Sock *s, Sch *c, int &err)
@@ -7928,13 +7956,13 @@ static int schFlush(Sock *s, Sch *c, int &err)
     while (!c->out.empty())
     {
         int chunk = c->out.size() > 0x40000000 ? 0x40000000 : (int)c->out.size();
-        int n = send(s->fd, c->out.data(), chunk, SEND_FLAGS);
+        int e = 0;
+        long n = wireSend(s, c->out.data(), (size_t)chunk, e);
         if (n >= 0)
         {
             c->out.erase(0, (size_t)n);
             continue;
         }
-        int e = lastError();
         if (wouldBlock(e))
         {
             return 0;
@@ -7942,7 +7970,7 @@ static int schFlush(Sock *s, Sch *c, int &err)
         err = e;
         return -1;
     }
-    return 1;
+    return s->outer != nullptr ? wireFlush(s, err) : 1;
 }
 
 // Reads what has arrived into in (non-blocking): 1 something, 0 nothing yet,
@@ -7950,7 +7978,8 @@ static int schFlush(Sock *s, Sch *c, int &err)
 static int schFill(Sock *s, Sch *c, int &err)
 {
     char buf[32768];
-    int n = recv(s->fd, buf, sizeof(buf), 0);
+    int e = 0;
+    long n = wireRecv(s, buf, sizeof(buf), e);
     if (n > 0)
     {
         c->in.append(buf, (size_t)n);
@@ -7961,7 +7990,6 @@ static int schFill(Sock *s, Sch *c, int &err)
     {
         return 2;
     }
-    int e = lastError();
     if (wouldBlock(e))
     {
         return 0;
@@ -8590,6 +8618,7 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
         SchOutcome out;
         SchWant want;
         sock_t fd;
+        short wants;
         {
             std::lock_guard<std::mutex> guard(s->mu);
             if (s->fd == BAD_SOCKET || s->sch == nullptr)
@@ -8599,6 +8628,7 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             }
             fd = s->fd;
             want = step(s, s->sch, out);
+            wants = wireWait(s, want == SCH_READ ? POLLIN : POLLOUT);
         }
         if (want == SCH_FETCH)
         {
@@ -8610,7 +8640,7 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             return out;
         }
         int err = 0;
-        int w = waitSlice(fd, want == SCH_READ ? POLLIN : POLLOUT, hasDeadline, deadline, &err);
+        int w = waitSlice(fd, wants, hasDeadline, deadline, &err);
         if (w == 0)
         {
             out.status = TLS_TIMEOUT;
@@ -9880,6 +9910,7 @@ static bool attachSsl(Sock *s, SSL_CTX *ctx, bool server)
     BIO *bio = BIO_new(sockBioMethod());
     BIO_set_data(bio, s);
     SSL_set_bio(s->ssl, bio, bio);
+    s->bio = bio;
     SSL_set_app_data(s->ssl, static_cast<PeerCheck *>(s));
     s->peerIsClient = server;
     setBlocking(s->fd, false);
@@ -11302,6 +11333,267 @@ static RexxArrayObject tlsSend(RexxMethodContext *context, Sock *s, const char *
 
 
 /*----------------------------------------------------------------------------*/
+/* Through a TLS proxy                                                        */
+/*                                                                            */
+/* An https:// proxy is asked for the connection over TLS (TCPSocket~viaProxy */
+/* starts it on the Sock as startTLS does). Once it has given it, that TLS    */
+/* goes to a Sock of its own, outer, with the same fd, and the first is as    */
+/* one that has just connected: in clear, all it reads and writes goes        */
+/* through outer; with TLS (TLSSocket, startTLS), the records of its own TLS  */
+/* do, in the four places where they meet the socket (bioRead and bioWrite;   */
+/* schFill and schFlush, for Schannel). Whoever waits, waits on the fd, for   */
+/* what outer needs (wireWants), never with a lock. The inner lock is taken   */
+/* first, always.                                                             */
+/*----------------------------------------------------------------------------*/
+
+static int wouldBlockError()
+{
+#ifdef _WIN32
+    return WSAEWOULDBLOCK;
+#else
+    return EAGAIN;
+#endif
+}
+
+// The connection to the proxy failed in its TLS: to what goes through it, a
+// connection that was cut.
+static int wireCut()
+{
+#ifdef _WIN32
+    return WSAECONNABORTED;
+#else
+    return ECONNABORTED;
+#endif
+}
+
+// One step of outer's SSL_read or SSL_write: as wireSend says.
+template <class Call>
+static long outerStep(Sock *s, Sock *o, int &err, Call call)
+{
+    size_t n = 0;
+    ERR_clear_error();
+    o->ioError = 0;
+    int rc = call(o->ssl, n);
+    if (rc > 0)
+    {
+        return (long)n;
+    }
+    int e = SSL_get_error(o->ssl, rc);
+    ERR_clear_error();
+    if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE)
+    {
+        s->wireWants = e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
+        err = wouldBlockError();
+        return -1;
+    }
+    if (e == SSL_ERROR_ZERO_RETURN || (e == SSL_ERROR_SYSCALL && o->ioError == 0))
+    {
+        return 0;
+    }
+    err = o->ioError != 0 ? o->ioError : wireCut();
+    return -1;
+}
+
+#ifdef _WIN32
+// What a step of outer's Schannel came to, when it moved no bytes.
+static long outerSchannel(Sock *s, SchWant want, const SchOutcome &out, int &err)
+{
+    if (want == SCH_READ || want == SCH_WRITE)
+    {
+        s->wireWants = want == SCH_READ ? POLLIN : POLLOUT;
+        err = wouldBlockError();
+        return -1;
+    }
+    if (want == SCH_DONE && out.status == TLS_EOF)
+    {
+        return 0;
+    }
+    err = out.status == TLS_SOCKET_ERROR ? out.socketError : wireCut();
+    return -1;
+}
+#endif
+
+static long wireSend(Sock *s, const char *data, size_t len, int &err)
+{
+    if (s->outer == nullptr)
+    {
+        long n = (long)send(s->fd, data, (int)len, SEND_FLAGS);
+        if (n < 0)
+        {
+            err = lastError();
+        }
+        return n;
+    }
+    Sock *o = s->outer;
+    std::lock_guard<std::mutex> guard(o->mu);
+    s->wireWants = 0;
+    long n;
+#ifdef _WIN32
+    if (o->sch != nullptr)
+    {
+        SchOutcome out;
+        size_t sent = 0;
+        SchWant want = schSend(o, o->sch, data, len, sent, out);
+        if (want == SCH_DONE && out.status == TLS_OK)
+        {
+            return (long)sent;
+        }
+        n = outerSchannel(s, want, out, err);
+    }
+    else
+#endif
+    {
+        n = outerStep(s, o, err, [&](SSL *ssl, size_t &done) { return SSL_write_ex(ssl, data, len, &done); });
+    }
+    if (n == 0)                              // the proxy has closed
+    {
+        err = wireCut();
+        return -1;
+    }
+    return n;
+}
+
+static long wireRecv(Sock *s, char *data, size_t len, int &err)
+{
+    if (s->outer == nullptr)
+    {
+        long n = (long)recv(s->fd, data, (int)len, 0);
+        if (n < 0)
+        {
+            err = lastError();
+        }
+        return n;
+    }
+    Sock *o = s->outer;
+    std::lock_guard<std::mutex> guard(o->mu);
+    s->wireWants = 0;
+#ifdef _WIN32
+    if (o->sch != nullptr)
+    {
+        SchOutcome out;
+        std::string got;
+        SchWant want = schRecv(o, o->sch, len, got, out);
+        if (want == SCH_DONE && out.status == TLS_OK)
+        {
+            memcpy(data, got.data(), got.size());
+            return (long)got.size();
+        }
+        return outerSchannel(s, want, out, err);
+    }
+#endif
+    return outerStep(s, o, err, [&](SSL *ssl, size_t &done) { return SSL_read_ex(ssl, data, len, &done); });
+}
+
+#ifdef _WIN32
+// Schannel's outer keeps what it has enciphered and the socket did not take:
+// sends it. As schFlush.
+static int wireFlush(Sock *s, int &err)
+{
+    Sock *o = s->outer;
+    std::lock_guard<std::mutex> guard(o->mu);
+    s->wireWants = 0;
+    if (o->sch == nullptr)
+    {
+        return 1;
+    }
+    int f = schFlush(o, o->sch, err);
+    if (f == 0)
+    {
+        s->wireWants = POLLOUT;
+    }
+    return f;
+}
+#endif
+
+// close_notify to the proxy, if the socket takes it now. Under s's lock.
+static void outerGoodbye(Sock *s)
+{
+    Sock *o = s->outer;
+    if (o == nullptr)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(o->mu);
+#ifdef _WIN32
+    if (o->sch != nullptr)
+    {
+        schSayGoodbye(o, o->sch);
+    }
+#endif
+    if (o->ssl != nullptr)
+    {
+        ERR_clear_error();
+        SSL_shutdown(o->ssl);
+        ERR_clear_error();
+    }
+}
+
+// The fd is about to be closed: outer has none from now on. Under s's lock.
+static void outerClosed(Sock *s)
+{
+    if (s->outer != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->outer->mu);
+        s->outer->fd = BAD_SOCKET;
+    }
+}
+
+// nThroughTLS: the proxy has given the connection; the TLS made with it is
+// from now on what this socket goes through, and the socket itself has none.
+RexxMethod1(RexxArrayObject, socket_through_tls, CSELF, cself)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET || !isTls(s) || s->outer != nullptr)
+    {
+        return closedResult(context);
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    Sock *o = new Sock(s->fd);
+    static_cast<PeerCheck &>(*o) = static_cast<PeerCheck &>(*s);
+    static_cast<PeerCheck &>(*s) = PeerCheck();
+    std::swap(o->ctx, s->ctx);
+    std::swap(o->ssl, s->ssl);
+    std::swap(o->bio, s->bio);
+#ifdef _WIN32
+    std::swap(o->sch, s->sch);
+#endif
+    if (o->ssl != nullptr)
+    {
+        BIO_set_data(o->bio, o);
+        SSL_set_app_data(o->ssl, static_cast<PeerCheck *>(o));
+    }
+    s->outer = o;
+    return statusResult(context, "OK");
+}
+
+// What a Sock's TLS, or the TLS to its proxy, has taken from the socket and
+// not given yet, so that the system does not say that it can be read.
+static bool heldByTls(Sock *s)
+{
+    std::lock_guard<std::mutex> guard(s->mu);
+#ifdef _WIN32
+    if (s->sch != nullptr && (!s->sch->plain.empty() || (!s->sch->in.empty() && !s->sch->needMore)))
+    {
+        return true;
+    }
+#endif
+    if (s->ssl != nullptr && SSL_pending(s->ssl) > 0)
+    {
+        return true;
+    }
+    return s->outer != nullptr && heldByTls(s->outer);
+}
+
+// nHeld: 1 if there is some of that (select's), else 0.
+RexxMethod1(logical_t, socket_held, CSELF, cself)
+{
+    (void)context;
+    Sock *s = (Sock *)cself;
+    return s != nullptr && s->fd != BAD_SOCKET && heldByTls(s) ? 1 : 0;
+}
+
+
+/*----------------------------------------------------------------------------*/
 /* TCPSocket                                                                  */
 /*----------------------------------------------------------------------------*/
 
@@ -12301,6 +12593,10 @@ static RexxArrayObject recvOrPeekStep(RexxMethodContext *context, Sock *s, size_
     {
         return tlsRecv(context, s, max, timeout, peek);
     }
+    if (s->outer != nullptr)
+    {
+        return tlsRecv(context, s->outer, max, timeout, peek);
+    }
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::vector<char> buf(max);
@@ -12389,6 +12685,10 @@ RexxMethod3(RexxArrayObject, socket_send, CSELF, cself, RexxStringObject, data, 
     if (isTls(s))
     {
         return tlsSend(context, s, p, left, timeout);
+    }
+    if (s->outer != nullptr)
+    {
+        return tlsSend(context, s->outer, p, left, timeout);
     }
     size_t sent = 0;
     bool hasDeadline = timeout >= 0;
@@ -12665,7 +12965,7 @@ RexxMethod2(RexxArrayObject, socket_linger_wait, CSELF, cself, double, timeout)
 #else
             bool reset = e == ECONNRESET || e == ECONNABORTED;
 #endif
-            if (reset && isTls(s))
+            if (reset && (s->outer != nullptr || isTls(s)))
             {
                 return statusResult(context, "OK");
             }
@@ -12711,7 +13011,7 @@ static RexxArrayObject notWithTls(RexxMethodContext *context)
 
 static bool hasTls(Sock *s)
 {
-    return s->ssl != nullptr || TLS_BY_SCHANNEL(s);
+    return s->ssl != nullptr || TLS_BY_SCHANNEL(s) || s->outer != nullptr;
 }
 
 // nSendUrgent(byte, timeout): "OK"; "AGAIN" and the seconds left; "TIMEOUT";
@@ -13482,6 +13782,11 @@ RexxMethod1(RexxArrayObject, socket_shutdown, CSELF, cself)
             ERR_clear_error();
         }
     }
+    if (s->outer != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        outerGoodbye(s);
+    }
 #ifdef _WIN32
     int rc = shutdown(s->fd, SD_SEND);
     {
@@ -13489,6 +13794,14 @@ RexxMethod1(RexxArrayObject, socket_shutdown, CSELF, cself)
         if (s->sch != nullptr)
         {
             s->sch->out.clear();         // nothing more can go: reading must not try
+        }
+        if (s->outer != nullptr)
+        {
+            std::lock_guard<std::mutex> outer(s->outer->mu);
+            if (s->outer->sch != nullptr)
+            {
+                s->outer->sch->out.clear();
+            }
         }
     }
 #else
@@ -13524,6 +13837,10 @@ static void freeSock(Sock *s)
 #ifdef _WIN32
     schFree(s->sch);
 #endif
+    if (s->outer != nullptr)
+    {
+        freeSock(s->outer);                  // closed already: its fd was this one's
+    }
     delete s;
 }
 
@@ -25117,6 +25434,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(server_listen,   server_listen),
     REXX_METHOD(server_accept,   server_accept),
     REXX_METHOD(socket_starttls, socket_starttls),
+    REXX_METHOD(socket_through_tls, socket_through_tls),
+    REXX_METHOD(socket_held, socket_held),
     REXX_METHOD(socket_revocation_fetched, socket_revocation_fetched),
     REXX_METHOD(tls_clear_revocation_cache, tls_clear_revocation_cache),
     REXX_METHOD(socket_starttls_server, socket_starttls_server),
