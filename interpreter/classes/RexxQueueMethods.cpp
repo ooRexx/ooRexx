@@ -291,7 +291,11 @@ RexxMethod1(wholenumber_t, rexx_delete_queue,
 RexxMethod0(wholenumber_t, rexx_clear_queue)
 {
                                        /* get the queue name                */
-  RexxObjectPtr queue_name = context->GetObjectVariable("NAMED_QUEUE");
+   CSTRING queue_name;
+   if (!getQueueName(context, queue_name))
+   {
+       return 0;
+   }
                                        /* Clear the queue                   */
-  return RexxClearQueue(context->ObjectToStringValue(queue_name));
+   return RexxClearQueue(queue_name);
 }
