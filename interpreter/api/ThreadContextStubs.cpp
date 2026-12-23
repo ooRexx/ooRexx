@@ -1211,6 +1211,7 @@ void  RexxEntry DirectoryPut(RexxThreadContext *c, RexxDirectoryObject t, RexxOb
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((DirectoryClass *)t)->checkInitialized();
         ((DirectoryClass *)t)->put((RexxObject *)o, index);
     }
     catch (NativeActivation *)
@@ -1224,6 +1225,7 @@ RexxObjectPtr RexxEntry DirectoryAt(RexxThreadContext *c, RexxDirectoryObject t,
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((DirectoryClass *)t)->checkInitialized();
         return context.ret(((DirectoryClass *)t)->get(index));
     }
     catch (NativeActivation *)
@@ -1238,6 +1240,7 @@ RexxObjectPtr RexxEntry DirectoryRemove(RexxThreadContext *c, RexxDirectoryObjec
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((DirectoryClass *)t)->checkInitialized();
         return context.ret(((DirectoryClass *)t)->remove(index));
     }
     catch (NativeActivation *)
@@ -1278,6 +1281,7 @@ void  RexxEntry StringTablePut(RexxThreadContext *c, RexxStringTableObject t, Re
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((StringTable *)t)->checkInitialized();
         ((StringTable *)t)->put((RexxObject *)o, index);
     }
     catch (NativeActivation *)
@@ -1291,6 +1295,7 @@ RexxObjectPtr RexxEntry StringTableAt(RexxThreadContext *c, RexxStringTableObjec
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((StringTable *)t)->checkInitialized();
         return context.ret(((StringTable *)t)->get(index));
     }
     catch (NativeActivation *)
@@ -1305,6 +1310,7 @@ RexxObjectPtr RexxEntry StringTableRemove(RexxThreadContext *c, RexxStringTableO
     try
     {
         Protected<RexxString> index = new_string(i);
+        ((StringTable *)t)->checkInitialized();
         return context.ret(((StringTable *)t)->remove(index));
     }
     catch (NativeActivation *)

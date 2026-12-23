@@ -584,6 +584,7 @@ InstanceBlock::~InstanceBlock()
 void Interpreter::decodeConditionData(DirectoryClass *conditionObj, RexxCondition *condData)
 {
     memset(condData, 0, sizeof(RexxCondition));
+    conditionObj->checkInitialized();
     RexxString *conditionName = (RexxString *)conditionObj->get(GlobalNames::CONDITION);
     condData->conditionName = (RexxStringObject)conditionName;
 
