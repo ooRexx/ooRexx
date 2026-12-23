@@ -708,7 +708,10 @@ RexxRoutine2(RexxObjectPtr,
         return context->NullString();
     }
     struct group *gr = getgrnam(grpname);
-    if (*ichar == 'N' || *ichar == 'n') {
+    if (gr == NULL) {
+        return context->NullString();
+    }
+    else if (*ichar == 'N' || *ichar == 'n') {
         return (RexxObjectPtr)context->NewStringFromAsciiz(gr->gr_name);
     }
     else if (*ichar == 'P' || *ichar == 'p') {
@@ -752,7 +755,10 @@ RexxRoutine2(RexxObjectPtr,
         return context->NullString();
     }
     struct group *gr = getgrgid(gid);
-    if (*ichar == 'N' || *ichar == 'n') {
+    if (gr == NULL) {
+        return context->NullString();
+    }
+    else if (*ichar == 'N' || *ichar == 'n') {
         return (RexxObjectPtr)context->NewStringFromAsciiz(gr->gr_name);
     }
     else if (*ichar == 'P' || *ichar == 'p') {
