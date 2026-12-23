@@ -1115,9 +1115,16 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
     }
 
     // wait for our child, the forked command
-    waitpid(pid, &status, 0);
+    pid_t ended = waitpid(pid, &status, 0);
     int rc;
-    if (WIFEXITED(status)) // child process ended normal
+    if (ended < 0)
+    {   // SysWait() on another thread has collected our child, and its status
+        // with it, or a signal has interrupted the wait (don't wait again: a
+        // HALT must not be delayed until the command ends).  We cannot know
+        // how the command ended.
+        rc = -1;
+    }
+    else if (WIFEXITED(status)) // child process ended normal
     {
         rc = WEXITSTATUS(status); // set return code
     }
