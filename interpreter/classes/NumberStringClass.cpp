@@ -593,14 +593,14 @@ bool NumberString::numberValue(wholenumber_t &result, wholenumber_t numDigits)
     }
 
     // if because of this adjustment, the decimal point lies to the left
-    // of our first digit, then this value truncates to 0 (or 1, if a carry condition
-    // resulted).
+    // of our first digit, then this value truncates to 0 (or 1 or -1, if a carry
+    // condition resulted).
     if (-numberExp >= length)
     {
         // since we know a) this number is all decimals, and b) the
         // remaining decimals are either all 0 or all 9s with a carry,
-        // this result is either 0 or 1.
-        result = carry ? 1 : 0;
+        // this result is either 0, or 1 with the sign of the number.
+        result = carry ? numberSign : 0;
         return true;
     }
 
@@ -1081,14 +1081,14 @@ bool NumberString::int64Value(int64_t *result, wholenumber_t numDigits)
     }
 
     // if because of this adjustment, the decimal point lies to the left
-    // of our first digit, then this value truncates to 0 (or 1, if a carry condition
-    // resulted).
+    // of our first digit, then this value truncates to 0 (or 1 or -1, if a carry
+    // condition resulted).
     if (-numberExp>= numberLength)
     {
         // since we know a) this number is all decimals, and b) the
         // remaining decimals are either all 0 or all 9s with a carry,
-        // this result is either 0 or 1.
-        *result = carry ? 1 : 0;
+        // this result is either 0, or 1 with the sign of the number.
+        *result = carry ? numberSign : 0;
         return true;
     }
 
