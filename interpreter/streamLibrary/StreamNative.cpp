@@ -2505,7 +2505,8 @@ const char *StreamInfo::streamOpen(const char *options)
         // (never if opened for READ only: this would create the stream)
         if (write_only || (fileInfo.isDevice() && !read_only))
         {
-            if (!open(WR_CREAT, RX_S_IWRITE, shared))
+            // still appending, or replacing the file, if that was asked for
+            if (!open(WR_CREAT | (oflag & (RX_O_APPEND | RX_O_TRUNC)), RX_S_IWRITE, shared))
             {
                 char work[32];
 
