@@ -550,9 +550,15 @@ bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
         {
             // We need to position the file write pointer to the postion of our
             // last virtual read.
-            int64_t offset = filePointer - bufferedInput + bufferPosition;
-            // set the absolute position
-            _lseeki64(fileHandle, offset, SEEK_SET);
+            // The file itself is at the end of the data we have read ahead,
+            // so go back by the part that has not been used yet.
+            int64_t offset = _lseeki64(fileHandle, (int64_t)bufferPosition - (int64_t)bufferedInput, SEEK_CUR);
+            // keep our idea of the position in step with the file (this fails
+            // for something that has no position, like a pipe)
+            if (offset != -1)
+            {
+                filePointer = offset;
+            }
             bufferedInput = 0;
             bufferPosition = 0;
             // we're switching modes.
