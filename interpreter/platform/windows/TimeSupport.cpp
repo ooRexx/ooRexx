@@ -195,6 +195,21 @@ void raiseErrorSystem(RexxMethodContext *c, char *detail)
 
 
 /**
+ * Clear the EVENTSEMHANDLE variable of an alarm before the semaphore goes away.
+ * CANCEL holds the guard lock while it uses the semaphore, so this waits for a
+ * CANCEL that is running, and a later one finds that the timer has ended.  The
+ * lock is released when the calling method returns.
+ *
+ * @param context The context of the method that owns the semaphore.
+ */
+static void releaseTimerHandle(RexxMethodContext *context)
+{
+    context->SetGuardOn();
+    context->SetObjectVariable("EVENTSEMHANDLE", context->WholeNumber(0));
+}
+
+
+/**
  * starts a timer and waits for it to expire.
  * An event semaphore is created that can be
  * used to cancel the timer.
@@ -233,6 +248,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
         {
             /* Couldn't create a timer, raise an exception. */
             raiseErrorSystem(context, "Alarm Start SetTimer");
+            releaseTimerHandle(context);
             CloseHandle(SemHandle);
             return 0;
         }
@@ -249,6 +265,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
             {
                 /* Alarm is canceled, delete timer, close semaphore, return. */
                 KillTimer(NULL, TimerHandle);
+                releaseTimerHandle(context);
                 CloseHandle(SemHandle);
                 return 0;
             }
@@ -266,6 +283,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
         {
             /* Couldn't create a timer, raise an exception. */
             raiseErrorSystem(context, "Alarm Start SetTimer");
+            releaseTimerHandle(context);
             CloseHandle(SemHandle);
             return 0;
         }
@@ -279,6 +297,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
         KillTimer(NULL, TimerHandle);
     }
 
+    releaseTimerHandle(context);
     CloseHandle(SemHandle);
     return 0;
 }

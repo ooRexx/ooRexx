@@ -120,6 +120,21 @@ int64_t SystemInterpreter::getNanosecondTicks()
 }
 
 
+/**
+ * Clear the EVENTSEMHANDLE variable of an alarm before the semaphore goes away.
+ * CANCEL holds the guard lock while it uses the semaphore, so this waits for a
+ * CANCEL that is running, and a later one finds that the timer has ended.  The
+ * lock is released when the calling method returns.
+ *
+ * @param context The context of the method that owns the semaphore.
+ */
+static void releaseTimerHandle(RexxMethodContext *context)
+{
+    context->SetGuardOn();
+    context->SetObjectVariable("EVENTSEMHANDLE", context->WholeNumber(0));
+}
+
+
 /*********************************************************************/
 /*                                                                   */
 /*   Subroutine Name:   alarm_starTimer                              */
@@ -153,6 +168,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
 
             if (cancelObj == context->True())
             {
+                releaseTimerHandle(context);
                 return 0;
             }
             else
@@ -165,6 +181,7 @@ RexxMethod2(int, alarm_startTimer, wholenumber_t, numdays, wholenumber_t, alarmt
 
     // now we can just wait for the alarm time to expire
     sem.wait(alarmtime);
+    releaseTimerHandle(context);
     return 0;
 }
 
