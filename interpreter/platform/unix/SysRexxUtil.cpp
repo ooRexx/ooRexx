@@ -1113,7 +1113,11 @@ RexxRoutine1(int, SysResetEventSem, uintptr_t, vhandle)
         return 6;
     }
 
-    sem_init(semdata->handle, 1, 0);
+    // take back all posts.  Don't initialize the semaphore again: another
+    // thread may be waiting for it, and would miss all posts from then on.
+    while (sem_trywait(semdata->handle) == 0 || errno == EINTR)
+    {
+    }
     return 0;
 }
 
