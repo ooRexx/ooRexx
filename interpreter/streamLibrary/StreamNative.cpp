@@ -570,8 +570,10 @@ const char *StreamInfo::openStd(const char *options)
        append = 1;
    }
 
-   // check to see if buffering is allowed.
-   if (options != NULL && hasNoBufferOption(options))
+   // check to see if buffering is allowed.  Never buffer STDOUT and STDERR:
+   // other stream objects, SAY and TRACE write to the same file, so the output
+   // would get out of order, or be lost when the program ends.
+   if (!read_only || (options != NULL && hasNoBufferOption(options)))
    {
        nobuffer = 1;
    }
