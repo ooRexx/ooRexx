@@ -953,17 +953,21 @@ void StreamInfo::writeSetup()
     /* do the open                       */
     /* reset to a ready state            */
     state = StreamReady;
-    /* get the current stream position   */
-    int64_t tell_position;
-    fileInfo.getPosition(tell_position);
-    /* at the correct position?          */
-    if (tell_position != -1 && (charWritePosition - 1) != tell_position)
+    // a transient stream (e.g. a FIFO) has no position we could go to
+    if (!fileInfo.isTransient())
     {
-        // not opened for append?
-        if (!append)
+        /* get the current stream position   */
+        int64_t tell_position;
+        fileInfo.getPosition(tell_position);
+        /* at the correct position?          */
+        if (tell_position != -1 && (charWritePosition - 1) != tell_position)
         {
-            /* set stream back to write position */
-            setPosition(charWritePosition, charWritePosition);
+            // not opened for append?
+            if (!append)
+            {
+                /* set stream back to write position */
+                setPosition(charWritePosition, charWritePosition);
+            }
         }
     }
 }
