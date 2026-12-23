@@ -531,6 +531,7 @@ if (NOT WIN32) # Unix header files, libraries, and functions
   check_symbol_exists(getifaddrs "sys/types.h;sys/socket.h;ifaddrs.h" HAVE_GETIFADDRS)
   check_function_exists(nanosleep HAVE_NANOSLEEP)
   check_function_exists(nsleep HAVE_NSLEEP)
+  check_symbol_exists(pipe2 "fcntl.h;unistd.h" HAVE_PIPE2)
   check_function_exists(pthread_mutex_timedlock HAVE_PTHREAD_MUTEX_TIMEDLOCK)
   check_symbol_exists(pthread_getattr_np pthread.h HAVE_PTHREAD_GETATTR_NP)
   if (HAVE_PTHREAD_NP_H)

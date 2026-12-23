@@ -49,6 +49,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <spawn.h>
+#include <fcntl.h>
 
 #include "RexxCore.h"
 #include "StringClass.hpp"
@@ -828,6 +829,40 @@ RexxObjectPtr ErrorFailure(RexxExitContext *context, CSTRING commandString)
 }
 
 
+#if !defined(ORX_WASM)
+/**
+ * Create a pipe that is not inherited by the commands we run.
+ *
+ * @param ends   The two file descriptors: [0] is the read end, [1] is the
+ *               write end.
+ *
+ * @return 0 if the pipe was created, -1 (and errno set) if not.
+ */
+static int createCommandPipe(int ends[2])
+{
+#if defined(HAVE_PIPE2)
+    return pipe2(ends, O_CLOEXEC);
+#else
+    // Without pipe2() (macOS), a command that another thread starts between
+    // these calls still inherits the pipe.
+    if (pipe(ends) != 0)
+    {
+        return -1;
+    }
+    if (fcntl(ends[0], F_SETFD, FD_CLOEXEC) == -1 || fcntl(ends[1], F_SETFD, FD_CLOEXEC) == -1)
+    {
+        int fcntlError = errno;
+        close(ends[0]);
+        close(ends[1]);
+        errno = fcntlError;
+        return -1;
+    }
+    return 0;
+#endif
+}
+#endif
+
+
 /**
  * A redirecting test command handler.
  *
@@ -917,19 +952,23 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
         posix_spawn_file_actions_t action;
         posix_spawn_file_actions_init(&action);
 
-        // Create stdin, stdout, and stderr pipes as requested.  pipe() returns
-        // two file descriptors: [0] is the pipe read end, [1] is the pipe
-        // write end.  The child process (i. e. the command to be run) will
-        // inherit both the read and write end of all created pipes.  Of each
-        // end *we* will only ever use one end, and the child the other end.
-        // Therefore we and the child will close any unused ends.  In addition,
+        // Create stdin, stdout, and stderr pipes as requested.
+        // createCommandPipe() returns two file descriptors: [0] is the pipe
+        // read end, [1] is the pipe write end.  Of each pipe *we* will only
+        // ever use one end, and the child process (i. e. the command to be
+        // run) the other end.  Therefore we and the child will close any
+        // unused ends.  The pipes are close-on-exec: a command that another
+        // thread runs meanwhile must not inherit them, as it would keep them
+        // open, and our child would not see the end of its input until that
+        // command ends.  The dup2() copies the child uses as its stdin, stdout
+        // and stderr are not close-on-exec.  In addition,
         // we also prepare any file actions that are to be be done by the child.
         // These actions are collected with posix_spawn_file_actions()
 
         // is stdin redirection requested?
         if (ioContext->IsInputRedirected())
         {
-            if (pipe(input) != 0) // create stdin pipe
+            if (createCommandPipe(input) != 0) // create stdin pipe
             {
                 return ErrorRedirection(context, errno);
             }
@@ -941,7 +980,7 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
         // is stdout redirection requested?
         if (ioContext->IsOutputRedirected())
         {
-            if (pipe(output) != 0) // create stdout pipe
+            if (createCommandPipe(output) != 0) // create stdout pipe
             {
                 return ErrorRedirection(context, errno);
             }
@@ -961,7 +1000,7 @@ RexxObjectPtr RexxEntry ioCommandHandler(RexxExitContext *context, RexxStringObj
         // everything was already set up in the previous stdout redirection step
         if (ioContext->IsErrorRedirected() && !ioContext->AreOutputAndErrorSameTarget())
         {
-            if (pipe(error) != 0) // create stderr pipe
+            if (createCommandPipe(error) != 0) // create stderr pipe
             {
                 return ErrorRedirection(context, errno);
             }
