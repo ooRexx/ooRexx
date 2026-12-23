@@ -7946,7 +7946,8 @@ halted:
     settings give for a connection to target, a host or a URL: a URL, for
     viaProxy, or .nil, none. The settings are, first, the environment variables
     that most programs know: http_proxy for a URL with the scheme http or ws,
-    https_proxy for any other and for a host; if it is not set, all_proxy; and
+    ftp_proxy for ftp and ftps, https_proxy for any other, for a host, and for
+    FTP without its own; if it is not set, all_proxy; and
     no_proxy, the hosts to connect to directly. In lowercase or in capitals, in
     this order. If none of them gives a proxy, the system's own settings, on
     Windows and macOS, and the desktop's elsewhere: GNOME's and KDE's (what
@@ -8004,7 +8005,12 @@ halted:
     host = r[2]
   end
   if thisMachine(host) then return .array~of("")
-  if wordPos(scheme, "http ws") > 0 then do
+  kind = "https"
+  if wordPos(scheme, "http ws") > 0 then kind = "http"
+  else if wordPos(scheme, "ftp ftps") > 0 then kind = "ftp"
+  names = "https_proxy HTTPS_PROXY"
+  if kind == "ftp" then names = "ftp_proxy FTP_PROXY" names
+  if kind == "http" then do
     -- In a CGI program, HTTP_PROXY is the client's: its header "Proxy:"
     -- (httpoxy, CVE-2016-5385 and others). Windows knows no lowercase apart.
     names = "http_proxy HTTP_PROXY"
@@ -8014,7 +8020,6 @@ halted:
       else names = "http_proxy"
     end
   end
-  else names = "https_proxy HTTPS_PROXY"
   proxy = ""
   do name over (names "all_proxy ALL_PROXY")~space(1)~makeArray(" ") until proxy \== ""
     proxy = value(name, , "ENVIRONMENT")~strip
@@ -8023,8 +8028,6 @@ halted:
   if direct == "" then direct = value("NO_PROXY", , "ENVIRONMENT")
   if proxyLeftOut(direct, host, port) then return .array~of("")
   if proxy == "" then do
-    kind = "https"
-    if wordPos(scheme, "http ws") > 0 then kind = "http"
     -- the host and the port, and nothing else of the URL: a script needs no more
     asked = .URL~new(kind"://h/")
     asked~host = host
@@ -8616,8 +8619,8 @@ halted:
   return .URL~new(text)
 
 -- What the system's settings say (sysproxy.h: an Array) for a URL of this kind
--- ("http", "https"): an Array of the proxies' URLs, strings, in order, "" for
--- a direct connection; empty, none. A script's "SOCKS" is SOCKS4, as the
+-- ("http", "https", or "ftp", which without a proxy of its own has https's): an
+-- Array of the proxies' URLs, strings, in order, "" for a direct connection; empty, none. A script's "SOCKS" is SOCKS4, as the
 -- browsers take it (Chromium's proxy_string_util.cc: "Default to v4 for
 -- compatibility"); so is Windows' "socks=" (Chromium's proxy_config.cc);
 -- macOS's own SOCKS proxy is SOCKS5 (Chromium's proxy_chain_util_apple.cc).
@@ -8643,19 +8646,21 @@ halted:
       end
     end
     when "SETTINGS" then do
-      -- "a:1", for all; or "http=a:1;https=b:2;socks=c:3"
+      -- "a:1", for all; or "http=a:1;https=b:2;ftp=c:3;socks=d:4"
       if windowsLeftOut(says[3], kind, host, port) then return list
-      all = ""; mine = ""; socks = ""
+      all = ""; mine = ""; https = ""; socks = ""
       do item over says[2]~translate("  ", ";" || "09"x)~space(1)~makeArray(" ")
         parse var item what "=" name
         what = what~lower
         select
           when item~pos("=") == 0 then if all == "" then all = item
           when what == kind then mine = name
+          when what == "https" then https = name
           when what == "socks" then socks = name
           otherwise nop                        -- another scheme's
         end
       end
+      if mine == "", kind == "ftp" then mine = https
       if mine == "" then mine = all
       if mine \== "" then do
         if mine~pos("://") > 0 then list~append(mine)
@@ -8668,21 +8673,24 @@ halted:
       end
     end
     when "DESKTOP" then do
-      out = desktopLeftOut(says[5], host, port)
-      if says[6] == "1" then out = \out         -- KDE's: only those have the proxy
+      out = desktopLeftOut(says[6], host, port)
+      if says[7] == "1" then out = \out         -- KDE's: only those have the proxy
       if out then return list
-      if kind == "http" then mine = says[2]
-      else mine = says[3]
+      select case kind
+        when "http" then mine = says[2]
+        when "ftp" then if says[4] \== "" then mine = says[4]; else mine = says[3]
+        otherwise mine = says[3]
+      end
       if mine \== "" then do
         user = ""; password = ""
-        if kind == "http", says~items > 6 then do
-          user = says[7]; password = says[8]
+        if kind == "http", says~items > 7 then do
+          user = says[8]; password = says[9]
         end
         list~append(desktopProxy(mine, "http", user, password))
       end
       -- for what has none of its own (Chromium's fallback); SOCKS5, unless it
       -- is written "socks4://"
-      else if says[4] \== "" then list~append(desktopProxy(says[4], "socks5h", "", ""))
+      else if says[5] \== "" then list~append(desktopProxy(says[5], "socks5h", "", ""))
     end
     otherwise nop
   end

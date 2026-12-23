@@ -46,14 +46,17 @@
                                   settings': macOS's SOCKS5), "socks4 HOST PORT"
                                   (a script's "SOCKS", as browsers take it), "direct"
      "SETTINGS", proxies, bypass  as Windows writes them ("a:1", or
-                                  "http=a:1;https=b:2;socks=c:3"; "*.local;<local>"),
+                                  "http=a:1;https=b:2;ftp=c:3;socks=d:4";
+                                  "*.local;<local>"),
                                   which Windows leaves to the program to read
-     "DESKTOP", http, https, socks, except, reversed [, user, password]
+     "DESKTOP", http, https, ftp, socks, except, reversed [, user, password]
                                   what a desktop of another Unix system has: for
                                   each kind "", or "[SCHEME://][USER@]HOST[:PORT]",
                                   the port also after a blank; the hosts without a
                                   proxy, or, if reversed is "1", the only ones with
                                   it; and the http one's user, if it is apart
+   A URL is "http://", "https://" or, for both FTP and FTPS, "ftp://": the FTP
+   proxy of the settings, or the HTTPS one if there is none (Rony, 22/12/2026).
    The settings may name a script (PAC), or say that the network is to be asked
    for one (WPAD: not looked at if discover is false). The system finds it,
    fetches it and runs it (Rony, 21/12/2026: no code of ours for that), in ms
@@ -127,9 +130,11 @@ inline void CALLBACK runEnded(HINTERNET, DWORD_PTR context, DWORD status, LPVOID
 #define OOSOCKETS_WINHTTP(name) \
     decltype(&::name) p##name = (decltype(&::name))(void *)GetProcAddress(dll, #name)
 
-// script nullptr: none is named; detect: the network is asked first.
-inline bool runScript(HMODULE dll, const wchar_t *script, bool detect, const std::string &url, int ms, ProxyAnswer &out)
+// script nullptr: none is named; detect: the network is asked first. unknown:
+// WinHTTP does not take the URL's scheme (ftp).
+inline bool runScript(HMODULE dll, const wchar_t *script, bool detect, const std::string &url, int ms, ProxyAnswer &out, bool &unknown)
 {
+    unknown = false;
     OOSOCKETS_WINHTTP(WinHttpOpen);
     OOSOCKETS_WINHTTP(WinHttpCloseHandle);
     OOSOCKETS_WINHTTP(WinHttpSetStatusCallback);
@@ -170,10 +175,12 @@ inline bool runScript(HMODULE dll, const wchar_t *script, bool detect, const std
         run->ended = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         run->error = 0;
         DWORD rc = pWinHttpGetProxyForUrlEx(resolver, wurl.c_str(), &options, (DWORD_PTR)run);
+        unknown = rc == ERROR_WINHTTP_UNRECOGNIZED_SCHEME || rc == ERROR_WINHTTP_INVALID_URL || rc == ERROR_INVALID_PARAMETER;
         bool over = true;
         if (rc == ERROR_IO_PENDING)
         {
             over = WaitForSingleObject(run->ended, (DWORD)ms) == WAIT_OBJECT_0;
+            unknown = over && (run->error == ERROR_WINHTTP_UNRECOGNIZED_SCHEME || run->error == ERROR_WINHTTP_INVALID_URL);
             WINHTTP_PROXY_RESULT result;
             memset(&result, 0, sizeof(result));
             if (over && run->error == 0 && pWinHttpGetProxyResult(resolver, &result) == ERROR_SUCCESS)
@@ -240,7 +247,13 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
         if (script != nullptr || detect)
         {
             out.push_back("LIST");
-            if (!runScript(dll, script, detect, url, ms, out))
+            bool unknown;
+            bool ran = runScript(dll, script, detect, url, ms, out, unknown);
+            if (!ran && unknown && url.compare(0, 4, "ftp:") == 0)
+            {
+                ran = runScript(dll, script, detect, "https" + url.substr(3), ms, out, unknown);
+            }
+            if (!ran)
             {
                 out.clear();
             }
@@ -353,7 +366,10 @@ inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out, bool from
         }
         // kCFProxyTypeHTTPS: an HTTP proxy, for https:// URLs. A script's
         // "HTTPS h:p" (TLS to the proxy) does not come at all (measured, macOS 15).
-        bool http = net.is(d, "kCFProxyTypeHTTP") || net.is(d, "kCFProxyTypeHTTPS");
+        // kCFProxyTypeFTP: the settings' FTP proxy, which comes twice, first as
+        // an HTTP one, which it is. (macOS 15 keeps one that is set, but leaves it
+        // out of what CFNetworkCopySystemProxySettings gives: measured, v89b.)
+        bool http = net.is(d, "kCFProxyTypeHTTP") || net.is(d, "kCFProxyTypeHTTPS") || net.is(d, "kCFProxyTypeFTP");
         if (!http && !net.is(d, "kCFProxyTypeSOCKS"))
         {
             continue;
@@ -367,7 +383,11 @@ inline void entries(const Net &net, CFArrayRef list, ProxyAnswer &out, bool from
         }
         if (!host.empty())
         {
-            out.push_back(std::string(http ? "http " : fromScript ? "socks4 " : "socks ") + host + " " + std::to_string(port));
+            std::string proxy = std::string(http ? "http " : fromScript ? "socks4 " : "socks ") + host + " " + std::to_string(port);
+            if (out.empty() || out.back() != proxy)
+            {
+                out.push_back(proxy);
+            }
         }
     }
 }
@@ -434,6 +454,7 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
     CFURLRef target = CFURLCreateWithBytes(nullptr, (const UInt8 *)url.data(), (CFIndex)url.size(),
                                            kCFStringEncodingUTF8, nullptr);
     CFArrayRef list = target != nullptr ? net.proxies(target, settings) : nullptr;
+    bool script = false;
     if (list != nullptr)
     {
         // With discovery on, the script is the one the network is asked for, and
@@ -452,13 +473,14 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
             {
                 continue;
             }
-            CFTypeRef script = net.value(d, "kCFProxyAutoConfigurationURLKey");
-            if (script == nullptr || CFGetTypeID(script) != CFURLGetTypeID() ||
+            script = true;
+            CFTypeRef where = net.value(d, "kCFProxyAutoConfigurationURLKey");
+            if (where == nullptr || CFGetTypeID(where) != CFURLGetTypeID() ||
                 (found != 0 && !discover))
             {
                 continue;
             }
-            if (runScript(net, (CFURLRef)script, target, ms, out))
+            if (runScript(net, (CFURLRef)where, target, ms, out))
             {
                 break;
             }
@@ -474,6 +496,16 @@ inline ProxyAnswer systemProxy(const std::string &url, int ms, bool discover)
         CFRelease(target);
     }
     CFRelease(settings);
+    // no FTP proxy: the HTTPS one
+    bool direct = true;
+    for (size_t i = 1; i < out.size(); i++)
+    {
+        direct = direct && out[i] == "direct";
+    }
+    if (direct && !script && url.compare(0, 4, "ftp:") == 0)
+    {
+        return systemProxy("https" + url.substr(3), ms, discover);
+    }
     return out;
 }
 
@@ -650,9 +682,10 @@ inline ProxyAnswer gnomeProxy()
     }
     GnomeSettings http(gio, "org.gnome.system.proxy.http");
     GnomeSettings https(gio, "org.gnome.system.proxy.https");
+    GnomeSettings ftp(gio, "org.gnome.system.proxy.ftp");
     GnomeSettings socks(gio, "org.gnome.system.proxy.socks");
     // (use-same-proxy and http's "enabled" are not used, says the schema)
-    ProxyAnswer out = {"DESKTOP", http.proxy(), https.proxy(), socks.proxy(), all.list("ignore-hosts"), "0"};
+    ProxyAnswer out = {"DESKTOP", http.proxy(), https.proxy(), ftp.proxy(), socks.proxy(), all.list("ignore-hosts"), "0"};
     if (http.on("use-authentication"))             // the HTTP proxy's, for http:// alone
     {
         out.push_back(http.text("authentication-user"));
@@ -723,7 +756,7 @@ inline ProxyAnswer kdeProxy()
         return ProxyAnswer(1, "NONE");
     }
     ProxyAnswer out(1, "DESKTOP");
-    for (const char *name : {"httpProxy", "httpsProxy", "socksProxy", "NoProxyFor"})
+    for (const char *name : {"httpProxy", "httpsProxy", "ftpProxy", "socksProxy", "NoProxyFor"})
     {
         std::string v = keys[name];
         if (type == "4")
