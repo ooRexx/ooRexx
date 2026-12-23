@@ -1638,12 +1638,19 @@ RexxString* Activity::messageSubstitution(RexxString *message, ArrayClass  *addi
                 RexxInternalObject *value = additional->get(selector);
                 if (value != OREF_NULL)
                 {
-                    // do this carefully, we need to try to avoid recursion errors
+                    // do this carefully, we need to try to avoid recursion errors.
+                    // We may be here already: the code that runs can need a
+                    // message too (for a traceback line, for instance), so
+                    // these are set back to what they were
+                    bool oldRequestingString = requestingString;
+                    bool oldStackcheck = stackcheck;
                     requestingString = true;
                     stackcheck = false;
                     // save the actitivation level in case there's an error unwind for an unhandled
                     // exception;
                     size_t activityLevel = getActivationLevel();
+                    // and the frame that is running now
+                    ActivationBase *currentFrame = topStackFrame;
                     // do this under a try block to intercept problems
                     try
                     {
@@ -1658,8 +1665,16 @@ RexxString* Activity::messageSubstitution(RexxString *message, ArrayClass  *addi
                     // make sure we get restored to the same base activation level.
                     restoreActivationLevel(activityLevel);
                     // returning to normal operations.
-                    requestingString = false;
-                    stackcheck = true;
+                    requestingString = oldRequestingString;
+                    stackcheck = oldStackcheck;
+                    // if there was a problem, the frames of the code that ran
+                    // are still on the stack.  Remove them, or the error we
+                    // are building the message for would be raised in them,
+                    // and not in the frame it belongs to.
+                    while (topStackFrame != currentFrame)
+                    {
+                        popStackFrame(topStackFrame);
+                    }
                 }
             }
         }
