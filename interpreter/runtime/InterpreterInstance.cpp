@@ -624,12 +624,11 @@ bool InterpreterInstance::terminate()
 
     terminationSem.close();
 
-    // make sure the root activity is removed by the ActivityManager (unless
-    // DetachThread() already returned it)
-    if (!rootDetached)
-    {
-        ActivityManager::returnRootActivity(rootActivity);
-    }
+    // This instance is not in the interpreter's list any more, so the only thing
+    // that keeps it from being collected by another thread is its root activity.
+    // Nothing here can be used once that activity has been returned: remember it,
+    // and return it last.
+    Activity *root = rootDetached ? OREF_NULL : rootActivity;
 
     // just in case there's still a reference held to this, clear out all object reference fields
     rootActivity = OREF_NULL;
@@ -651,6 +650,13 @@ bool InterpreterInstance::terminate()
     localEnvironment = OREF_NULL;
     commandHandlers = OREF_NULL;
     requiresFiles = OREF_NULL;
+
+    // make sure the root activity is removed by the ActivityManager (unless
+    // DetachThread() already returned it). Do not touch this object after it.
+    if (root != OREF_NULL)
+    {
+        ActivityManager::returnRootActivity(root);
+    }
 
     // the kernel lock was released by exitCurrentThread() above, also when a
     // new activity was created for the termination (enterOnCurrentThread()
