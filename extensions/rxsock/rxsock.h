@@ -64,9 +64,10 @@ class StemManager;
 void stripBlanks(char *string);
 
 /*------------------------------------------------------------------
- * convert a stem variable to an array of ints
+ * convert a stem variable to an array of ints (false: an item is
+ * not a number that a socket can have)
  *------------------------------------------------------------------*/
-void stemToIntArray(RexxCallContext *context, RexxObjectPtr stem, int &count, int *&arr);
+bool stemToIntArray(RexxCallContext *context, RexxObjectPtr stem, int &count, int *&arr);
 
 /*------------------------------------------------------------------
  * convert an array of ints to a stem variable

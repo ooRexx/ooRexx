@@ -931,6 +931,23 @@ RexxRoutine5(int, SockRecvFrom, int, sock, CSTRING, var, int, dataLen, RexxObjec
 
 /*-/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\-*/
 /*-\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/-*/
+#if !defined(WIN32)
+/*------------------------------------------------------------------
+ * check that socket numbers can be used in an fd_set
+ *------------------------------------------------------------------*/
+static bool fitInFdSet(int count, const int *sockets)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (sockets[i] >= FD_SETSIZE)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 /*------------------------------------------------------------------
  *  select()
  *------------------------------------------------------------------*/
@@ -974,9 +991,38 @@ RexxRoutine4(int, SockSelect, OPTIONAL_RexxObjectPtr, array1, OPTIONAL_RexxObjec
     /*---------------------------------------------------------------
      * get arrays of sockets
      *---------------------------------------------------------------*/
-    stemToIntArray(context, array1, rCount, rArray);
-    stemToIntArray(context, array2, wCount, wArray);
-    stemToIntArray(context, array3, eCount, eArray);
+    bool validItems = stemToIntArray(context, array1, rCount, rArray) &&
+                      stemToIntArray(context, array2, wCount, wArray) &&
+                      stemToIntArray(context, array3, eCount, eArray);
+
+    // An item that cannot be a socket is an error, as a socket that is not open
+    if (!validItems)
+    {
+        free(rArray);
+        free(wArray);
+        free(eArray);
+#if defined(WIN32)
+        WSASetLastError(WSAENOTSOCK);
+#else
+        errno = ENOTSOCK;
+#endif
+        setErrno(context, false);
+        return -1;
+    }
+
+#if !defined(WIN32)
+    // On Unix, an fd_set only has room for the numbers below FD_SETSIZE, and
+    // FD_SET() does not check that
+    if (!fitInFdSet(rCount, rArray) || !fitInFdSet(wCount, wArray) || !fitInFdSet(eCount, eArray))
+    {
+        free(rArray);
+        free(wArray);
+        free(eArray);
+        errno = EINVAL;
+        setErrno(context, false);
+        return -1;
+    }
+#endif
 
 /*------------------------------------------------------------------
  * unix-specific stuff

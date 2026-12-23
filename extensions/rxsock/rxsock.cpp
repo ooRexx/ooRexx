@@ -59,6 +59,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include <ctype.h>
 #include <setjmp.h>
@@ -169,14 +170,17 @@ char *getStemElement(RexxCallContext *context, StemManager &stem, const char *na
 
 /*------------------------------------------------------------------
  * convert a stem variable to an array of ints
+ *
+ * Returns false, with no array, if an item is not a number that a
+ * socket can have: a whole number, not negative, that fits in an int.
  *------------------------------------------------------------------*/
-void stemToIntArray(RexxCallContext *context, RexxObjectPtr stemSource, int &count, int *&arr)
+bool stemToIntArray(RexxCallContext *context, RexxObjectPtr stemSource, int &count, int *&arr)
 {
     StemManager stem(context);
 
     if (!stem.resolveStem(stemSource))
     {
-        return;
+        return true;
     }
 
     // set initial values
@@ -187,14 +191,14 @@ void stemToIntArray(RexxCallContext *context, RexxObjectPtr stemSource, int &cou
     RexxObjectPtr countObj = stem.getValue((size_t)0);
     if ( countObj == NULLOBJECT )
     {
-        return;
+        return true;
     }
 
     // try to convert this
     wholenumber_t temp;
     if (!context->WholeNumber(countObj, &temp))
     {
-        return;
+        return true;
     }
 
     /*---------------------------------------------------------------
@@ -203,7 +207,7 @@ void stemToIntArray(RexxCallContext *context, RexxObjectPtr stemSource, int &cou
     arr = (int *)malloc(sizeof(int) * temp);
     if (arr == NULL)
     {
-        return;
+        return true;
     }
 
     count = (int)temp;
@@ -215,15 +219,16 @@ void stemToIntArray(RexxCallContext *context, RexxObjectPtr stemSource, int &cou
     {
         countObj = stem.getValue(i + 1);
 
-        if (!context->ObjectToWholeNumber(countObj, &temp))
+        if (countObj == NULLOBJECT || !context->ObjectToWholeNumber(countObj, &temp) || temp < 0 || temp > INT_MAX)
         {
             free(arr);
             arr = NULL;
-            return;
+            count = 0;
+            return false;
         }
         arr[i]  = (int)temp;
     }
-    return;
+    return true;
 }
 
 /*------------------------------------------------------------------
