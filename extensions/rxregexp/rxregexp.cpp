@@ -102,13 +102,36 @@ RexxMethod1(int, RegExp_Uninit, CSELF, self)
     return 0;
 }
 
+/**
+ * Get the automaton of a RegularExpression object.  There is none after UNINIT,
+ * or if the INIT method of a subclass does not call ours: raise an error then.
+ *
+ * @param context The method context.
+ * @param self    The CSELF value.
+ *
+ * @return The automaton, or NULL after raising the error.
+ */
+static automaton *getAutomaton(RexxMethodContext *context, void *self)
+{
+    if (self == NULL)
+    {
+        context->RaiseException1(Rexx_Error_Execution_noinit, context->GetSelf());
+    }
+    return (automaton *)self;
+}
+
+
 RexxMethod3(int,                            // Return type
             RegExp_Parse,                   // Object_method name
             CSELF, self,                    // Pointer to automaton control block
             CSTRING, expression,            // regular expression to parse
             OPTIONAL_CSTRING, matchtype)    // optional match type (MAXIMAL (def.) or MINIMAL)
 {
-    automaton  *pAutomaton = (automaton *)self;
+    automaton  *pAutomaton = getAutomaton(context, self);
+    if (pAutomaton == NULL)
+    {
+        return 0;
+    }
     // moved some ptrs to re-use variables
     // optional matchtype given?
     if (matchtype != NULL)
@@ -140,7 +163,11 @@ RexxMethod2(int,                          // Return type
             CSELF, self,                  // Pointer to self
             RexxStringObject, string)     // string to match
 {
-    automaton  *pAutomaton = (automaton *)self;
+    automaton  *pAutomaton = getAutomaton(context, self);
+    if (pAutomaton == NULL)
+    {
+        return 0;
+    }
     int i = pAutomaton->match( context->StringData(string), (int)context->StringLength(string));
     context->SetObjectVariable("!POS", context->WholeNumber(pAutomaton->getCurrentPos()));
     return i;
@@ -151,7 +178,11 @@ RexxMethod2(int,                          // Return type
             CSELF, self,                  // Pointer to self
             RexxStringObject, string)     // string to match
 {
-    automaton  *pAutomaton = (automaton *)self;
+    automaton  *pAutomaton = getAutomaton(context, self);
+    if (pAutomaton == NULL)
+    {
+        return 0;
+    }
     bool        fOldState;
     const char *pszString;
     int         strlength;
