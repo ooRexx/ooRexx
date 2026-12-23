@@ -41,7 +41,8 @@
    No ooRexx in it.
 
    httpDigest(name, data, out): name "MD5", "SHA-256" or "SHA-512-256"; out,
-   the hash in lowercase hexadecimal; false for another name.                 */
+   the hash in lowercase hexadecimal; false for another name. And "MD4", which
+   is NTLM's (proxyauth.h), not Digest's.                                      */
 
 #ifndef OOSOCKETS_DIGEST_H
 #define OOSOCKETS_DIGEST_H
@@ -113,6 +114,50 @@ inline std::string md5(const std::string &data)
             c = b;
             b = b + rol32(a + f + K[i] + w[g], R[i]);
             a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    }
+    std::string out;
+    for (int i = 0; i < 16; i++)
+    {
+        out.push_back((char)(h[i / 4] >> (8 * (i % 4))));
+    }
+    return out;
+}
+
+// RFC 1320: what NTLM makes of a password.
+inline std::string md4(const std::string &data)
+{
+    static const int X[3][16] = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+                                 {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15},
+                                 {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15}};
+    static const int R[3][4] = {{3, 7, 11, 19}, {3, 5, 9, 13}, {3, 9, 11, 15}};
+    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    std::string m = padded64(data, false);
+    for (size_t at = 0; at < m.size(); at += 64)
+    {
+        uint32_t w[16];
+        for (int i = 0; i < 16; i++)
+        {
+            const unsigned char *p = (const unsigned char *)m.data() + at + 4 * i;
+            w[i] = p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        for (int round = 0; round < 3; round++)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                uint32_t f;
+                if (round == 0)      { f = (b & c) | (~b & d); }
+                else if (round == 1) { f = ((b & c) | (b & d) | (c & d)) + 0x5a827999; }
+                else                 { f = (b ^ c ^ d) + 0x6ed9eba1; }
+                uint32_t t = d;
+                uint32_t sum = a + f + w[X[round][i]];
+                d = c;
+                c = b;
+                b = rol32(sum, R[round][i % 4]);
+                a = t;
+            }
         }
         h[0] += a; h[1] += b; h[2] += c; h[3] += d;
     }
@@ -270,6 +315,10 @@ inline bool httpDigest(const std::string &name, const std::string &data, std::st
     if (name == "MD5")
     {
         raw = md5(data);
+    }
+    else if (name == "MD4")
+    {
+        raw = md4(data);
     }
     else if (name == "SHA-256")
     {

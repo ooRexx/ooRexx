@@ -184,6 +184,7 @@
 #include "idna.h"                           // internationalized host names (R3)
 #include "sysproxy.h"                       // the system's proxy settings (R11)
 #include "digest.h"                         // HTTP Digest's hashes, for proxies
+#include "proxyauth.h"                      // Negotiate and NTLM, for proxies
 
 #ifdef __APPLE__
   #include <AvailabilityMacros.h>          // MAC_OS_X_VERSION_MAX_ALLOWED: the SDK's age
@@ -11132,7 +11133,8 @@ RexxMethod1(logical_t, tls_short_lived, RexxStringObject, der)
 }
 
 // nDigest(name, data): Digest's hash (RFC 7616) of data, "MD5", "SHA-256" or
-// "SHA-512-256", in lowercase hexadecimal; .nil for another name.
+// "SHA-512-256" (or "MD4", NTLM's), in lowercase hexadecimal; .nil for
+// another name.
 RexxMethod2(RexxObjectPtr, proxy_digest, CSTRING, name, RexxStringObject, data)
 {
     std::string out;
@@ -11161,6 +11163,176 @@ RexxMethod1(RexxObjectPtr, proxy_random_hex, int, n)
         out.push_back(hex[bytes[i] & 15]);
     }
     return context->NewString(out.data(), out.size());
+}
+
+// A certificate's channel binding "tls-server-end-point" (RFC 5929, 4.1):
+// its hash, with the hash of its own signature, SHA-256 for MD5 and SHA-1;
+// "" for a signature that has none (Ed25519), as the RFC leaves it.
+static std::string endPointBinding(const std::string &der)
+{
+    const unsigned char *p = (const unsigned char *)der.data(), *end = p + der.size();
+    DerPart cert;
+    std::vector<DerPart> top, alg;
+    if (!derNext(p, end, cert) || cert.tag != 0x30 || !derInside(cert, top) || top.size() < 3 || !derInside(top[1], alg)
+        || alg.empty() || alg[0].tag != 0x06)
+    {
+        return "";
+    }
+    const std::string sha256 = "608648016503040201", sha384 = "608648016503040202", sha512 = "608648016503040203";
+    std::string oid = hexOf(alg[0].value()), hash;
+    if (oid == "2A864886F70D01010A")                 // RSASSA-PSS: its parameters say; SHA-1 if they do not
+    {
+        hash = sha256;
+        std::vector<DerPart> params, one, id;
+        if (alg.size() > 1 && derInside(alg[1], params) && !params.empty() && params[0].tag == 0xA0
+            && derInside(params[0], one) && !one.empty() && derInside(one[0], id) && !id.empty())
+        {
+            std::string h = hexOf(id[0].value());
+            hash = h == "2B0E03021A" ? sha256 : h;
+        }
+    }
+    else
+    {
+        static const char *const known[][2] = {
+            {"2A864886F70D010104", "256"}, {"2A864886F70D010105", "256"}, {"2A864886F70D01010B", "256"},
+            {"2A864886F70D01010C", "384"}, {"2A864886F70D01010D", "512"},
+            {"2A8648CE3D0401", "256"}, {"2A8648CE3D040302", "256"}, {"2A8648CE3D040303", "384"}, {"2A8648CE3D040304", "512"},
+            {"2A8648CE380403", "256"}, {"608648016503040302", "256"}};
+        for (const auto &k : known)
+        {
+            if (oid == k[0])
+            {
+                hash = strcmp(k[1], "256") == 0 ? sha256 : strcmp(k[1], "384") == 0 ? sha384 : sha512;
+            }
+        }
+    }
+    std::string digest;
+    if (hash.empty() || !digestOf(hash, der, digest))
+    {
+        return "";
+    }
+    return "tls-server-end-point:" + digest;
+}
+
+// Negotiate and NTLM (proxyauth.h). A step may ask Kerberos' server over the
+// network and cannot be interrupted, so each is made in a thread of its own, as
+// a lookup; one that was given up ends by itself, and what it had with it.
+struct ProxyLogon
+{
+    explicit ProxyLogon(const proxyauth::Settings &s) : logon(s) { }
+    proxyauth::Logon logon;            // the thread's while a step is under way
+    proxyauth::Answer answer;          // written before done is set
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+};
+
+typedef std::shared_ptr<ProxyLogon> ProxyLogonPtr;
+
+static void proxyLogonThread(ProxyLogonPtr p, std::string token)
+{
+#ifdef OOSOCKETS_TEST_SWITCHES
+    // OOSOCKETS_TEST_LOGON_MS: a Kerberos server that takes its time
+    int late = testMs("OOSOCKETS_TEST_LOGON_MS");
+    if (late > 0)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(late));
+    }
+#endif
+    proxyauth::Answer a = p->logon.step(token);
+    {
+        std::lock_guard<std::mutex> guard(p->mu);
+        p->answer = a;
+        p->done = true;
+    }
+    p->cv.notify_all();
+    p.reset();                         // before the count: it may be the last
+    lookupThreads--;
+}
+
+// nLogonStart(kind, host, user, domain, password, certificate): what the
+// steps need, a Pointer for them and for nLogonEnd. kind: "KERBEROS" or
+// "NTLM"; host, the proxy's; user .nil: the one who is logged on;
+// certificate, an https:// proxy's (DER), or "". .nil without random numbers.
+RexxMethod6(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, RexxObjectPtr, user, RexxStringObject, domain,
+            RexxStringObject, password, RexxStringObject, certificate)
+{
+    proxyauth::Settings s;
+    s.ntlm = strcmp(kind, "NTLM") == 0;
+    s.host = host;
+    s.loggedOn = user == context->Nil();
+    if (!s.loggedOn)
+    {
+        RexxStringObject u = context->ObjectToString(user);
+        s.user.assign(context->StringData(u), context->StringLength(u));
+        s.domain.assign(context->StringData(domain), context->StringLength(domain));
+        s.password.assign(context->StringData(password), context->StringLength(password));
+    }
+    if (context->StringLength(certificate) > 0)
+    {
+        s.binding = endPointBinding(std::string(context->StringData(certificate), context->StringLength(certificate)));
+    }
+    char random[8];
+    if (!systemRandom(random, sizeof(random)))
+    {
+        return context->Nil();
+    }
+    s.random.assign(random, sizeof(random));
+    return context->NewPointer(new ProxyLogonPtr(std::make_shared<ProxyLogon>(s)));
+}
+
+// nLogonStep(logon [, token]): with a token (the proxy's, "" at first), begins
+// a step; without it, goes on waiting. "AGAIN", SLICE_MS later; or "DONE" or
+// "MORE" (the proxy has to answer) and the token to send; or "NO", why, and
+// whether the user or the password was refused.
+RexxMethod2(RexxArrayObject, proxy_logon_step, POINTER, logon, OPTIONAL_RexxStringObject, token)
+{
+    ProxyLogonPtr p = *(ProxyLogonPtr *)logon;
+    if (argumentExists(2))
+    {
+        std::string in(context->StringData(token), context->StringLength(token));
+        if (lookupThreads >= MAX_LOOKUPS)
+        {
+            RexxArrayObject r = statusResult(context, "NO", context->String("too many lookups under way"));
+            context->ArrayAppend(r, context->False());
+            return r;
+        }
+        p->done = false;
+        keepLibraryLoaded();
+        lookupThreads++;
+        bool started = true;
+        try
+        {
+            std::thread(proxyLogonThread, p, in).detach();
+        }
+        catch (...)
+        {
+            started = false;
+        }
+        if (!started)
+        {
+            proxyLogonThread(p, in);                 // no thread to be had: in this one
+        }
+    }
+    std::unique_lock<std::mutex> lock(p->mu);
+    if (!p->cv.wait_for(lock, std::chrono::milliseconds(SLICE_MS), [&p] { return p->done; }))
+    {
+        return statusResult(context, "AGAIN");
+    }
+    const proxyauth::Answer &a = p->answer;
+    bool no = a.status == proxyauth::Answer::NO;
+    const std::string &value = no ? a.text : a.token;
+    RexxArrayObject r = statusResult(context, no ? "NO" : a.status == proxyauth::Answer::MORE ? "MORE" : "DONE",
+                                     context->NewString(value.data(), value.size()));
+    context->ArrayAppend(r, context->Logical(a.denied));
+    return r;
+}
+
+// nLogonEnd(logon): no more steps; one under way ends by itself.
+RexxMethod1(RexxObjectPtr, proxy_logon_end, POINTER, logon)
+{
+    delete (ProxyLogonPtr *)logon;
+    return NULLOBJECT;
 }
 
 RexxMethod1(RexxArrayObject, tls_sha256, RexxStringObject, data)
@@ -25444,6 +25616,9 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_accepted_issuers, socket_accepted_issuers),
     REXX_METHOD(tls_sha256,      tls_sha256),
     REXX_METHOD(proxy_digest,    proxy_digest),
+    REXX_METHOD(proxy_logon_start, proxy_logon_start),
+    REXX_METHOD(proxy_logon_step, proxy_logon_step),
+    REXX_METHOD(proxy_logon_end, proxy_logon_end),
     REXX_METHOD(proxy_random_hex, proxy_random_hex),
     REXX_METHOD(tls_short_lived, tls_short_lived),
     REXX_METHOD(tls_store_problem, tls_store_problem),
