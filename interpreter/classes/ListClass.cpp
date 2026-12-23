@@ -90,6 +90,17 @@ ListClass::ListClass(size_t capacity)
 
 
 /**
+ * Raise error 98.901: the collection does not have its contents
+ * yet.  The INIT method of a subclass has used it before calling
+ * its superclass.
+ */
+void ListClass::notInitialized()
+{
+    reportException(Error_Execution_noinit, this);
+}
+
+
+/**
  * The init method for this class.  This does delayed
  * initialization of this object until a INIT message is
  * received during initialization.
@@ -175,6 +186,7 @@ void ListClass::flatten(Envelope *envelope)
  */
 RexxInternalObject *ListClass::copy()
 {
+    checkInitialized();
     // make a copy of ourself (also copies the object variables)
     ListClass *newlist = (ListClass *)this->RexxObject::copy();
     // copy the backing contents
@@ -194,6 +206,7 @@ RexxInternalObject *ListClass::copy()
  */
 ListContents::ItemLink ListClass::validateIndex(RexxObject *index, size_t position)
 {
+    checkInitialized();
     // this is required
     requiredArgument(index, position);
 
@@ -452,6 +465,7 @@ ListClass *ListClass::section(size_t index, size_t count)
  */
 RexxObject *ListClass::insertRexx(RexxObject *value, RexxObject *index)
 {
+    checkInitialized();
     // a list cannot hold an empty entry
     requiredArgument(value, ARG_ONE);
     // figure out where to insert.
@@ -537,6 +551,7 @@ size_t ListClass::append(RexxInternalObject *value)
  */
 RexxObject *ListClass::appendRexx(RexxObject *value)
 {
+    checkInitialized();
     requiredArgument(value, ARG_ONE);
     return new_integer(append(value));
 }
@@ -576,6 +591,7 @@ RexxInternalObject *ListClass::remove(size_t index)
  */
 RexxObject *ListClass::firstItemRexx()
 {
+    checkInitialized();
     return resultOrNil(firstItem());
 }
 
@@ -598,6 +614,7 @@ RexxInternalObject *ListClass::firstItem()
  */
 RexxObject *ListClass::lastItemRexx()
 {
+    checkInitialized();
     return resultOrNil(lastItem());
 }
 
@@ -621,6 +638,7 @@ RexxInternalObject *ListClass::lastItem()
  */
 RexxObject *ListClass::firstRexx()
 {
+    checkInitialized();
     return indexObject(firstIndex());
 }
 
@@ -644,6 +662,7 @@ size_t ListClass::firstIndex()
  */
 RexxObject *ListClass::lastRexx()
 {
+    checkInitialized();
     return indexObject(lastIndex());
 }
 
@@ -780,6 +799,7 @@ ArrayClass *ListClass::makeArray()
  */
 ArrayClass *ListClass::allItems()
 {
+    checkInitialized();
     return contents->allItems();
 }
 
@@ -791,6 +811,7 @@ ArrayClass *ListClass::allItems()
  */
 RexxObject *ListClass::emptyRexx()
 {
+    checkInitialized();
     empty();
     return this;          // return receiving Array
 }
@@ -812,6 +833,7 @@ void ListClass::empty()
  */
 RexxObject *ListClass::isEmptyRexx()
 {
+    checkInitialized();
     return booleanObject(isEmpty());
 }
 
@@ -835,6 +857,7 @@ bool ListClass::isEmpty()
  */
 ArrayClass *ListClass::allIndexes()
 {
+    checkInitialized();
     return contents->allIndexes();
 }
 
@@ -849,6 +872,7 @@ ArrayClass *ListClass::allIndexes()
  */
 RexxObject *ListClass::indexRexx(RexxObject *target)
 {
+    checkInitialized();
     // we require the index to be there.
     requiredArgument(target, ARG_ONE);
 
@@ -880,6 +904,7 @@ size_t ListClass::getIndex(RexxInternalObject *target)
  */
 RexxObject *ListClass::hasItemRexx(RexxObject *target)
 {
+    checkInitialized();
     // we require the index to be there.
     requiredArgument(target, ARG_ONE);
     return booleanObject(contents->hasItem(target));
@@ -908,6 +933,7 @@ bool ListClass::hasItem(RexxInternalObject *target)
  */
 RexxInternalObject *ListClass::removeItemRexx(RexxObject *target)
 {
+    checkInitialized();
     // we require the index to be there.
     requiredArgument(target, ARG_ONE);
 
@@ -935,6 +961,7 @@ RexxInternalObject *ListClass::removeItem(RexxInternalObject *target)
  */
 SupplierClass *ListClass::supplier()
 {
+    checkInitialized();
     return contents->supplier();
 }
 
@@ -946,6 +973,7 @@ SupplierClass *ListClass::supplier()
  */
 RexxObject *ListClass::itemsRexx()
 {
+    checkInitialized();
     return new_integer(items());
 }
 

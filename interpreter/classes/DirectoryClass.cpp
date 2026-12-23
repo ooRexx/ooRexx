@@ -190,6 +190,7 @@ size_t DirectoryClass::items()
  */
 SupplierClass *DirectoryClass::supplier()
 {
+    checkInitialized();
     // get the supplier for the base collection.
     Protected<SupplierClass> supplier = contents->supplier();
 
@@ -229,6 +230,7 @@ SupplierClass *DirectoryClass::supplier()
  */
 ArrayClass *DirectoryClass::allIndexes()
 {
+    checkInitialized();
     // get the base set
     Protected<ArrayClass> indexes = contents->allIndexes();
 
@@ -249,6 +251,7 @@ ArrayClass *DirectoryClass::allIndexes()
  */
 ArrayClass *DirectoryClass::allItems()
 {
+    checkInitialized();
     // get the base set
     Protected<ArrayClass> itemArray = contents->allItems();
     // have a method table? we need to run the methods an append to the result
@@ -479,6 +482,7 @@ RexxInternalObject *DirectoryClass::removeItem(RexxInternalObject *target)
  */
 RexxInternalObject *DirectoryClass::setMethodRexx(RexxString *name, MethodClass *methodobj)
 {
+    checkInitialized();
     Protected<RexxString> entryname = stringArgument(name, "index")->upper();
     if (methodobj != OREF_NULL)
     {

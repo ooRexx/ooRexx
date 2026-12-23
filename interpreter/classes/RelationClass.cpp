@@ -159,6 +159,7 @@ RexxInternalObject *RelationClass::removeItem(RexxInternalObject *value, RexxInt
  */
 SupplierClass *RelationClass::supplierRexx(RexxObject *index)
 {
+    checkInitialized();
     return contents->supplier(index);
 }
 
@@ -173,6 +174,7 @@ SupplierClass *RelationClass::supplierRexx(RexxObject *index)
  */
 RexxObject *RelationClass::itemsRexx(RexxObject *index)
 {
+    checkInitialized();
     return new_integer(contents->items(index));
 }
 
@@ -187,6 +189,7 @@ RexxObject *RelationClass::itemsRexx(RexxObject *index)
  */
 RexxObject *RelationClass::removeItemRexx(RexxObject *value, RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(value,ARG_ONE);
     return resultOrNil(contents->removeItem(value, index));
 }
@@ -203,6 +206,7 @@ RexxObject *RelationClass::removeItemRexx(RexxObject *value, RexxObject *index)
  */
 RexxObject *RelationClass::hasItemRexx(RexxObject *value, RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(value, ARG_ONE);
     return booleanObject(contents->hasItem(value, index));
 }
@@ -217,6 +221,7 @@ RexxObject *RelationClass::hasItemRexx(RexxObject *value, RexxObject *index)
  */
 ArrayClass *RelationClass::allIndexRexx(RexxObject *value)
 {
+    checkInitialized();
     requiredArgument(value, ARG_ONE);
     return contents->allIndex(value);
 }
@@ -231,6 +236,7 @@ ArrayClass *RelationClass::allIndexRexx(RexxObject *value)
  */
 ArrayClass *RelationClass::allAt(RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(index, ARG_ONE);
     return contents->getAll(index);
 }
@@ -246,6 +252,7 @@ ArrayClass *RelationClass::allAt(RexxObject *index)
  */
 ArrayClass *RelationClass::removeAll(RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(index, ARG_ONE);
     return contents->removeAll(index);
 }

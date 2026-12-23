@@ -51,6 +51,17 @@
 
 
 /**
+ * Raise error 98.901: the collection does not have its contents
+ * yet.  The INIT method of a subclass has used it before calling
+ * its superclass.
+ */
+void HashCollection::notInitialized()
+{
+    reportException(Error_Execution_noinit, this);
+}
+
+
+/**
  * The init method for the base.  This does delayed
  * initialization of this object until a INIT message is
  * received during initialization.
@@ -236,6 +247,7 @@ RexxInternalObject *HashCollection::unflatten(Envelope *envelope)
  */
 RexxInternalObject *HashCollection::copy()
 {
+    checkInitialized();
     // make a copy of the base object
     Protected<HashCollection> newObj = (HashCollection *)RexxObject::copy();
     // and copy the contents as well
@@ -316,6 +328,7 @@ void HashCollection::validateValueIndex(RexxObject *&value, RexxObject *&index)
  */
 RexxObject *HashCollection::removeRexx(RexxObject *index)
 {
+    checkInitialized();
     // validate the argument for this collection type
     validateIndex(index);
 
@@ -348,6 +361,7 @@ RexxInternalObject *HashCollection::remove(RexxInternalObject *index)
  */
 ArrayClass *HashCollection::allAtRexx(RexxObject *index)
 {
+    checkInitialized();
     validateIndex(index);
     return contents->getAll(index);
 }
@@ -365,6 +379,7 @@ ArrayClass *HashCollection::allAtRexx(RexxObject *index)
  */
 RexxObject *HashCollection::getRexx(RexxObject *index)
 {
+    checkInitialized();
     validateIndex(index);
     return resultOrNil(get(index));
 }
@@ -399,6 +414,7 @@ RexxInternalObject *HashCollection::get(RexxInternalObject *key)
  */
 RexxObject *HashCollection::putRexx(RexxObject *item, RexxObject *index)
 {
+    checkInitialized();
     // validate both the index and value
     validateValueIndex(item, index);
 
@@ -533,6 +549,7 @@ void HashCollection::copyValues()
  */
 RexxObject *HashCollection::hasIndexRexx(RexxObject *index)
 {
+    checkInitialized();
     validateIndex(index);
     return booleanObject(hasIndex(index));
 }
@@ -562,6 +579,7 @@ bool HashCollection::hasIndex(RexxInternalObject *index)
  */
 RexxObject *HashCollection::indexRexx(RexxObject *target)
 {
+    checkInitialized();
     // required argument
     requiredArgument(target, ARG_ONE);
     // retrieve this from the hash table
@@ -594,6 +612,7 @@ RexxInternalObject *HashCollection::getIndex(RexxInternalObject *target)
  */
 RexxObject *HashCollection::removeItemRexx(RexxObject *target)
 {
+    checkInitialized();
     // required argument
     requiredArgument(target, ARG_ONE);
     // the actual target class may use different semantics for this.
@@ -624,6 +643,7 @@ RexxInternalObject *HashCollection::removeItem(RexxInternalObject *target)
  */
 RexxObject *HashCollection::hasItemRexx(RexxObject *target)
 {
+    checkInitialized();
     requiredArgument(target, ARG_ONE);
     return booleanObject(hasItem(target));
 }
@@ -649,6 +669,7 @@ bool HashCollection::hasItem(RexxInternalObject *index)
  */
 SupplierClass *HashCollection::supplier()
 {
+    checkInitialized();
     return contents->supplier();
 }
 
@@ -660,6 +681,7 @@ SupplierClass *HashCollection::supplier()
  */
 ArrayClass *HashCollection::allItems()
 {
+    checkInitialized();
     return contents->allItems();
 }
 
@@ -671,6 +693,7 @@ ArrayClass *HashCollection::allItems()
  */
 ArrayClass *HashCollection::allIndexes()
 {
+    checkInitialized();
     return contents->allIndexes();
 }
 
@@ -681,6 +704,7 @@ ArrayClass *HashCollection::allIndexes()
  */
 ArrayClass *HashCollection::uniqueIndexes()
 {
+    checkInitialized();
     return contents->uniqueIndexes();
 }
 
@@ -692,6 +716,7 @@ ArrayClass *HashCollection::uniqueIndexes()
  */
 RexxObject *HashCollection::emptyRexx()
 {
+    checkInitialized();
     contents->empty();
     return this;          // return receiving Array
 }
@@ -715,6 +740,7 @@ void HashCollection::empty()
  */
 RexxObject *HashCollection::isEmptyRexx()
 {
+    checkInitialized();
     return booleanObject(contents->isEmpty());
 }
 
@@ -727,6 +753,7 @@ RexxObject *HashCollection::isEmptyRexx()
  */
 RexxObject *HashCollection::itemsRexx()
 {
+    checkInitialized();
     return new_integer(items());
 }
 
@@ -893,6 +920,7 @@ bool StringHashCollection::hasEntry(RexxString *entryName)
  */
 RexxObject *StringHashCollection::entryRexx(RexxObject *entryName)
 {
+    checkInitialized();
     // validate the index item and let entry handle it (entry
     // also takes care of the uppercase)
     validateIndex(entryName);
@@ -912,6 +940,7 @@ RexxObject *StringHashCollection::entryRexx(RexxObject *entryName)
  */
 RexxObject *StringHashCollection::removeEntryRexx(RexxObject *entryName)
 {
+    checkInitialized();
     // validate the index item and let entry handle it (entry
     // also takes care of the uppercase)
     validateIndex(entryName);
@@ -929,6 +958,7 @@ RexxObject *StringHashCollection::removeEntryRexx(RexxObject *entryName)
  */
 RexxObject *StringHashCollection::hasEntryRexx(RexxObject *entryName)
 {
+    checkInitialized();
     validateIndex(entryName);
     // get as an uppercase string
     return booleanObject(hasEntry((RexxString *)entryName));
@@ -945,6 +975,7 @@ RexxObject *StringHashCollection::hasEntryRexx(RexxObject *entryName)
  */
 RexxObject *StringHashCollection::setEntryRexx(RexxObject *entryName, RexxObject *entryObj)
 {
+    checkInitialized();
     // validate the argument and perform the base operation
     validateIndex(entryName);
     setEntry((RexxString *)entryName, entryObj);
@@ -965,6 +996,7 @@ RexxObject *StringHashCollection::setEntryRexx(RexxObject *entryName, RexxObject
  */
 RexxObject *StringHashCollection::unknownRexx(RexxString *message, ArrayClass *arguments)
 {
+    checkInitialized();
     Protected<RexxString> messageName = stringArgument(message, ARG_ONE);
     Protected<ArrayClass> argumentList = arrayArgument(arguments, ARG_TWO);
 

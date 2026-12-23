@@ -71,6 +71,10 @@ class HashCollection : public RexxObject
     virtual bool requiresRehash() { return true; }
 
     void initialize(size_t capacity = DefaultTableSize);
+    // check that the superclass's INIT method has been called.  Only the methods
+    // that Rexx code can call need it.
+    inline void checkInitialized() { if (contents == OREF_NULL) { notInitialized(); } }
+    void notInitialized();
     void copyValues();
     void expandContents();
     void expandContents(size_t capacity );

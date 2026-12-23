@@ -172,6 +172,7 @@ BagClass *BagClass::ofRexx(RexxObject **args, size_t  argCount)
  */
 RexxObject *BagClass::hasItemRexx(RexxObject *value, RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(value, ARG_ONE);
 
     // index is optional, but if specified, it must be equal to value
@@ -195,6 +196,7 @@ RexxObject *BagClass::hasItemRexx(RexxObject *value, RexxObject *index)
  */
 RexxObject *BagClass::removeItemRexx(RexxObject *value, RexxObject *index)
 {
+    checkInitialized();
     requiredArgument(value, ARG_ONE);
 
     // index is optional, but if specified, it must be equal to value

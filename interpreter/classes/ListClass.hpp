@@ -134,6 +134,10 @@ class ListClass : public RexxObject
 
     // internal support methods
     void initialize(size_t capacity = DefaultListSize);
+    // check that the superclass's INIT method has been called.  Only the methods
+    // that Rexx code can call need it.
+    inline void checkInitialized() { if (contents == OREF_NULL) { notInitialized(); } }
+    void notInitialized();
     ListContents::ItemLink validateIndex(RexxObject *index, size_t position);
     ListContents::ItemLink validateInsertionIndex(RexxObject *index, size_t position);
     ListContents::ItemLink requiredIndex(RexxObject *index, size_t position);
