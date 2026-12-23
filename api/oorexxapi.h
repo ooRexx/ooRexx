@@ -303,7 +303,7 @@ typedef struct _ValueDescriptor
         CSTRING               value_NAME;
         RexxObjectPtr         value_SCOPE;
         POINTER               value_CSELF;
-        RexxClassObject       value_OSELF;
+        RexxObjectPtr         value_OSELF;
         RexxClassObject       value_SUPER;
         RexxObjectPtr         value_RexxObjectPtr;
         RexxClassObject       value_RexxClassObject;
@@ -4391,7 +4391,7 @@ END_EXTERN_C()
 // macro to simply the process of a setting a value descriptor
 #define SET_REXX_VALUE(v, t, val)    \
 {                               \
-    (v).type = REXX_VALUE##t;   \
+    (v).type = REXX_VALUE_##t;  \
     (v).value.value_##t = (val);\
 }
 

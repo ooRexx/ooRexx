@@ -71,6 +71,7 @@ endmacro (generate_test_library)
 generate_test_library(orxfunction cpp)
 generate_test_library(orxmethod cpp)
 generate_test_library(orxclassic cpp)
+generate_test_library(orxheader c)
 generate_test_library(orxclassic1 c def)
 # TestCallBackThread starts a thread
 if (NOT WIN32)

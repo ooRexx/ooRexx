@@ -117,6 +117,6 @@ typedef size_t (REXXENTRY *REXXPFN)();
 #endif
 
 #define SSIZE_MAX       ((ssize_t)(SIZE_MAX >> 1))
-#define SSIZE_MIN       (~SSIZE_MAX - 1)
+#define SSIZE_MIN       (-SSIZE_MAX - 1)
 
 #endif /* REXXAPITYPES_INCLUDED */

@@ -55,7 +55,7 @@
 #endif
 
 #ifndef SSIZE_MIN
-#define SSIZE_MIN       (-SIZE_MAX - 1)
+#define SSIZE_MIN       (-SSIZE_MAX - 1)
 #endif
 
 #define REXXENTRY
