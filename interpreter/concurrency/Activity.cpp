@@ -527,8 +527,9 @@ wholenumber_t Activity::error(ActivationBase *activation, DirectoryClass *errorI
         errorInfo = conditionobj;
     }
 
-    // unwind to a base activation
-    while (topStackFrame != activation)
+    // unwind to a base activation.  The activation may have been removed from
+    // the stack already, so never go beyond the stack base
+    while (topStackFrame != activation && !topStackFrame->isStackBase())
     {
         // if we're not to the stack very base of the stack, terminate the frame
         popStackFrame(topStackFrame);

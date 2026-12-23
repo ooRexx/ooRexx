@@ -38,6 +38,8 @@
 
 #include "RexxCore.h"
 #include "MessageDispatcher.hpp"
+#include "ActivityManager.hpp"
+#include "DirectoryClass.hpp"
 #include "ProtectedObject.hpp"
 #include "MessageClass.hpp"
 #include "NativeActivation.hpp"
@@ -63,13 +65,41 @@ void MessageDispatcher::run()
  */
 void MessageDispatcher::handleError(wholenumber_t r, DirectoryClass *c)
 {
+    // Displaying the error, or telling the message object about it, runs Rexx
+    // code, and an error or a HALT there gets us here again.  Activity::run()
+    // has already displayed the new error and removed our activation from the
+    // stack, and the message object knows about the first error, so there is
+    // nothing left to do for the new one.
+    bool alreadyHandled = conditionData != OREF_NULL;
+
     // use the base error handling and set our return code to the negated error code.
     ActivityDispatcher::handleError(-r, c);
+    if (alreadyHandled)
+    {
+        return;
+    }
 
+    // the activity can get a new condition object below
+    ProtectedObject p(c);
     // display the error so the user knows something has happened.  This
     // is done before telling the message object: that wakes up whoever
     // waits on it, who can then change the condition object
-    activity->error(activation, conditionData);
+    try
+    {
+        activity->error(activation, conditionData);
+    }
+    catch (ActivityException)
+    {
+        // we might not have the kernel lock when control returns to here
+        if (ActivityManager::currentActivity != activity)
+        {
+            activity->requestAccess();
+        }
+        // the message object must learn about its error in any case, or whoever
+        // waits on it waits forever
+        message->error(c);
+        throw;
+    }
     // tell the message object about the error
     message->error(c);
 }
