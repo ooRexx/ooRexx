@@ -84,6 +84,8 @@ class SupplierClass : public RexxObject
 
  protected:
 
+    void         checkInitialized();
+
     ArrayClass  *items;                  // array of values
     ArrayClass  *indexes;                // array of indexes
     size_t position;                     // current array position

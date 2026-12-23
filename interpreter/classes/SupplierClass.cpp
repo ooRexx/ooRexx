@@ -128,6 +128,20 @@ void SupplierClass::flatten(Envelope *envelope)
 
 
 /**
+ * Check that the supplier has its arrays.  The INIT method of a
+ * subclass might not have called its superclass, and there is
+ * nothing to supply then.
+ */
+void SupplierClass::checkInitialized()
+{
+    if (items == OREF_NULL)
+    {
+        reportException(Error_Execution_noinit, this);
+    }
+}
+
+
+/**
  * Test if the supplier has a next item available.
  *
  * @return True if there are still objects to supply, false otherwise.
@@ -167,6 +181,7 @@ bool SupplierClass::loopAvailable()
  */
 bool SupplierClass::isAvailable()
 {
+    checkInitialized();
     // test if we have an available next item
     return (position <= items->size());
 }
@@ -179,6 +194,7 @@ bool SupplierClass::isAvailable()
  */
 RexxObject  *SupplierClass::next()
 {
+    checkInitialized();
     // it is an error to ask for next after we've hit the end.
     if (position > items->size())
     {
@@ -216,6 +232,7 @@ void SupplierClass::loopNext()
  */
 RexxInternalObject *SupplierClass::item()
 {
+    checkInitialized();
     // already gone past the end the end is an error
     if (position > items->size())
     {
@@ -253,6 +270,7 @@ RexxObject *SupplierClass::loopItem()
  */
 RexxInternalObject *SupplierClass::index()
 {
+    checkInitialized();
     // past the end if an error
     if (position > items->size())
     {
