@@ -59,11 +59,11 @@ public:
     char *getImageData();
     size_t getImageSize() { return imageSize; }
 
-    bool validate(RexxString *fileName);
+    bool validate(RexxString *fileName, size_t dataLength);
     void write(SysFile &target, BufferClass *program, bool encode);
 
     static RoutineClass* restore(RexxString *fileName, BufferClass *buffer);
-    static bool processRestoreData(RexxString *fileName, BufferClass *data, ProgramMetaData *&metaData);
+    static bool processRestoreData(RexxString *fileName, BufferClass *data, ProgramMetaData *&metaData, size_t &dataLength);
 
     static const size_t encodingChunkLength = 72;    // the chunking to use with encoded data
 

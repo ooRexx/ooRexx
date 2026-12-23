@@ -173,16 +173,17 @@ char *ProgramMetaData::getImageData()
 RoutineClass *ProgramMetaData::restore(RexxString *name, BufferClass *buffer)
 {
     ProgramMetaData *metaData;
+    size_t dataLength;
 
     // check to see if this is already translated
-    if (!processRestoreData(name, buffer, metaData))
+    if (!processRestoreData(name, buffer, metaData, dataLength))
     {
         // nope, can't restore this
         return OREF_NULL;
     }
 
     // make sure this is valid for interpreter
-    if (!metaData->validate(name))
+    if (!metaData->validate(name, dataLength))
     {
         return OREF_NULL;
     }
@@ -200,10 +201,12 @@ RoutineClass *ProgramMetaData::restore(RexxString *name, BufferClass *buffer)
  * interpreter.
  *
  * @param fileName The filename this metadata belongs to. Used for errors.
+ * @param dataLength
+ *                 The length of the data we have, this header included.
  *
  * @return true if this is good data, false otherwise.
  */
-bool ProgramMetaData::validate(RexxString *fileName)
+bool ProgramMetaData::validate(RexxString *fileName, size_t dataLength)
 {
     // we always add the compiled program tag to the front
     if (strcmp(fileTag, compiledHeader) != 0)
@@ -211,11 +214,14 @@ bool ProgramMetaData::validate(RexxString *fileName)
         return false;
     }
 
-    // check all of the version specifics
-    if (magicNumber != MAGICNUMBER || imageVersion != METAVERSION || wordSize != Interpreter::getWordSize() ||
-        (bigEndian != 0) != Interpreter::isBigEndian() || !LanguageParser::canExecute((LanguageLevel)requiredLevel))
+    // check all of the version specifics, and that nothing is missing at the end:
+    // a truncated file must not be restored
+    if (dataLength < getHeaderSize() ||
+        magicNumber != MAGICNUMBER || imageVersion != METAVERSION || wordSize != Interpreter::getWordSize() ||
+        (bigEndian != 0) != Interpreter::isBigEndian() || !LanguageParser::canExecute((LanguageLevel)requiredLevel) ||
+        imageSize > dataLength - getHeaderSize())
     {
-        // this is a version failure, mark it as such
+        // this program is not usable here, mark it as a version failure
         reportException(Error_Program_unreadable_version, fileName);
         return false;
     }
@@ -283,15 +289,18 @@ void ProgramMetaData::write(SysFile &target, BufferClass *program, bool encode)
  * @param fileName The name of the file being checked
  * @param buffer   The buffer object containing the program data. If this is a compiled program that has been string encoded, the data will be decoded in place.
  * @param metaData The pointer to the start of the saved metadata.
+ * @param dataLength
+ *                 The length of the data from the start of the metadata.
  *
  * @return true if this is a compiled program, false if this needs to be translated.
  */
-bool ProgramMetaData::processRestoreData(RexxString *fileName, BufferClass *buffer, ProgramMetaData *&metaData)
+bool ProgramMetaData::processRestoreData(RexxString *fileName, BufferClass *buffer, ProgramMetaData *&metaData, size_t &dataLength)
 {
     char *data = buffer->getData();
     size_t length = buffer->getDataLength();
 
     metaData = NULL;
+    dataLength = 0;
 
     // does this start with a hash-bang?  Need to scan forward to the first
     // newline character
@@ -321,6 +330,7 @@ bool ProgramMetaData::processRestoreData(RexxString *fileName, BufferClass *buff
 
         // the returned metadata will be at the beginning
         metaData = (ProgramMetaData *)buffer->getData();
+        dataLength = length;
 
         // once we've shifted it
         if (data != buffer->getData())
@@ -350,6 +360,7 @@ bool ProgramMetaData::processRestoreData(RexxString *fileName, BufferClass *buff
         {
             reportException(Error_Program_unreadable_invalid_encoding, fileName);
         }
+        dataLength = decodedLength;
         return true;
     }
     return false;
