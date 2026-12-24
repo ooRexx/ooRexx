@@ -1054,8 +1054,8 @@ RexxObject *StringHashCollection::unknown(RexxString *msgname, RexxObject **argu
         // extract the name part of the msg
         msgname = msgname->extract(0, msgname->getLength() - 1);
 
-        // do this as an assignment
-        RexxObject *value = arguments[0];
+        // do this as an assignment (without a value, the entry is removed)
+        RexxObject *value = argCount == 0 ? OREF_NULL : arguments[0];
 
         // set entry validates whether we have a value
         return setEntryRexx(msgname, value);
