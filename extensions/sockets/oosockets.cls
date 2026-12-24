@@ -1735,7 +1735,8 @@ bad:
 
 /** startTLS([host [, options]]): TLS on this connection from now on (what
     SMTP, IMAP or FTP do after STARTTLS). host is the name the server's
-    certificate must have; without it, the host this socket was made with.
+    certificate must have; without it, the host this socket was made with
+    (a UnixSocket without a path has none, and must be given it).
     options: a TLSOptions (certificates trusted, the client's own
     certificate for a server that asks for one, pins). The handshake waits
     at most readTimeout. Not making it is a SYNTAX condition, 48.4, and the
@@ -2142,6 +2143,11 @@ halted:
   use arg host, options, timeout, who
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
+  -- The native layer takes an empty name (a NUL ends one) as no name to
+  -- check: any certificate that is trusted would do.
+  if host == "" then raise syntax 88.908 array("host")
+  if host~pos("00"x) > 0 then
+    raise syntax 88.917 array("host", "must not have a NUL character")
   where = "(" || host || ", port" peerPort")"
   if peerPort == "" then where = "(" || unixShown(host) || ")"   -- a UnixSocket (P16)
   call clientStaples options, where
