@@ -190,6 +190,11 @@ bool RexxInternalObject::isEqual(RexxInternalObject *other)
     {
         ProtectedObject result;
         ((RexxObject *)this)->sendMessage(GlobalNames::STRICT_EQUAL, (RexxObject *)other, result);
+        // the result is required
+        if (result.isNull())
+        {
+            reportException(Error_No_result_object_message, GlobalNames::STRICT_EQUAL);
+        }
         return result->truthValue(Error_Logical_value_method);
     }
 }

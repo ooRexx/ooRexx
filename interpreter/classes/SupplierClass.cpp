@@ -169,7 +169,13 @@ bool SupplierClass::loopAvailable()
     else
     {
         ProtectedObject p;
-        return sendMessage(GlobalNames::AVAILABLE, p)->truthValue(Error_Logical_value_supplier);
+        sendMessage(GlobalNames::AVAILABLE, p);
+        // the result is required
+        if (p.isNull())
+        {
+            reportException(Error_No_result_object_message, GlobalNames::AVAILABLE);
+        }
+        return p->truthValue(Error_Logical_value_supplier);
     }
 }
 

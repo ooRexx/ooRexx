@@ -646,7 +646,13 @@ bool RexxString::isEqual(RexxInternalObject *otherObj)
     if (!isBaseClass())
     {
         ProtectedObject result;
-        return sendMessage(GlobalNames::STRICT_EQUAL, (RexxObject *)otherObj, result)->truthValue(Error_Logical_value_method);
+        sendMessage(GlobalNames::STRICT_EQUAL, (RexxObject *)otherObj, result);
+        // the result is required
+        if (result.isNull())
+        {
+            reportException(Error_No_result_object_message, GlobalNames::STRICT_EQUAL);
+        }
+        return result->truthValue(Error_Logical_value_method);
     }
 
     if (otherObj == TheNilObject)        // strings never compare equal to the NIL object

@@ -416,8 +416,8 @@ RexxInternalObject *DirectoryClass::getIndex(RexxInternalObject *target)
                 MethodClass *method = (MethodClass *)iterator.value();
                 ProtectedObject v;
                 method->run(ActivityManager::currentActivity, this, name, NULL, 0, v);
-                // got a match?
-                if (target->equalValue(v))
+                // got a match?  (the method might not return a value)
+                if (!v.isNull() && target->equalValue(v))
                 {
                     return name;      // the name is the index
                 }
