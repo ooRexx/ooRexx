@@ -6118,8 +6118,10 @@ void RexxActivation::closeStreams()
             // the interpreter itself would pop this frame twice.  And every
             // stream is closed, so that the data of the others is not lost;
             // the first error is raised once they all are, unless this
-            // activation is being unwound by another error (it has not
-            // RETURNED): that one is the error to report.
+            // activation is being unwound by another condition: that one is
+            // the one to report.  An activation that is being unwound has not
+            // RETURNED, or, after a RAISE that a caller traps, has already
+            // been popped from the activation stack.
             settings.streams = OREF_NULL;
             Protected<DirectoryClass> failure;
             for (HashContents::TableIterator iterator = streams->iterator(); iterator.isAvailable(); iterator.next())
@@ -6132,7 +6134,7 @@ void RexxActivation::closeStreams()
                     failure = dispatcher.getCondition();
                 }
             }
-            if (!failure.isNull() && executionState == RETURNED)
+            if (!failure.isNull() && executionState == RETURNED && activity->getTopStackFrame() == this)
             {
                 activity->raiseConditionObject(failure);
             }
