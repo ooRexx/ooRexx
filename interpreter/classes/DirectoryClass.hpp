@@ -87,6 +87,7 @@ class DirectoryClass : public StringHashCollection
     // some private helper methods.
     RexxInternalObject *methodTableValue(RexxInternalObject *index);
     RexxInternalObject *unknownValue(RexxInternalObject *index);
+    void runMethod(MethodClass *method, RexxString *name, RexxObject **arguments, size_t count, ProtectedObject &result);
 
     StringTable *methodTable;            // table of added methods
     MethodClass *unknownMethod;          // unknown method entry

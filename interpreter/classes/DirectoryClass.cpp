@@ -182,6 +182,26 @@ size_t DirectoryClass::items()
 }
 
 /**
+ * Run a method set with SETMETHOD, using the directory as the
+ * receiver.
+ *
+ * @param method    The method to run.
+ * @param name      The name the method is run under.
+ * @param arguments The method arguments.
+ * @param count     The count of arguments.
+ * @param result    A protected object for returning a result.
+ */
+void DirectoryClass::runMethod(MethodClass *method, RexxString *name, RexxObject **arguments, size_t count, ProtectedObject &result)
+{
+    // the method can be a native one that runs the methods of the
+    // directory again (SUPPLIER, for example), and then there is no
+    // message send in between to check the stack space
+    ActivityManager::currentActivity.load()->checkStackSpace();
+    method->run(ActivityManager::currentActivity, this, name, arguments, count, result);
+}
+
+
+/**
  *
  * Create a supplier for a directory, including the results of all
  * of the SETMETHOD methods as values
@@ -210,7 +230,7 @@ SupplierClass *DirectoryClass::supplier()
 
             ProtectedObject v;
             // run the method, using the directory as the receiver
-            method->run(ActivityManager::currentActivity, this, name, NULL, 0, v);
+            runMethod(method, name, NULL, 0, v);
 
             indexes->append(name);
             values->append(v);
@@ -266,7 +286,7 @@ ArrayClass *DirectoryClass::allItems()
 
             ProtectedObject v;
             // run the method, using the directory as the receiver
-            method->run(ActivityManager::currentActivity, this, name, NULL, 0, v);
+            runMethod(method, name, NULL, 0, v);
 
             itemArray->append(v);
         }
@@ -415,7 +435,7 @@ RexxInternalObject *DirectoryClass::getIndex(RexxInternalObject *target)
                 RexxString *name = (RexxString *)iterator.index();
                 MethodClass *method = (MethodClass *)iterator.value();
                 ProtectedObject v;
-                method->run(ActivityManager::currentActivity, this, name, NULL, 0, v);
+                runMethod(method, name, NULL, 0, v);
                 // got a match?  (the method might not return a value)
                 if (!v.isNull() && target->equalValue(v))
                 {
@@ -576,7 +596,7 @@ RexxInternalObject *DirectoryClass::methodTableValue(RexxInternalObject *index)
         if (method != OREF_NULL)
         {
             ProtectedObject v;
-            method->run(ActivityManager::currentActivity, this, (RexxString *)index, NULL, 0, v);
+            runMethod(method, (RexxString *)index, NULL, 0, v);
             return v;
 
         }
@@ -598,7 +618,7 @@ RexxInternalObject *DirectoryClass::unknownValue(RexxInternalObject *index)
     if (unknownMethod != OREF_NULL)
     {
         ProtectedObject v;
-        unknownMethod->run(ActivityManager::currentActivity, this, GlobalNames::UNKNOWN, (RexxObject **)&index, 1, v);
+        runMethod(unknownMethod, GlobalNames::UNKNOWN, (RexxObject **)&index, 1, v);
         return v;
     }
     return OREF_NULL;
