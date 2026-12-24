@@ -51,7 +51,7 @@
 
 // constructor: initialize automaton
 automaton::automaton() : ch(NULL), next1(NULL), next2(NULL), final(-1), regexp(NULL),
-                         setArray(NULL), setSize(0), size(16), freeState(1), currentPos(0), minimal(false)
+                         setArray(NULL), setSize(0), size(16), freeState(1), currentPos(0), nesting(0), minimal(false)
 {
     int bytes = sizeof(int)*size;
 
@@ -205,6 +205,7 @@ int automaton::parse(const char *regexp)
     int temp;
     this->regexp = regexp;
     currentPos = 0;
+    nesting    = 0;
     freeState  = 1;
     memset(ch,    0x00, sizeof(int)*size);
     memset(next1, 0x00, sizeof(int)*size);
@@ -341,21 +342,37 @@ int automaton::expression()
     // state, and it is left by going to the state that follows its last
     // one.  So a part needs no patching when another one follows it.
     int start = freeState;
+    // the last of the jump states (see below), 0 if there is none
+    int lastJump = 0;
 
     term();
-    // is the current character an 'or' operator?
-    if (regexp[currentPos] == '|')
+    // is the current character an 'or' operator?  The right expression is
+    // built in this loop, not by a recursive call: a pattern can have any
+    // number of alternatives.
+    int left = start;
+    while (regexp[currentPos] == '|')
     {
         currentPos++;
         // the left term moves up one state, to make room for the entry
         // state, which goes to either term
-        insertStateAt(start);
-        // after the left term, jump over the right expression
+        insertStateAt(left);
+        // after the left term, jump over the right expression.  Where that
+        // one ends is not known yet: until then, the jump states are
+        // chained, each one to the one before it
         int jump = freeState++;
+        setState(jump, EPSILON, lastJump, lastJump);
+        lastJump = jump;
         int right = freeState;
-        expression();
-        setState(start, EPSILON, start + 1, right);
-        setState(jump, EPSILON, freeState, freeState);
+        setState(left, EPSILON, left + 1, right);
+        term();
+        left = right;
+    }
+    // all the jumps go to the state that follows the whole expression
+    while (lastJump != 0)
+    {
+        int previous = next1[lastJump];
+        setState(lastJump, EPSILON, freeState, freeState);
+        lastJump = previous;
     }
     return start;
 }
@@ -433,9 +450,13 @@ int automaton::factor()
             // an expression in parenthesis
         case '(':
             currentPos++;              // step over "("
+            // expression() is called recursively here: the depth is
+            // limited, or a pattern could overflow the stack
+            if (++nesting > MAX_NESTING) throw E_NESTING_TOO_DEEP;
             // an expression is entered through its first state and left
             // by going to the state that follows it, as any factor
             expression();
+            nesting--;
             if (regexp[currentPos] == ')') currentPos++;
             else throw E_MISSING_PAREN_CLOSE;
             break;

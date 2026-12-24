@@ -64,6 +64,9 @@ class automaton {
     bool getMinimal() { return minimal; }
 
   private:
+    // the deepest nesting of parentheses that parse() accepts
+    static const int MAX_NESTING = 1000;
+
     // methods to parse a regular expression
     int expression();
     int term();
@@ -93,6 +96,7 @@ class automaton {
     int  size;      // number of states
     int  freeState; // number of next free state
     int  currentPos;// current position in parsing
+    int  nesting;   // number of open parentheses in parsing
     bool minimal;   // minimal matching?
 };
 
