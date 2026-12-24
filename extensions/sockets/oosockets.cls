@@ -521,7 +521,7 @@ halted:
   answer = (code a~reason)~strip
   select
     when code == 401, sent \== "", user \== .nil then   -- tinyproxy's
-      return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
+      return .array~of("the proxy did not accept the user and the password:" answer || troubles, "EACCES", code)
     when code \== 407 & (code \== 401 | sent == "") then do
       select case code
         when 401, 403 then n = "EACCES"
@@ -535,11 +535,11 @@ halted:
       return .array~of("the proxy asks for a kind of authentication that is not known here:" names~left(min(100, names~length)), "EACCES", code)
     end
     when user == .nil, sent \== "" then
-      return .array~of("the proxy did not accept the user who is logged on ("scheme"):" answer, "EACCES", code)
+      return .array~of("the proxy did not accept the user who is logged on ("scheme"):" answer || troubles, "EACCES", code)
     when user == .nil then return .array~of("the proxy asks for a user and a password:" answer || troubles, "EACCES", code)
     when sent == "", troubles \== "" then
       return .array~of("the proxy asks for a kind of authentication that cannot be used here:" answer || troubles, "EACCES", code)
-    otherwise return .array~of("the proxy did not accept the user and the password:" answer, "EACCES", code)
+    otherwise return .array~of("the proxy did not accept the user and the password:" answer || troubles, "EACCES", code)
   end
 halted:
   raise propagate

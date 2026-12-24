@@ -839,7 +839,9 @@ private:
                 gss->release_buffer(&m, &b);
             } while (more != 0 && ++n < 4);
         }
-        std::string t = minor != 0 && !texts[0].empty() ? texts[0] : texts[1];
+        // MIT's says "Success" of a token that is malformed
+        bool nothing = minor == 0 || texts[0].empty() || texts[0].compare(0, 7, "Success") == 0;
+        std::string t = nothing ? texts[1] : texts[0];
         while (!t.empty() && (t.back() == '\0' || t.back() == '.' || t.back() == ' '))
         {
             t.pop_back();
@@ -1010,8 +1012,11 @@ private:
 
     // An error, and whether it is Kerberos' server that does not take the
     // password: KDC_ERR_PREAUTH_FAILED or, without preauthentication, an
-    // answer that the password does not open (the same numbers in MIT's and
-    // Heimdal's libraries).
+    // answer that the password does not open; or the account: locked or
+    // disabled (KDC_ERR_CLIENT_REVOKED), expired (KDC_ERR_NAME_EXP), or its
+    // password (KDC_ERR_KEY_EXPIRED). The same numbers in MIT's and Heimdal's
+    // libraries. (Windows does not tell an expired password from an unknown
+    // user: SEC_E_NO_CREDENTIALS.)
     Answer refused(OM major, OM minor)
     {
         return no(why(major, minor), !set.loggedOn && !begun && passwordRefused((int32_t)minor));
@@ -1019,7 +1024,8 @@ private:
 
     static bool passwordRefused(int32_t code)
     {
-        return code == -1765328360 || code == -1765328353;
+        return code == -1765328360 || code == -1765328353
+            || code == -1765328366 || code == -1765328383 || code == -1765328361;
     }
 };
 
