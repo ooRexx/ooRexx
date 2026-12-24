@@ -269,7 +269,7 @@ MethodClass *RexxBehaviour::defineMethod(const char *name, PCPPM entryPoint, siz
     // we're doing this during an image build, so make sure we use the interned string name.
     RexxString *n = memoryObject.getUpperGlobalName(name);
     // create a method object using the resolved method pointer.
-    MethodClass *method = new MethodClass(n, CPPCode::resolveExportedMethod(name, entryPoint, arguments, entryPointName));
+    MethodClass *method = new MethodClass(n, CPPCode::resolveExportedMethod(name, entryPoint, arguments, entryPointName, getClassType()));
     // now add this to the method dictionary, ensuring it is the only method by this name.
     replaceMethod(n, method);
     // we need the created method object if adding modifiers after creation.

@@ -73,12 +73,14 @@ void *CPPCode::operator new(size_t size)
  * @param index    The index of the method used to restore unflattened internal method.
  * @param entry    The entry point address.
  * @param argcount The number of arguments this method expects.
+ * @param type     The type of the class this method is defined for.
  */
-CPPCode::CPPCode(size_t index, PCPPM entry, size_t argcount)
+CPPCode::CPPCode(size_t index, PCPPM entry, size_t argcount, ClassTypeCode type)
 {
     methodIndex = (uint16_t)index;
     cppEntry = entry;
     argumentCount = (uint16_t)argcount;
+    receiverType = (uint16_t)type;
 }
 
 
@@ -123,6 +125,55 @@ void CPPCode::liveGeneral(MarkReason reason)
 
 
 /**
+ * Test if this method can run on an object of another type than the
+ * one it is defined for.  A method of a built-in class accesses the
+ * C++ object directly, so the receiver has to be an object of that
+ * class, or of one with the same C++ layout.  Any other object can
+ * get here with a method object (DEFINE, SETMETHOD, ENHANCED or RUN).
+ *
+ * @param receiver The object the method is to run on.
+ *
+ * @return true if the method can access the receiver, false otherwise.
+ */
+bool CPPCode::isValidReceiver(RexxObject *receiver)
+{
+    size_t type = receiver->getObjectTypeNumber();
+
+    // the class objects have a type for each of the built-in classes (the
+    // odd numbers), but all of them are RexxClass objects.
+    if (receiverType == T_Class || (receiverType <= T_Last_Exported_Class && receiverType % 2 == 1))
+    {
+        return type == T_Class || (type <= T_Last_Exported_Class && type % 2 == 1);
+    }
+
+    switch (receiverType)
+    {
+        // a queue is an array
+        case T_Array:
+        case T_Queue:
+            return type == T_Array || type == T_Queue;
+
+        // the methods of a string table need contents with string indexes
+        case T_StringTable:
+            return type == T_Directory;
+
+        // these inherit methods from each other, or are inherited by the
+        // string table and the directory
+        case T_IdentityTable:
+        case T_Table:
+        case T_Set:
+        case T_Relation:
+        case T_Bag:
+            return type == T_IdentityTable || type == T_Table || type == T_StringTable || type == T_Set ||
+                type == T_Relation || type == T_Bag || type == T_Directory;
+
+        default:
+            return false;
+    }
+}
+
+
+/**
  * Run (or call) a CPPMethod.
  *
  * @param activity The activity we're running under.
@@ -138,6 +189,12 @@ void CPPCode::run(Activity *activity, MethodClass *method, RexxObject *receiver,
                   RexxObject **argPtr, size_t count, ProtectedObject &result)
 {
     InternalActivationFrame frame(activity, messageName, receiver, method, argPtr, count);
+    // the type of the receiver is nearly always the expected one, and the
+    // methods of the Object class can run on anything
+    if (receiver->getObjectType()->getClassType() != receiverType && receiverType != T_Object && !isValidReceiver(receiver))
+    {
+        reportException(Error_Execution_noinit, receiver);
+    }
     PCPPM methodEntry = this->cppEntry;  /* get the entry point               */
     /* expecting an array?               */
     /* expecting a pointer/count pair?   */
@@ -1341,17 +1398,22 @@ PCPPM CPPCode::exportedMethods[] =
  *               The method to wrapper
  * @param argumentCount
  *               The argument descriptor.
+ * @param entryPointName
+ *               The name of the entry point (used for error reporting)
+ * @param receiverType
+ *               The type of the class the method is defined for.
  *
  * @return A CPPCode object for the wrappered method.
  */
-CPPCode *CPPCode::resolveExportedMethod(const char *name, PCPPM targetMethod, size_t argumentCount, const char *entryPointName)
+CPPCode *CPPCode::resolveExportedMethod(const char *name, PCPPM targetMethod, size_t argumentCount, const char *entryPointName,
+    ClassTypeCode receiverType)
 {
     for (size_t i = 0; exportedMethods[i] != NULL; i++)
     {
         // found the one we need?  Wrap a CPPCode object around it
         if (exportedMethods[i] == targetMethod)
         {
-            return new CPPCode(i, targetMethod, argumentCount);
+            return new CPPCode(i, targetMethod, argumentCount, receiverType);
         }
     }
 

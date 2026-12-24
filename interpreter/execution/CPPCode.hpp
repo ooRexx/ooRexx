@@ -56,7 +56,7 @@ public:
     void *operator new(size_t);
     inline void operator delete(void *) { }
 
-    CPPCode(size_t, PCPPM, size_t);
+    CPPCode(size_t, PCPPM, size_t, ClassTypeCode);
     inline CPPCode(RESTORETYPE restoreType) { ; };
 
     void live(size_t mark) override;
@@ -64,14 +64,18 @@ public:
 
     void run(Activity *, MethodClass *, RexxObject *, RexxString *, RexxObject **, size_t, ProtectedObject &) override;
 
-    static CPPCode *resolveExportedMethod(const char *name, PCPPM targetMethod, size_t argcount, const char* entryPointName);
+    static CPPCode *resolveExportedMethod(const char *name, PCPPM targetMethod, size_t argcount, const char* entryPointName,
+        ClassTypeCode receiverType = T_Object);
     // The table of exported methods.
     static PCPPM exportedMethods[];
 
 protected:
 
+    bool isValidReceiver(RexxObject *receiver);
+
     uint16_t   methodIndex;           // kernel method number
     uint16_t   argumentCount;         // argument count
+    uint16_t   receiverType;          // type of the class the method was defined for
     PCPPM      cppEntry;              // C++ Method entry point.
 };
 
