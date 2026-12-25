@@ -2143,11 +2143,7 @@ halted:
   use arg host, options, timeout, who
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
-  -- The native layer takes an empty name (a NUL ends one) as no name to
-  -- check: any certificate that is trusted would do.
-  if host == "" then raise syntax 88.908 array("host")
-  if host~pos("00"x) > 0 then
-    raise syntax 88.917 array("host", "must not have a NUL character")
+  call checkHostString host
   where = "(" || host || ", port" peerPort")"
   if peerPort == "" then where = "(" || unixShown(host) || ")"   -- a UnixSocket (P16)
   call clientStaples options, where
@@ -3058,6 +3054,7 @@ halted:
     raise syntax 88.914 array("options", "TLSOptions")
   if host~isA(.Collection) then
     raise syntax 88.938 array("A collection of addresses", "TLSSocket~new", "TCPSocket~new, then startTLS with the name the server's certificate has")
+  call checkHostString host~string           -- before connecting
   call clientStaples options, "(" || host~string || ", port" port~string || ")"
   timeout = checkTimeout(connectTimeout, "TLSSocket~new", "connectTimeout")
   started = .DateTime~new
@@ -3081,6 +3078,7 @@ halted:
   use strict arg handle, host = .nil, options = .nil, connectTimeout = .nil
   if options \== .nil, \options~isA(.TLSOptions) then
     raise syntax 88.914 array("options", "TLSOptions")
+  if host \== .nil then call checkHostString host~string
   timeout = checkTimeout(connectTimeout, "TLSSocket~adopt", "connectTimeout")
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "TCP")
@@ -6879,8 +6877,7 @@ halted:
   else do
     use strict arg host, port, options = .nil, connectTimeout = .nil, localAddress = "", localPort = 0
     host = host~string
-    if host == "" then
-      raise syntax 88.908 array("host")
+    call checkHostString host
     port = checkPort(port, "DTLSSocket~new")
     -- The client's own end, as TCPSocket~new's: "" (or .nil) any address,
     -- 0 (or .nil) a port of the system's choice (Rony's R2).
@@ -6954,7 +6951,10 @@ halted:
 ::method adopt class
   signal on halt name halted
   use strict arg handle, host = .nil, options = .nil, connectTimeout = .nil
-  if host \== .nil then call checkServerName host~string, "("host~string")"
+  if host \== .nil then do
+    call checkHostString host~string
+    call checkServerName host~string, "("host~string")"
+  end
   return self~new(.DTLSAdopted~new(checkHandle(handle)), host, options, connectTimeout)
 halted:
   raise propagate
@@ -11155,6 +11155,16 @@ halted:
 
 -- The names of option that are TCP's and IP's, not a Unix domain socket's
 -- (P16).
+
+-- The host of a client with TLS or DTLS. The native layer takes an empty name
+-- (a NUL ends one) as no name to check: any certificate that is trusted
+-- would do.
+::routine checkHostString
+  use arg host
+  if host == "" then raise syntax 88.908 array("host")
+  if host~pos("00"x) > 0 then
+    raise syntax 88.917 array("host", "must not have a NUL character")
+
 -- The name a server's certificate must have, where nothing is looked up
 -- (startTLS, adopt): one that is no host name is refused as a lookup would.
 ::routine checkServerName
