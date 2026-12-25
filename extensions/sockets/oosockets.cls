@@ -2713,30 +2713,37 @@ halted:
 halted:
   raise propagate
 
--- Sends all that is kept. On a timeout, what did not go out stays kept;
--- on an error, it is dropped (the connection is broken).
+-- Sends all that is kept. On a timeout, or a HALT, what did not go out stays
+-- kept; on an error, it is dropped (the connection is broken).
 ::method sendAllKept private unguarded
   expose kept
-  signal on halt name halted
   use arg timeout
+  -- how many bytes went out, and the last result counted there: in one
+  -- variable, since a HALT may come between any two clauses, and what went
+  -- out must not be sent again
+  gone = .array~of(0, .nil); r = .nil
+  signal on halt name halted
   if var("kept") == 0 then kept = .mutableBuffer~new
   if kept~length == 0 then return .array~of("OK", 0)
-  r = self~nSend(kept~string, timeout)
+  data = kept~string
+  r = self~nSend(data, timeout, 0)
   loop while r[1] == "AGAIN" | r[1] == "REVOCATION"   -- see "HALT" in oosockets.cpp
-    if r[1] == "REVOCATION" then do          -- see fetchRound: nothing went out
-      r = self~nSend(kept~string, self~fetchRound(r))
-      iterate
+    if r[1] == "REVOCATION" then             -- see fetchRound: nothing went out
+      r = self~nSend(data, self~fetchRound(r), gone[1])
+    else do
+      gone = .array~of(gone[1] + r[2], r)
+      r = self~nSend(data, r[3], gone[1])
     end
-    kept = .mutableBuffer~new(kept~substr(r[2] + 1))   -- what went out is not kept
-    r = self~nSend(kept~string, r[3])
   end
-  select
-    when r[1] == "OK" then kept~setBufferSize(0)
-    when r[1] == "TIMEOUT" then kept = .mutableBuffer~new(kept~substr(r[2] + 1))
-    otherwise kept~setBufferSize(0)
-  end
+  if r[1] == "TIMEOUT" then kept = .mutableBuffer~new(data~substr(gone[1] + r[2] + 1))
+  else kept = .mutableBuffer~new
   return r
 halted:
+  if r \== .nil then do                       -- else nothing went out
+    count = gone[1]
+    if r \== gone[2], wordPos(r[1], "AGAIN TIMEOUT OK") > 0 then count += r[2]
+    kept = .mutableBuffer~new(data~substr(count + 1))
+  end
   raise propagate
 
 -- nSend, going on after each "AGAIN" (see "HALT" in oosockets.cpp); the
@@ -2745,15 +2752,14 @@ halted:
   signal on halt name halted
   use arg data, timeout
   total = 0
-  r = self~nSend(data, timeout)
+  r = self~nSend(data, timeout, 0)
   loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
-    if r[1] == "REVOCATION" then do          -- see fetchRound: nothing went out
-      r = self~nSend(data, self~fetchRound(r))
-      iterate
+    if r[1] == "REVOCATION" then             -- see fetchRound: nothing went out
+      r = self~nSend(data, self~fetchRound(r), total)
+    else do
+      total += r[2]
+      r = self~nSend(data, r[3], total)
     end
-    total += r[2]
-    data = data~substr(r[2] + 1)
-    r = self~nSend(data, r[3])
   end
   if r~items > 1, r[2]~dataType("W") then r[2] = r[2] + total
   return r
