@@ -1027,6 +1027,8 @@ bool SysFile::setPosition(int64_t location, int64_t &position)
         bufferedInput = 0;
         filePointer = position;
     }
+    // an end of file seen before the move says nothing about the new position
+    fileeof = false;
     return true;
 }
 
@@ -1081,6 +1083,8 @@ bool SysFile::seek(int64_t offset, int direction, int64_t &position)
             errInfo = errno;
             return false;
         }
+        // an end of file seen before the move says nothing about the new position
+        fileeof = false;
     }
     return true;
 }
