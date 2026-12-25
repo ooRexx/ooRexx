@@ -1455,7 +1455,7 @@ yyreduce:
       /* if constant is not a numeric string we have an error */
       if (isnumeric ((yyvsp[(2) - (3)].strval)))
       {
-         ExecIO_Options.lRcdCnt = atoi ((yyvsp[(2) - (3)].strval));
+         ExecIO_Options.lRcdCnt = strtol ((yyvsp[(2) - (3)].strval), NULL, 10);
       }
       else
       {
@@ -1525,7 +1525,7 @@ yyreduce:
       /* if constant is not a numeric string we have an error */
       if (isnumeric ((yyvsp[(3) - (4)].strval)))
       {
-         ExecIO_Options.lStartRcd = atoi ((yyvsp[(3) - (4)].strval));
+         ExecIO_Options.lStartRcd = strtol ((yyvsp[(3) - (4)].strval), NULL, 10);
       }
       else
       {
@@ -1563,7 +1563,9 @@ yyreduce:
 
 /* Line 1455 of yacc.c  */
 #line 201 "..\\..\\cmdparse.ypp"
-    { ExecIO_Options.lDirection = 1; ;}
+    { /* SKIP wins, wherever it is given */
+                               if (ExecIO_Options.lDirection != 2)
+                                  ExecIO_Options.lDirection = 1; ;}
     break;
 
 

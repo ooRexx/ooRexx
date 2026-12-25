@@ -86,6 +86,7 @@ x1nnn   1000 + return code from CP command (if nonzero), where x is 0, 1, 2, or 
 #define ERR_EXECIO_EOF 2
 #define ERR_EXECIO_BAD_PLIST 24
 #define ERR_EXECIO_NO_STORAGE 41
+#define ERR_EXECIO_IO 100               // plus the error number
 #define ERR_EXECIO_VAR_INVALID 2008
 
 #define SYMTABLESIZE 15

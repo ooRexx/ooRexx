@@ -98,7 +98,7 @@ stmt : EXECIO CONSTANT disk_clause
       /* if constant is not a numeric string we have an error */
       if (isnumeric ($2))
       {
-         ExecIO_Options.lRcdCnt = atoi ($2);
+         ExecIO_Options.lRcdCnt = strtol ($2, NULL, 10);
       }
       else
       {
@@ -132,7 +132,7 @@ disk_clause: DISKW CONSTANT diskw_option
       /* if constant is not a numeric string we have an error */
       if (isnumeric ($3))
       {
-         ExecIO_Options.lStartRcd = atoi ($3);
+         ExecIO_Options.lStartRcd = strtol ($3, NULL, 10);
       }
       else
       {
@@ -198,7 +198,9 @@ stem :
 
 data :
       FIFO
-   |  LIFO                   { ExecIO_Options.lDirection = 1; }
+   |  LIFO                   { /* SKIP wins, wherever it is given */
+                               if (ExecIO_Options.lDirection != 2)
+                                  ExecIO_Options.lDirection = 1; }
    |  stem
    ;
 

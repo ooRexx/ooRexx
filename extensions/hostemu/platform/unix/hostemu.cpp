@@ -40,6 +40,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <sys/types.h>
+#include <errno.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <rexx.h>
@@ -113,10 +114,19 @@ static void Delete_LL(
 static long queued(
    void);                        /* No arguments                      */
 static void push(
-   char * pushstr,                  /* String to be pushed onto queue    */
+   PRXSTRING pushstr,            /* String to be pushed onto queue    */
    long lOp);                    /* 0 = FIFO, 1 = LIFO                */
-static char * pull(
-   void);                        /* No arguments                      */
+static bool pull(
+   PRXSTRING item);              /* The pulled string                 */
+static bool WriteLine(
+   PRXSTRING line,               /* The line, can hold any character  */
+   FILE * pFile);                /* File to write to                  */
+static int ReadLine(
+   PRXSTRING line,               /* Buffer, extended as needed        */
+   size_t * size,                /* Allocated size of the buffer      */
+   FILE * pFile);                /* File to read from                 */
+static unsigned long WriteError(
+   FILE * pFile);                /* File the write failed on          */
 
 /*--------------------------------------------------------------------*/
 /*                                                                    */
@@ -399,7 +409,7 @@ static unsigned long ExecIO_Write_From_Stem (
    char *      Stem;             /* Stem variable name                */
    char *      Index;            /* Stem index value (string)         */
    RXSTRING rxVal;               /* Rexx stem variable value          */
-   int      elements;
+   long     elements;
 
    /* process request */
    if (ExecIO_Options.lRcdCnt == 0)
@@ -418,7 +428,7 @@ static unsigned long ExecIO_Write_From_Stem (
       {
         return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
       }
-      elements = atoi(rxVal.strptr);
+      elements = strtol(rxVal.strptr, NULL, 10);
       RexxFreeMemory(rxVal.strptr);
       while (ExecIO_Options.lStartRcd <= elements) {
          snprintf(Index, 32, "%ld", ExecIO_Options.lStartRcd);
@@ -426,8 +436,12 @@ static unsigned long ExecIO_Write_From_Stem (
          {
            return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
          }
-         fputs(rxVal.strptr, pll -> pFile);
-         fputs("\n", pll -> pFile);
+         if (!WriteLine(&rxVal, pll -> pFile)) {
+            unsigned long rc = WriteError(pll -> pFile);
+            RexxFreeMemory(rxVal.strptr);
+            free(Stem);
+            return rc;
+            }
          RexxFreeMemory(rxVal.strptr);
          ExecIO_Options.lStartRcd++;
          }
@@ -440,13 +454,20 @@ static unsigned long ExecIO_Write_From_Stem (
          {
            return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
          }
-         fputs(rxVal.strptr, pll -> pFile);
-         fputs("\n", pll -> pFile);
+         if (!WriteLine(&rxVal, pll -> pFile)) {
+            unsigned long rc = WriteError(pll -> pFile);
+            RexxFreeMemory(rxVal.strptr);
+            free(Stem);
+            return rc;
+            }
          RexxFreeMemory(rxVal.strptr);
          ExecIO_Options.lStartRcd++;
          }
       }
-   fflush (pll -> pFile);
+   free(Stem);
+   if (fflush (pll -> pFile) == EOF) {
+      return WriteError(pll -> pFile);
+      }
 
    /* return with successful return code */
    return 0;
@@ -469,7 +490,7 @@ static unsigned long ExecIO_Write_From_Queue (
    PLL pll)                      /* Pointer to file linked list item  */
    {
 
-   char * Item;                  /* Item pulled from the queue        */
+   RXSTRING Item;                /* Item pulled from the queue        */
    long items;
 
    /* process request */
@@ -478,9 +499,8 @@ static unsigned long ExecIO_Write_From_Queue (
       }
    /* start at the proper place in the queue */
    while (ExecIO_Options.lStartRcd > 1 && queued() > 0) {
-      Item = pull();
-      if (Item != NULL) {
-         RexxFreeMemory(Item);
+      if (pull(&Item)) {
+         RexxFreeMemory(Item.strptr);
          }
       ExecIO_Options.lStartRcd--;
       }
@@ -488,11 +508,14 @@ static unsigned long ExecIO_Write_From_Queue (
       /* process an "*" record count */
       items = queued();
       while (items > 0) {
-         Item = pull();
-         if (Item != NULL) {
-            fputs(Item, pll -> pFile);
-            fputs("\n", pll -> pFile);
-            RexxFreeMemory(Item);
+         if (pull(&Item)) {
+            bool written = WriteLine(&Item, pll -> pFile);
+            unsigned long rc = written ? 0 : WriteError(pll -> pFile);
+            RexxFreeMemory(Item.strptr);
+            /* leave the other items in the queue */
+            if (!written) {
+               return rc;
+               }
             }
          else {
             goto return_point;
@@ -505,11 +528,14 @@ static unsigned long ExecIO_Write_From_Queue (
       while (ExecIO_Options.lRcdCnt > 0) {
          if (queued() == 0)
             break;
-         Item = pull();
-         if (Item != NULL) {
-            fputs(Item, pll -> pFile);
-            fputs("\n", pll -> pFile);
-            RexxFreeMemory(Item);
+         if (pull(&Item)) {
+            bool written = WriteLine(&Item, pll -> pFile);
+            unsigned long rc = written ? 0 : WriteError(pll -> pFile);
+            RexxFreeMemory(Item.strptr);
+            /* leave the other items in the queue */
+            if (!written) {
+               return rc;
+               }
             }
          else {
             goto return_point;
@@ -519,7 +545,9 @@ static unsigned long ExecIO_Write_From_Queue (
       }
 
    return_point:
-   fflush (pll -> pFile);
+   if (fflush (pll -> pFile) == EOF) {
+      return WriteError(pll -> pFile);
+      }
 
    /* return with successful return code */
    return 0;
@@ -545,6 +573,9 @@ static unsigned long ExecIO_Read_To_Stem (
    char *   Stem;                /* Stem variable name                */
    char *   Index;               /* Stem index value (string)         */
    unsigned long ulRc = 0;       /* Return code                       */
+   RXSTRING line = {0, NULL};    /* The line read                     */
+   size_t size = 0;              /* Allocated size of its buffer      */
+   int state;                    /* ReadLine() return value           */
    int i;
 
    /* process request */
@@ -553,11 +584,12 @@ static unsigned long ExecIO_Read_To_Stem (
       return ERR_EXECIO_NO_STORAGE; // Insufficient free storage to load EXECIO
       }
 
-   // skip until we reach line number 'StartRcd'
-   for (i = 1; i < ExecIO_Options.lStartRcd; i++)
+   // skip until we reach line number 'StartRcd', or the end of the file
+   for (long skip = 1; skip < ExecIO_Options.lStartRcd; skip++)
    {
-     char* ignore; // avoid warning: ignoring return value of 'char* fgets(char*, int, FILE*)'
-     ignore = fgets(szInline, sizeof(szInline), pll -> pFile);
+      if (ReadLine(&line, &size, pll -> pFile) != 1) {
+         break;
+         }
    }
 
    strcpy(Stem, ExecIO_Options.aStem);
@@ -566,42 +598,48 @@ static unsigned long ExecIO_Read_To_Stem (
 
    if (ExecIO_Options.lRcdCnt == -1) {
       /* process an "*" record count */
-      while (fgets(szInline, sizeof (szInline), pll -> pFile)) {
-         if (*(szInline + strlen(szInline) - 1) == '\n')
-            *(szInline + strlen(szInline) - 1) = '\0';
+      while ((state = ReadLine(&line, &size, pll -> pFile)) == 1) {
          i++;
          snprintf(Index, 32, "%d", i);
-         if (SetRexxVar(Stem, szInline, strlen(szInline)))
+         if (SetRexxVar(Stem, line.strptr, line.strlength))
          {
+           free(line.strptr);
+           free(Stem);
            return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
          }
+         }
+      if (state == -1) {
+         ulRc = ERR_EXECIO_NO_STORAGE; // Insufficient free storage to load EXECIO
          }
       }
    else {
       /* process a specific record count */
       while (ExecIO_Options.lRcdCnt > 0) {
-         if (fgets(szInline, sizeof(szInline), pll -> pFile)) {
-            if (*(szInline + strlen(szInline) - 1) == '\n') {
-               *(szInline + strlen(szInline) - 1) = '\0';
-               }
+         state = ReadLine(&line, &size, pll -> pFile);
+         if (state == 1) {
             i++;
             snprintf(Index, 32, "%d", i);
-            if (SetRexxVar(Stem, szInline, strlen(szInline)))
+            if (SetRexxVar(Stem, line.strptr, line.strlength))
             {
+              free(line.strptr);
+              free(Stem);
               return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
             }
             }
          else {
-            ulRc = ERR_EXECIO_EOF; // EOF before specified number of lines were read
+            // EOF before specified number of lines were read
+            ulRc = state == -1 ? ERR_EXECIO_NO_STORAGE : ERR_EXECIO_EOF;
             break;
             }
          ExecIO_Options.lRcdCnt--;
          }
       }
+   free(line.strptr);
    snprintf(szInline, 32, "%d", i);
    snprintf(Index, 32, "%d", 0);
    if (SetRexxVar(Stem, szInline, strlen(szInline)))
    {
+     free(Stem);
      return ERR_EXECIO_VAR_INVALID; // Variable name supplied on STEM or VAR option was not valid
    }
    free(Stem);
@@ -627,48 +665,131 @@ static unsigned long ExecIO_Read_To_Queue (
    PLL pll)                      /* Pointer to file linked list item  */
    {
 
-   int i;
+   RXSTRING line = {0, NULL};    /* The line read                     */
+   size_t size = 0;              /* Allocated size of its buffer      */
+   int state = 1;                /* ReadLine() return value           */
 
    /* process request */
 
-   // skip until we reach line number 'StartRcd'
-   for (i = 1; i < ExecIO_Options.lStartRcd; i++)
+   // skip until we reach line number 'StartRcd', or the end of the file
+   for (long skip = 1; skip < ExecIO_Options.lStartRcd; skip++)
    {
-     char* ignore; // avoid warning: ignoring return value of 'char* fgets(char*, int, FILE*)'
-     ignore = fgets(szInline, sizeof(szInline), pll -> pFile);
+      if (ReadLine(&line, &size, pll -> pFile) != 1) {
+         break;
+         }
    }
 
    if (ExecIO_Options.lRcdCnt == -1) {
       /* process an "*" record count */
-      while (fgets (szInline, sizeof (szInline), pll -> pFile)) {
-         if (*(szInline + strlen (szInline) - 1) == '\n') {
-            *(szInline + strlen (szInline) - 1) = '\0';
-            }
+      while ((state = ReadLine(&line, &size, pll -> pFile)) == 1) {
          if (ExecIO_Options.lDirection != 2) {
-            push (szInline, ExecIO_Options.lDirection);
+            push (&line, ExecIO_Options.lDirection);
             }
          }
       }
    else {
       /* process a specific record count */
       while (ExecIO_Options.lRcdCnt > 0) {
-         if (fgets (szInline, sizeof (szInline), pll -> pFile)) {
-            if (*(szInline + strlen (szInline) - 1) == '\n') {
-               *(szInline + strlen (szInline) - 1) = '\0';
-               }
+         state = ReadLine(&line, &size, pll -> pFile);
+         if (state == 1) {
             if (ExecIO_Options.lDirection != 2) {
-               push (szInline, ExecIO_Options.lDirection);
+               push (&line, ExecIO_Options.lDirection);
                }
             }
          else {
-            return ERR_EXECIO_EOF; // EOF before specified number of lines were read
+            free(line.strptr);
+            // EOF before specified number of lines were read
+            return state == -1 ? ERR_EXECIO_NO_STORAGE : ERR_EXECIO_EOF;
             }
          ExecIO_Options.lRcdCnt--;
          }
       }
+   free(line.strptr);
+   if (state == -1) {
+      return ERR_EXECIO_NO_STORAGE; // Insufficient free storage to load EXECIO
+      }
 
    /* return with successful return code */
    return 0;
+   }
+
+
+/*--------------------------------------------------------------------*/
+/*                                                                    */
+/* Function:    WriteLine                                             */
+/*                                                                    */
+/* Description: Write a line and its line end.                        */
+/*                                                                    */
+/* Input:       The line                                              */
+/*              File to write to                                      */
+/*                                                                    */
+/* Returns:     False if there was an error                           */
+/*                                                                    */
+/*--------------------------------------------------------------------*/
+
+static bool WriteLine (
+   PRXSTRING line,               /* The line, can hold any character  */
+   FILE * pFile)                 /* File to write to                  */
+   {
+
+   return fwrite(line -> strptr, 1, line -> strlength, pFile) == line -> strlength
+      && fputc('\n', pFile) != EOF;
+   }
+
+
+/*--------------------------------------------------------------------*/
+/*                                                                    */
+/* Function:    WriteError                                            */
+/*                                                                    */
+/* Description: Build the return code of a write that failed, and     */
+/*              reset the error state of the file.                    */
+/*                                                                    */
+/* Input:       File the write failed on                              */
+/*                                                                    */
+/* Returns:     100 + the error number                                */
+/*                                                                    */
+/*--------------------------------------------------------------------*/
+
+static unsigned long WriteError (
+   FILE * pFile)                 /* File the write failed on          */
+   {
+
+   unsigned long rc = ERR_EXECIO_IO + errno;
+   clearerr(pFile);
+   return rc;
+   }
+
+
+/*--------------------------------------------------------------------*/
+/*                                                                    */
+/* Function:    ReadLine                                              */
+/*                                                                    */
+/* Description: Read a line of any length, without its line end.      */
+/*                                                                    */
+/* Input:       Buffer, allocated with malloc() or NULL               */
+/*              Allocated size of the buffer                          */
+/*              File to read from                                     */
+/*                                                                    */
+/* Returns:     1 = a line, 0 = no more lines, -1 = out of memory     */
+/*                                                                    */
+/*--------------------------------------------------------------------*/
+
+static int ReadLine (
+   PRXSTRING line,               /* Buffer, extended as needed        */
+   size_t * size,                /* Allocated size of the buffer      */
+   FILE * pFile)                 /* File to read from                 */
+   {
+
+   errno = 0;
+   ssize_t length = getline(&line -> strptr, size, pFile);
+   if (length < 0) {
+      return errno == ENOMEM ? -1 : 0;
+      }
+   if (length > 0 && line -> strptr[length - 1] == '\n') {
+      length--;
+      }
+   line -> strlength = (size_t)length;
+   return 1;
    }
 
 
@@ -798,14 +919,14 @@ static long queued (
 /*--------------------------------------------------------------------*/
 
 static void push (
-   char * pushstr,               /* String to be pushed onto queue    */
+   PRXSTRING pushstr,            /* String to be pushed onto queue    */
    long lOp)                     /* 0 = FIFO, 1 = LIFO                */
    {
 
    CONSTRXSTRING rxstr;
 
-   rxstr.strptr = pushstr;
-   rxstr.strlength = strlen(pushstr);
+   rxstr.strptr = pushstr -> strptr;
+   rxstr.strlength = pushstr -> strlength;
    RexxAddQueue("SESSION", &rxstr, (size_t)lOp);
    return;
    }
@@ -817,21 +938,20 @@ static void push (
 /*                                                                    */
 /* Description: Pull an item off the current Rexx queue.              */
 /*                                                                    */
-/* Input:       None                                                  */
+/* Input:       The pulled string, the caller frees it                */
 /*                                                                    */
-/* Returns:     Pointer to the pulled string                          */
+/* Returns:     False if there was no string                          */
 /*                                                                    */
 /*--------------------------------------------------------------------*/
 
-static char * pull (
-   void)                         /* No arguments                      */
+static bool pull (
+   PRXSTRING item)               /* The pulled string                 */
    {
 
-   RXSTRING       result = {0, NULL};
-   RexxReturnCode rc;
-
-   rc = RexxPullFromQueue("SESSION", &result, NULL, RXQUEUE_WAIT);
-   return result.strptr;
+   item -> strptr = NULL;
+   item -> strlength = 0;
+   RexxPullFromQueue("SESSION", item, NULL, RXQUEUE_WAIT);
+   return item -> strptr != NULL;
    }
 
 
