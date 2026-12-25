@@ -5838,8 +5838,12 @@ void RexxActivation::command(RexxString *address, RexxString *commandString, Com
         }
 
         wholenumber_t rcValue;
-        // need to trace the RC info too?
-        if (instruction_traced && rc->numberValue(rcValue) && rcValue != 0)
+        // need to trace the RC info too?  RC can be any object, and tracing it
+        // must not raise NOSTRING (bug #2332).  An integer is tested as it is:
+        // its string would be limited to the default digits.
+        if (instruction_traced &&
+            (isOfClass(Integer, rc) ? rc->numberValue(rcValue) : rc->requestStringNoNOSTRING()->numberValue(rcValue)) &&
+            rcValue != 0)
         {
             // this has a special RC(val) format
             RexxString *rc_trace = rc->stringValue();
