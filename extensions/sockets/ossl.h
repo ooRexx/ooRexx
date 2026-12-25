@@ -132,6 +132,9 @@ struct OsslTable
 #define OSSL_FIELD(f) decltype(&::f) f;
     OSSL_FUNCTIONS(OSSL_FIELD)
 #undef OSSL_FIELD
+    // X509_VERIFY_PARAM_set1_host_input_validation, new in OpenSSL 4.0;
+    // nullptr in an OpenSSL without it (see setPeerName)
+    void (*set1_host_input_validation)(X509_VERIFY_PARAM *, int (*)(const char *, size_t));
 };
 
 static OsslTable ossl;
@@ -424,6 +427,8 @@ static bool osslLoad(std::string &why)
             if (t.f == nullptr && missing.empty()) missing = #f;
             OSSL_FUNCTIONS(OSSL_LOAD)
 #undef OSSL_LOAD
+            t.set1_host_input_validation = (decltype(t.set1_host_input_validation))
+                osslSymbol(h, "X509_VERIFY_PARAM_set1_host_input_validation", c.major);
             unsigned long v = 0;
             if (t.OpenSSL_version_num != nullptr)
             {

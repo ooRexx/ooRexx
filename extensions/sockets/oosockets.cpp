@@ -10113,20 +10113,42 @@ static void testVerifyTime(SSL *ssl)
 #endif
 }
 
+// Which names OpenSSL 4 takes to look for in a certificate: any that is not
+// empty, as OpenSSL 3 does (see setPeerName).
+static int anyHostName(const char *, size_t len)
+{
+    return len > 0 ? 1 : 0;
+}
+
+// What a handshake answers when setPeerName is false.
+static const char *const NO_PEER_NAME = "cannot check the certificate's name: OpenSSL does not take the host name";
+
 // The name the server's certificate must have (and SNI, for a name); the
-// tests' verification time (testVerifyTime).
-static void setPeerName(SSL *ssl, const std::string &h)
+// tests' verification time (testVerifyTime). False if OpenSSL did not take
+// it: then it would look for no name, and any certificate that is trusted
+// would do, so the handshake must not begin.
+static bool setPeerName(SSL *ssl, const std::string &h)
 {
     testVerifyTime(ssl);
     if (isAddress(h))
     {
-        X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), h.substr(0, h.find('%')).c_str());
+        return X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), h.substr(0, h.find('%')).c_str()) == 1;
     }
     else
     {
         std::string n = sniName(h);
         SSL_set_tlsext_host_name(ssl, n.c_str());   // SNI
-        SSL_set1_host(ssl, n.c_str());
+        // OpenSSL 4 refuses some names (of one character, a Unix domain
+        // socket's path, "*.example"), and has then none to look for. Here
+        // every name is looked for, as with OpenSSL 3 and Schannel.
+        if (ossl.set1_host_input_validation != nullptr)
+        {
+            ossl.set1_host_input_validation(SSL_get0_param(ssl), anyHostName);
+        }
+        // For OpenSSL an empty name is no name to check, and ".example.org"
+        // any name that ends so: here neither is any server's name, and
+        // no certificate is for ".".
+        return SSL_set1_host(ssl, n.empty() || n[0] == '.' ? "." : n.c_str()) == 1;
     }
 }
 
@@ -10171,7 +10193,10 @@ RexxMethod4(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxA
         s->host = host;
         s->trust = TrustError();
         fetchReset(s);
-        setPeerName(s->ssl, s->host);
+        if (!setPeerName(s->ssl, s->host))
+        {
+            return errorArray(context, NO_PEER_NAME, "", 0);
+        }
     }
     SSL_set_connect_state(s->ssl);
     return handshakeStep(context, s, timeout);
@@ -21617,11 +21642,15 @@ RexxMethod8(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     c->host = hostName;
     c->accepted = true;                  // it belongs to its DTLSSocket
     fetchReset(c);
-    setPeerName(c->ssl, c->host);
+    bool named = setPeerName(c->ssl, c->host);
     SSL_set_connect_state(c->ssl);
     ep->client = c;
     h->conn = c;
     context->SetObjectVariable("CSELF", context->NewPointer(h));
+    if (!named)
+    {
+        return errorArray(context, NO_PEER_NAME, "", 0);     // oosockets.cls closes it
+    }
     {
         std::lock_guard<std::mutex> guard(ep->mu);
         driveConn(ep, c);                // the ClientHello goes out
