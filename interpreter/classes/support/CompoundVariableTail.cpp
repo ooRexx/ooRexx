@@ -311,10 +311,11 @@ void CompoundVariableTail::expandCapacity(size_t needed)
     // a BIG tail!)
     if (!temp.isNull())
     {
-        temp->expand(needed + ALLOCATION_PAD);
+        // this returns a new buffer, with the data copied
+        temp = temp->expand(needed + ALLOCATION_PAD);
         tail = temp->getData();
         current = tail + length;
-        remainder += needed + ALLOCATION_PAD;
+        remainder = temp->getBufferSize() - length;
     }
     // allocate a completly new buffer, copying our
     // existing tail data into it.
