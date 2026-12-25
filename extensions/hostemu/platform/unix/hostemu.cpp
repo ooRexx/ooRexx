@@ -311,12 +311,17 @@ RexxReturnCode RexxEntry GrxHost(PCONSTRXSTRING command,
             memset(pll, '\0', sizeof (LL));
             strcpy(pll -> FileName, ExecIO_Options.aFilename);
             if (ExecIO_Options.fRW) {
-               /* DISKW */
+               /* DISKW: a new file, or an existing one, emptied */
                pll -> pFile = fopen(pll -> FileName, "w+");
                }
             else {
-               /* DISKR */
+               /* DISKR: never creates the file */
                pll -> pFile = fopen(pll -> FileName, "r+");
+               /* read only files can not be opened in read / write mode (r+); */
+               /* a directory could be opened with r, but not read             */
+               if (pll -> pFile == NULL && errno != EISDIR) {
+                  pll -> pFile = fopen(pll -> FileName, "r");
+                  }
                }
             if (pll -> pFile == NULL) {
                /* file could be opened so return an error */

@@ -309,17 +309,17 @@ RexxReturnCode RexxEntry GrxHost(PCONSTRXSTRING command,
                }
             memset(pll, '\0', sizeof (LL));
             strcpy(pll -> FileName, ExecIO_Options.aFilename);
-
-            /* try to open an existing file */
-            pll -> pFile = fopen(pll -> FileName, "r+");
-
-            /* read only files can not be opened in read / write mode (r+) */
-            if ( pll -> pFile == NULL && ! ExecIO_Options.fRW ) {
-               pll -> pFile = fopen(pll -> FileName, "r");
-               }
-            if (pll -> pFile == NULL) {
-               /* no existing file, so open a new file */
+            if (ExecIO_Options.fRW) {
+               /* DISKW: a new file, or an existing one, emptied */
                pll -> pFile = fopen(pll -> FileName, "w+");
+               }
+            else {
+               /* DISKR: never creates the file */
+               pll -> pFile = fopen(pll -> FileName, "r+");
+               /* read only files can not be opened in read / write mode (r+) */
+               if (pll -> pFile == NULL) {
+                  pll -> pFile = fopen(pll -> FileName, "r");
+                  }
                }
             if (pll -> pFile == NULL) {
                /* nothing could be opened so return an error */
