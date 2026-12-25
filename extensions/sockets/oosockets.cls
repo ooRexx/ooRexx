@@ -111,6 +111,7 @@
 ::method nStartTLS private external "LIBRARY oosockets socket_starttls"
 ::method nStartTLSServer private external "LIBRARY oosockets socket_starttls_server"
 ::method nThroughTLS private external "LIBRARY oosockets socket_through_tls"
+::method nThroughMessages private external "LIBRARY oosockets socket_through_messages"
 ::method nHeld private unguarded external "LIBRARY oosockets socket_held"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
@@ -552,18 +553,20 @@ halted:
     return .array~of("the proxy closed the connection between NTLM's two steps", "EOF", 0)
   return why
 
--- Negotiate and NTLM (proxyauth.h): what the steps need, for route's proxy
--- and its user, or for the one who is logged on.
+-- Negotiate, NTLM and SOCKS5's Kerberos (proxyauth.h): what the steps need,
+-- for route's proxy and its user, or for the one who is logged on. service,
+-- the proxy's name for Kerberos.
 ::method startLogon private
   expose logon proxyDers
-  use arg route, kind
+  use arg route, kind, service = (.Network~proxyService)
+  if service == .nil then service = "HTTP"
   self~endLogon
   user = route~proxy~user; domain = ""
   if user \== .nil, user~pos("\") > 0 then parse var user domain "\" user
   host = .Network~toASCII(route~proxy~host)~strip("T", ".")
   certificate = ""
   if route~proxy~scheme == "https", proxyDers~items > 0 then certificate = proxyDers[1]
-  logon = self~nLogonStart(kind, host, user, domain, route~password, certificate)
+  logon = self~nLogonStart(kind, host, user, domain, route~password, certificate, service)
   if logon == .nil then do
     drop logon
     raise syntax (errorCode(self)) additional (failureItems("the system gives no random numbers (" || -
@@ -577,8 +580,9 @@ halted:
   drop logon
   self~nLogonEnd(pointer)
 
--- A step: an Array, "DONE" or "MORE" and the token to send; "NO", why, and
--- whether it was the user or the password; or "TIMEOUT" and askHttpProxy's.
+-- A step: an Array, "DONE" or "MORE" and the token to send; "NO", why,
+-- whether it was the user or the password, and whether Kerberos knows no such
+-- service; or "TIMEOUT" and askHttpProxy's.
 ::method logonStep private
   expose logon
   signal on halt name halted
@@ -598,6 +602,8 @@ halted:
 ::method nLogonStart private external "LIBRARY oosockets proxy_logon_start"
 ::method nLogonStep private external "LIBRARY oosockets proxy_logon_step"
 ::method nLogonEnd private external "LIBRARY oosockets proxy_logon_end"
+::method nLogonWrap private external "LIBRARY oosockets proxy_logon_wrap"
+::method nLogonUnwrap private external "LIBRARY oosockets proxy_logon_unwrap"
 
 -- Reads the body of an answer (hearHttpProxy's) whose connection is used
 -- again: .nil, or why not.
@@ -779,17 +785,46 @@ halted:
 ::method nDigest private external "LIBRARY oosockets proxy_digest"
 ::method nRandomHex private external "LIBRARY oosockets proxy_random_hex"
 
--- SOCKS5 (RFC 1928, and 1929 for the user and the password): as
--- askHttpProxy; the numbers are SOCKS5's. The password goes in clear, and
--- whoever is on the way can choose the method: with Network~proxyBasic
--- .false it is not offered (Rony, 24/12/2026).
+-- SOCKS5 (RFC 1928; 1929 for the user and the password, 1961 for Kerberos): as
+-- askHttpProxy; the numbers are SOCKS5's. The proxy chooses among the methods
+-- offered. The password goes in clear, and whoever is on the way can choose the
+-- method: with Network~proxyBasic .false it is not offered (Rony, 24/12/2026).
+-- Kerberos is offered as for an HTTP proxy; if the proxy chooses it and it
+-- cannot begin here, again without it, on a new connection; and if the proxy
+-- does not take enciphered messages, again with messages that are only signed.
 ::method askSocksProxy private
   signal on halt name halted
   use arg route
+  kerberos = route~proxy~user \== .nil | .Network~proxyLogon \== "NONE"
+  encipher = .true; troubles = ""
+  loop
+    why = self~askSocks(route, kerberos, encipher, troubles)
+    self~endLogon                            -- what the socket goes through, it has
+    if why == .nil then return .nil
+    select case why[1]
+      when .nil then do                      -- Kerberos cannot begin: why
+        kerberos = .false; troubles = "; Kerberos:" why[2]
+      end
+      when .false then encipher = .false
+      otherwise return why
+    end
+    why = self~proxyAgain(route)
+    if why \== .nil then return why
+  end
+halted:
+  self~endLogon
+  raise propagate
+
+-- One connection's worth of it: as askSocksProxy; or an Array whose first item
+-- is .nil (without Kerberos, and why) or .false (without enciphering).
+::method askSocks private
+  signal on halt name halted
+  use arg route, kerberos, encipher, troubles
   user = route~proxy~user
   methods = "00"x
   withPassword = user \== .nil & .Network~proxyBasic
-  if withPassword then methods ||= "02"x
+  if withPassword then methods = "02"x || methods
+  if kerberos then methods = "01"x || methods
   why = self~tellProxy(route, "05"x || methods~length~d2c || methods)
   if why \== .nil then return why
   r = self~hearProxy(route, 2)
@@ -799,17 +834,23 @@ halted:
   method = r[2]~right(1)
   select
     when method == "00"x then nop
+    when method == "01"x, kerberos then do
+      why = self~socksKerberos(route, encipher)
+      if why \== .nil then return why
+    end
     when method == "02"x, withPassword then do
       why = self~tellProxy(route, "01"x || user~length~d2c || user || route~password~length~d2c || route~password)
       if why \== .nil then return why
       r = self~hearProxy(route, 2)
       if r[1] \== "OK" then return r[2]
       if r[2]~right(1) \== "00"x then
-        return .array~of("the proxy did not accept the user and the password", "EACCES", r[2]~right(1)~c2d)
+        return .array~of("the proxy did not accept the user and the password" || troubles, "EACCES", r[2]~right(1)~c2d)
     end
-    when method == "FF"x, user == .nil then return .array~of("the proxy asks for a user and a password", "EACCES", 255)
+    when method == "FF"x, user == .nil then return .array~of("the proxy asks for a user and a password" || troubles, "EACCES", 255)
     when method == "FF"x, \withPassword then
-      return .array~of("the proxy asks for authentication, and SOCKS5 would send the password in clear, but Network~proxyBasic is .false", "EACCES", 255)
+      return .array~of("the proxy asks for authentication, and SOCKS5 would send the password in clear, but Network~proxyBasic is .false" || troubles, "EACCES", 255)
+    when method == "FF"x, troubles \== "" then
+      return .array~of("the proxy asks for a kind of authentication that cannot be used here" || troubles, "EACCES", 255)
     when method == "FF"x then return .array~of("the proxy asks for a kind of authentication that is not known here", "EACCES", 255)
     otherwise return other
   end
@@ -846,6 +887,92 @@ halted:
   r = self~hearProxy(route, n + 2)
   if r[1] \== "OK" then return r[2]
   return .nil
+halted:
+  raise propagate
+
+-- SOCKS5's Kerberos (RFC 1961), which the proxy has chosen: the logon, and the
+-- agreement on the messages; from then on all goes in them. .nil, or as
+-- askSocks. The user's ticket is not handed over to the proxy (delegation,
+-- which the RFC wants), and nothing goes unprotected, which some proxies allow.
+::method socksKerberos private
+  expose logon proxySigned
+  signal on halt name halted
+  use arg route, encipher
+  services = .Network~proxyService
+  if services == .nil then services = "rcmd socks"     -- Dante's and curl's; the RFC's
+  do service over services~makeArray(" ")
+    self~startLogon(route, "SOCKS", service)
+    r = self~logonStep(route, "")
+    if r[1] \== "NO" then leave
+    if \r[4] then leave
+  end
+  if r[1] == "TIMEOUT" then return r[2]
+  if r[1] == "NO", r[3] then return .array~of("Kerberos did not accept the user and the password:" r[2], "EACCES", 0)
+  if r[1] == "NO" then return .array~of(.nil, r[2])
+  if route~proxy~user == .nil then refused = "the proxy did not accept the user who is logged on (Kerberos)"
+  else refused = "the proxy did not accept the user and the password (Kerberos)"
+  steps = 0
+  loop
+    if r[2] \== "" then do
+      why = self~tellMessage(route, "01"x, r[2])
+      if why \== .nil then return why
+    end
+    if r[1] == "DONE" then leave
+    steps += 1
+    if steps > 5 then return .array~of(refused, "EACCES", 0)
+    a = self~hearMessage(route, "01"x)
+    -- Dante says no by closing the connection, others with the RFC's FF
+    if a[1] == "REFUSED" then return .array~of(refused, "EACCES", a[3])
+    if a[1] \== "OK" then return a[2]
+    r = self~logonStep(route, a[2])
+    if r[1] == "TIMEOUT" then return r[2]
+    if r[1] == "NO" then return .array~of("the proxy did not prove who it is (Kerberos:" r[2]")", "EACCES", 0)
+  end
+  -- 1, signed; 2, enciphered too. What is asked for is signed itself
+  level = self~nLogonWrap(logon, (1 + encipher)~d2c, .false)
+  if level == .nil then return .array~of("Kerberos cannot protect the connection to the proxy", "EPROTO", 0)
+  why = self~tellMessage(route, "02"x, level)
+  if why \== .nil then return why
+  a = self~hearMessage(route, "02"x)
+  if a[1] == "REFUSED" then do
+    if encipher then return .array~of(.false)
+    return .array~of("the proxy does not protect the connection as asked (Kerberos)", "EPROTO", a[3])
+  end
+  if a[1] \== "OK" then return a[2]
+  level = self~nLogonUnwrap(logon, a[2])
+  if level \== "01"x & level \== "02"x then
+    return .array~of("the proxy does not protect the connection as asked (Kerberos)", "EPROTO", 0)
+  self~nThroughMessages(logon, level == "02"x)
+  proxySigned = .true
+  return .nil
+halted:
+  raise propagate
+
+-- One of RFC 1961's messages before the connection goes in them: 1, the type,
+-- two bytes with the length, and that.
+::method tellMessage private
+  signal on halt name halted
+  use arg route, type, token
+  if token~length > 65535 then return .array~of("Kerberos' ticket is too long for a proxy", "EMSGSIZE", 0)
+  return self~tellProxy(route, "01"x || type || token~length~d2c(2) || token)
+halted:
+  raise propagate
+
+-- "OK" and what it has; "REFUSED", "" and the number; or "ERROR" and why.
+::method hearMessage private
+  signal on halt name halted
+  use arg route, type
+  r = self~hearProxy(route, 2)
+  if r[1] \== "OK" then do
+    if wordPos(r[2][2], "EOF ECONNRESET EPIPE ECONNABORTED") > 0 then return .array~of("REFUSED", "", 0)
+    return r
+  end
+  if r[2] == "01FF"x then return .array~of("REFUSED", "", 255)
+  if r[2] \== "01"x || type then return .array~of("ERROR", .array~of("the proxy did not answer as a SOCKS5 proxy", "EPROTO", 0))
+  r = self~hearProxy(route, 2)
+  if r[1] \== "OK" then return r
+  if r[2] == "0000"x then return .array~of("OK", "")
+  return self~hearProxy(route, r[2]~c2d)
 halted:
   raise propagate
 
@@ -1107,8 +1234,10 @@ halted:
 
 -- Urgent data and TLS: the byte would go past TLS.
 ::method noTlsForUrgent private unguarded
-  expose tls name proxyTls
+  expose tls name proxyTls proxySigned
   use arg who
+  if \tls, var("proxySigned") then
+    raise syntax (errorCode(self)) additional (failureItems("urgent data would go past the proxy's Kerberos (" || name || ")", "EOPNOTSUPP", 0, "", "PROXY"))
   if tls | var("proxyTls") then
     raise syntax 48.4 additional (failureItems("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS"))
 
@@ -7813,8 +7942,8 @@ halted:
 -- The class's own state: the limit of the lookups without a timeout of
 -- their own, and the name servers lookup asks, .nil the system's.
 ::method activate class
-  expose limit servers proxyDiscovery proxyBasic proxyLogon
-  limit = .nil; servers = .nil; proxyDiscovery = .true; proxyBasic = .true; proxyLogon = "KERBEROS"
+  expose limit servers proxyDiscovery proxyBasic proxyLogon proxyService
+  limit = .nil; servers = .nil; proxyDiscovery = .true; proxyBasic = .true; proxyLogon = "KERBEROS"; proxyService = .nil
 
 /** lookupTimeout (P21): the seconds a lookup of a name may take when it has
     no timeout of its own; .nil, the default: as long as the system's
@@ -8198,6 +8327,21 @@ halted:
   if wordPos(v, "KERBEROS ALL NONE") == 0 | v~words \== 1 then
     raise syntax 88.916 array("proxyLogon", '"KERBEROS", "ALL", "NONE"', value)
   proxyLogon = v
+
+/** proxyService (class attribute): the first part of the name that Kerberos
+    has for the proxies ("HTTP" in "HTTP/proxy.example.com"): .nil (the
+    default), "HTTP" for an HTTP proxy, and for a SOCKS5 one "rcmd" or, if
+    Kerberos knows none, "socks"; or a name, for both. (Rony, 24/12/2026.) */
+::attribute proxyService get class unguarded
+::attribute proxyService set class unguarded
+  expose proxyService
+  use strict arg value
+  if value \== .nil then do
+    value = value~string
+    if value == "" | value~length > 255 | value~verify(xrange("a", "z") || xrange("A", "Z") || "0123456789-_.") > 0 then
+      raise syntax 88.917 array("proxyService", "must be .nil or a service's name, of letters, digits, -, _ and .; found" urlVisible(value))
+  end
+  proxyService = value
 
 /** proxyDiscovery (class attribute): .true (the default), proxyFor lets the
     system ask the network which proxy to use, where the system's settings say

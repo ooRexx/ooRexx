@@ -35,9 +35,11 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
-/* proxyauth.h: Negotiate (Kerberos) and NTLM for an HTTP proxy (v90): the
-   tokens, without HTTP around them and in no thread of their own. No ooRexx
-   in it. After digest.h, and on Windows after security.h (secur32).
+/* proxyauth.h: Negotiate (Kerberos) and NTLM for an HTTP proxy (v90), and
+   Kerberos for a SOCKS5 one (RFC 1961, v96), whose messages it also signs or
+   enciphers: the tokens, without HTTP or SOCKS around them and in no thread
+   of their own. No ooRexx in it. After digest.h, and on Windows after
+   security.h (secur32).
 
    Windows: SSPI for both. Elsewhere, Kerberos is the system's GSS-API
    library, loaded when first needed, with declarations of our own, and NTLM
@@ -66,6 +68,8 @@ struct Settings
 {
     bool ntlm = false;                 // else Kerberos
     bool loggedOn = false;             // the user who is logged on: no user and password
+    std::string service = "HTTP";      // the proxy's, as Kerberos knows it: "HTTP", "rcmd"...
+    bool messages = false;             // SOCKS5: Kerberos' own token, without SPNEGO, and wrap and unwrap after it
     std::string host;                  // the proxy's name, in ASCII
     std::string user, domain, password;   // UTF-8; domain may be empty
     std::string binding;               // RFC 5929's application data, or empty
@@ -79,6 +83,7 @@ struct Answer
     std::string token;                 // to send, if not empty
     std::string text;                  // NO: why
     bool denied = false;               // NO: the user or the password was refused (Kerberos' server)
+    bool unknown = false;              // NO: Kerberos' server knows no such service
 };
 
 inline Answer no(const std::string &text, bool denied = false)
@@ -88,6 +93,8 @@ inline Answer no(const std::string &text, bool denied = false)
     a.denied = denied;
     return a;
 }
+
+static const char *const UNPROTECTED = "Kerberos gives this connection no protection";
 
 /* ---- SPNEGO's framing (RFC 4178), as RFC 4559 wants it --------------------- */
 
@@ -259,15 +266,15 @@ public:
                 id.Password = (unsigned short *)&password[0];
                 id.PasswordLength = (unsigned long)password.size();
             }
-            if (!set.ntlm)
+            if (!set.ntlm && !set.messages)
             {
                 id.PackageList = (unsigned short *)&list[0];
                 id.PackageListLength = (unsigned long)list.size();
             }
             wchar_t package[16];
-            wcscpy(package, set.ntlm ? L"NTLM" : L"Negotiate");
+            wcscpy(package, set.ntlm ? L"NTLM" : set.messages ? L"Kerberos" : L"Negotiate");
             s = AcquireCredentialsHandleW(nullptr, package, SECPKG_CRED_OUTBOUND, nullptr,
-                                          set.loggedOn && set.ntlm ? nullptr : &id, nullptr, nullptr, &cred, &ts);
+                                          set.loggedOn && (set.ntlm || set.messages) ? nullptr : &id, nullptr, nullptr, &cred, &ts);
             SecureZeroMemory(&password[0], password.size() * sizeof(wchar_t));
             if (s != SEC_E_OK)
             {
@@ -298,9 +305,10 @@ public:
         SecBuffer ob = {0, SECBUFFER_TOKEN, nullptr};
         SecBufferDesc od = {SECBUFFER_VERSION, 1, &ob};
         unsigned long got = 0;
-        std::wstring target = L"HTTP/" + utf16(set.host);
+        std::wstring target = utf16(set.service + "/" + set.host);
+        const unsigned long protect = ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_INTEGRITY;
         s = InitializeSecurityContextW(&cred, haveCtx ? &ctx : nullptr, (SEC_WCHAR *)target.c_str(),
-                                       ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_CONNECTION | (set.ntlm ? 0 : ISC_REQ_MUTUAL_AUTH),
+                                       ISC_REQ_ALLOCATE_MEMORY | (set.messages ? protect : ISC_REQ_CONNECTION) | (set.ntlm ? 0 : ISC_REQ_MUTUAL_AUTH),
                                        0, SECURITY_NATIVE_DREP, id.cBuffers > 0 ? &id : nullptr, 0, &ctx, &od, &got, &ts);
         Answer a;
         if (ob.pvBuffer != nullptr)
@@ -311,7 +319,9 @@ public:
         if (s < 0)
         {
             // refused by Kerberos' server: nothing has been sent to the proxy
-            return no(sspiText(s), !set.loggedOn && !haveCtx && s == SEC_E_LOGON_DENIED);
+            a = no(sspiText(s), !set.loggedOn && !haveCtx && s == SEC_E_LOGON_DENIED);
+            a.unknown = !haveCtx && s == SEC_E_TARGET_UNKNOWN;
+            return a;
         }
         haveCtx = true;
         if (s == SEC_I_COMPLETE_NEEDED || s == SEC_I_COMPLETE_AND_CONTINUE)
@@ -319,14 +329,77 @@ public:
             CompleteAuthToken(&ctx, &od);
         }
         a.status = s == SEC_I_CONTINUE_NEEDED || s == SEC_I_COMPLETE_AND_CONTINUE ? Answer::MORE : Answer::DONE;
+        if (set.messages && a.status == Answer::DONE)
+        {
+            const unsigned long all = ISC_RET_MUTUAL_AUTH | ISC_RET_CONFIDENTIALITY | ISC_RET_INTEGRITY;
+            if ((got & all) != all || QueryContextAttributesW(&ctx, SECPKG_ATTR_SIZES, &sizes) != SEC_E_OK)
+            {
+                return no(UNPROTECTED);
+            }
+            ready = true;
+        }
         return a;
+    }
+
+    // The longest message that wrap makes into at most 65,535 bytes.
+    size_t longest(bool)
+    {
+        size_t more = ready ? (size_t)sizes.cbSecurityTrailer + sizes.cbBlockSize : 65535;
+        return more < 65535 ? 65535 - more : 0;
+    }
+
+    // A message (never an empty one: SSPI enciphers those as Heimdal does not
+    // read them) signed, or enciphered too.
+    bool wrap(const char *data, size_t n, bool encipher, std::string &out)
+    {
+        if (!ready || n == 0)
+        {
+            return false;
+        }
+        size_t head = sizes.cbSecurityTrailer;
+        std::string all(head + n + sizes.cbBlockSize, '\0');
+        memcpy(&all[head], data, n);
+        SecBuffer b[3] = {{sizes.cbSecurityTrailer, SECBUFFER_TOKEN, &all[0]}, {(unsigned long)n, SECBUFFER_DATA, &all[head]},
+                          {sizes.cbBlockSize, SECBUFFER_PADDING, &all[0] + head + n}};
+        SecBufferDesc d = {SECBUFFER_VERSION, 3, b};
+        if (EncryptMessage(&ctx, encipher ? 0 : SECQOP_WRAP_NO_ENCRYPT, &d, 0) != SEC_E_OK)
+        {
+            return false;
+        }
+        out.clear();
+        for (const SecBuffer &x : b)
+        {
+            out.append((const char *)x.pvBuffer, x.cbBuffer);
+        }
+        return true;
+    }
+
+    // A message of the proxy's. False: not one that it made now, for us (also
+    // one that comes twice, or after a gap).
+    bool unwrap(std::string in, std::string &out, bool &enciphered)
+    {
+        if (!ready || in.empty())
+        {
+            return false;
+        }
+        SecBuffer b[2] = {{(unsigned long)in.size(), SECBUFFER_STREAM, &in[0]}, {0, SECBUFFER_DATA, nullptr}};
+        SecBufferDesc d = {SECBUFFER_VERSION, 2, b};
+        unsigned long quality = 0;
+        if (DecryptMessage(&ctx, &d, 0, &quality) != SEC_E_OK)
+        {
+            return false;
+        }
+        out.assign(b[1].pvBuffer == nullptr ? "" : (const char *)b[1].pvBuffer, b[1].cbBuffer);
+        enciphered = quality != SECQOP_WRAP_NO_ENCRYPT;
+        return true;
     }
 
 private:
     Settings set;
     CredHandle cred;
     CtxtHandle ctx;
-    bool haveCred = false, haveCtx = false;
+    SecPkgContext_Sizes sizes;
+    bool haveCred = false, haveCtx = false, ready = false;
 };
 
 #else
@@ -596,6 +669,9 @@ struct Gss
     OM (*delete_sec_context)(OM *, void **, Buf *) = nullptr;
     OM (*display_status)(OM *, OM, int, Oid *, OM *, Buf *) = nullptr;
     OM (*release_buffer)(OM *, Buf *) = nullptr;
+    OM (*wrap)(OM *, void *, int, OM, Buf *, int *, Buf *) = nullptr;
+    OM (*unwrap)(OM *, void *, Buf *, Buf *, int *, OM *) = nullptr;
+    OM (*wrap_size_limit)(OM *, void *, int, OM, OM, OM *) = nullptr;
     bool loaded = false;
 };
 
@@ -639,7 +715,8 @@ inline const Gss &gssLibrary()
             && gssFunction(lib, "gss_init_sec_context", g.init_sec_context)
             && gssFunction(lib, "gss_delete_sec_context", g.delete_sec_context)
             && gssFunction(lib, "gss_display_status", g.display_status)
-            && gssFunction(lib, "gss_release_buffer", g.release_buffer))
+            && gssFunction(lib, "gss_release_buffer", g.release_buffer) && gssFunction(lib, "gss_wrap", g.wrap)
+            && gssFunction(lib, "gss_unwrap", g.unwrap) && gssFunction(lib, "gss_wrap_size_limit", g.wrap_size_limit))
         {
             gssFunction(lib, "gss_acquire_cred_with_password", g.acquire_cred_with_password);   // FreeBSD 14 has none
             g.loaded = true;
@@ -811,11 +888,71 @@ public:
         return a;
     }
 
+    // The longest message that wrap makes into at most 65,535 bytes.
+    size_t longest(bool encipher)
+    {
+        OM minor, n = 0;
+        if (!ready || gss->wrap_size_limit(&minor, ctx, encipher ? 1 : 0, 0, 65535, &n) != 0)
+        {
+            return 0;
+        }
+        return n < 65535 ? n : 0;
+    }
+
+    // A message (never an empty one, as on Windows) signed, or enciphered too.
+    // Not at the same time as unwrap: OpenIndiana's library then spoils it.
+    bool wrap(const char *data, size_t n, bool encipher, std::string &out)
+    {
+        if (!ready || n == 0)
+        {
+            return false;
+        }
+        OM minor, m;
+        Buf in = {n, (void *)data}, o = {0, nullptr};
+        int did = 0;
+        OM major = gss->wrap(&minor, ctx, encipher ? 1 : 0, 0, &in, &did, &o);
+        bool good = major == 0 && (did != 0) == encipher;
+        if (good)
+        {
+            out.assign((const char *)o.value, o.length);
+        }
+        if (o.value != nullptr)
+        {
+            gss->release_buffer(&m, &o);
+        }
+        return good;
+    }
+
+    // A message of the proxy's. False: not one that it made now, for us; also
+    // one that comes twice or after a gap, which the library only remarks on
+    // (any answer but 0).
+    bool unwrap(const std::string &data, std::string &out, bool &enciphered)
+    {
+        if (!ready)
+        {
+            return false;
+        }
+        OM minor, m, quality = 0;
+        Buf in = {data.size(), (void *)data.data()}, o = {0, nullptr};
+        int did = 0;
+        OM major = gss->unwrap(&minor, ctx, &in, &o, &did, &quality);
+        if (major == 0)
+        {
+            out.assign(o.length == 0 ? "" : (const char *)o.value, o.length);
+            enciphered = did != 0;
+        }
+        if (o.value != nullptr)
+        {
+            gss->release_buffer(&m, &o);
+        }
+        return major == 0;
+    }
+
 private:
     Settings set;
     const Gss *gss = nullptr;
     void *ctx = nullptr, *name = nullptr, *cred = nullptr;
-    bool begun = false;
+    bool begun = false, ready = false;
 #ifdef __APPLE__
     MacTicket ticket;
 #endif
@@ -861,7 +998,7 @@ private:
     {
         static const char HOSTBASED[] = "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x04";
         static const char PRINCIPAL[] = "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x01";
-        OM major = 0, minor = 0, m;
+        OM major = 0, minor = 0, m, got = 0;
         std::string token;
         if (!begun)
         {
@@ -932,6 +1069,10 @@ private:
 #endif
             }
         }
+        else if (set.messages)
+        {
+            token = in;
+        }
         else if (!spnegoAnswer(in, token))
         {
             return no("the proxy's token is malformed");
@@ -958,7 +1099,7 @@ private:
                     gss->release_name(&m, &name);
                     name = nullptr;
                 }
-                if (!import((form == 0 ? "HTTP@" : "HTTP/") + set.host, form == 0 ? HOSTBASED : PRINCIPAL, 10, &name, major, minor))
+                if (!import(set.service + (form == 0 ? "@" : "/") + set.host, form == 0 ? HOSTBASED : PRINCIPAL, 10, &name, major, minor))
                 {
                     name = nullptr;
                     if (form == 0)
@@ -971,8 +1112,9 @@ private:
 #ifdef __APPLE__
             ticket.use(true);
 #endif
-            major = gss->init_sec_context(&minor, cred, &ctx, name, krb5Mechanism(), 2 /* mutual */, 0,
-                                          set.binding.empty() ? nullptr : &b, begun ? &input : nullptr, nullptr, &output, nullptr, nullptr);
+            // mutual; and for messages: replay, sequence, enciphered, signed
+            major = gss->init_sec_context(&minor, cred, &ctx, name, krb5Mechanism(), set.messages ? 2 | 4 | 8 | 16 | 32 : 2, 0,
+                                          set.binding.empty() ? nullptr : &b, begun ? &input : nullptr, nullptr, &output, &got, nullptr);
 #ifdef __APPLE__
             ticket.use(false);
 #endif
@@ -1001,12 +1143,21 @@ private:
         {
             return no("Kerberos' ticket is too long for a proxy");
         }
-        if (!begun && !a.token.empty())
+        if (!begun && !set.messages && !a.token.empty())
         {
             a.token = spnegoInit(a.token);
         }
         begun = true;
         a.status = (major & 1) != 0 ? Answer::MORE : Answer::DONE;
+        if (set.messages && a.status == Answer::DONE)
+        {
+            const OM all = 2 | 16 | 32;
+            if ((got & all) != all)
+            {
+                return no(UNPROTECTED);
+            }
+            ready = true;
+        }
         return a;
     }
 
@@ -1019,7 +1170,9 @@ private:
     // user: SEC_E_NO_CREDENTIALS.)
     Answer refused(OM major, OM minor)
     {
-        return no(why(major, minor), !set.loggedOn && !begun && passwordRefused((int32_t)minor));
+        Answer a = no(why(major, minor), !set.loggedOn && !begun && passwordRefused((int32_t)minor));
+        a.unknown = !begun && (int32_t)minor == -1765328377;      // KDC_ERR_S_PRINCIPAL_UNKNOWN
+        return a;
     }
 
     static bool passwordRefused(int32_t code)

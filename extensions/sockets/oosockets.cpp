@@ -397,6 +397,7 @@ struct Sock : PeerCheck
     // that this Sock sends and receives goes through (see "Through a TLS
     // proxy"). Its fd is this one's; its lock is taken after this one's.
     Sock *outer = nullptr;
+    struct Kerberized *messages = nullptr;   // outer's: a SOCKS5 proxy's messages by Kerberos, not TLS
     short wireWants = 0;         // what outer waits for, when it could not go on
 #ifdef _WIN32
     Sch *sch = nullptr;          // Windows: TLS by Schannel instead (also under mu)
@@ -11291,15 +11292,18 @@ static void proxyLogonThread(ProxyLogonPtr p, std::string token)
     lookupThreads--;
 }
 
-// nLogonStart(kind, host, user, domain, password, certificate): what the
-// steps need, a Pointer for them and for nLogonEnd. kind: "KERBEROS" or
-// "NTLM"; host, the proxy's; user .nil: the one who is logged on;
+// nLogonStart(kind, host, user, domain, password, certificate, service): what
+// the steps need, a Pointer for them and for nLogonEnd. kind: "NEGOTIATE",
+// "NTLM" or "SOCKS" (Kerberos for SOCKS5); host, the proxy's; service, its
+// name for Kerberos; user .nil: the one who is logged on;
 // certificate, an https:// proxy's (DER), or "". .nil without random numbers.
-RexxMethod6(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, RexxObjectPtr, user, RexxStringObject, domain,
-            RexxStringObject, password, RexxStringObject, certificate)
+RexxMethod7(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, RexxObjectPtr, user, RexxStringObject, domain,
+            RexxStringObject, password, RexxStringObject, certificate, CSTRING, service)
 {
     proxyauth::Settings s;
     s.ntlm = strcmp(kind, "NTLM") == 0;
+    s.messages = strcmp(kind, "SOCKS") == 0;
+    s.service = service;
     s.host = host;
     s.loggedOn = user == context->Nil();
     if (!s.loggedOn)
@@ -11324,8 +11328,9 @@ RexxMethod6(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, Rexx
 
 // nLogonStep(logon [, token]): with a token (the proxy's, "" at first), begins
 // a step; without it, goes on waiting. "AGAIN", SLICE_MS later; or "DONE" or
-// "MORE" (the proxy has to answer) and the token to send; or "NO", why, and
-// whether the user or the password was refused.
+// "MORE" (the proxy has to answer) and the token to send; or "NO", why,
+// whether the user or the password was refused, and whether Kerberos knows no
+// such service.
 RexxMethod2(RexxArrayObject, proxy_logon_step, POINTER, logon, OPTIONAL_RexxStringObject, token)
 {
     ProxyLogonPtr p = *(ProxyLogonPtr *)logon;
@@ -11335,6 +11340,7 @@ RexxMethod2(RexxArrayObject, proxy_logon_step, POINTER, logon, OPTIONAL_RexxStri
         if (lookupThreads >= MAX_LOOKUPS)
         {
             RexxArrayObject r = statusResult(context, "NO", context->String("too many lookups under way"));
+            context->ArrayAppend(r, context->False());
             context->ArrayAppend(r, context->False());
             return r;
         }
@@ -11366,7 +11372,32 @@ RexxMethod2(RexxArrayObject, proxy_logon_step, POINTER, logon, OPTIONAL_RexxStri
     RexxArrayObject r = statusResult(context, no ? "NO" : a.status == proxyauth::Answer::MORE ? "MORE" : "DONE",
                                      context->NewString(value.data(), value.size()));
     context->ArrayAppend(r, context->Logical(a.denied));
+    context->ArrayAppend(r, context->Logical(a.unknown));
     return r;
+}
+
+// nLogonWrap(logon, message, encipher), nLogonUnwrap(logon, message): one of
+// SOCKS5's messages by Kerberos, made and read (RFC 1961); .nil, it cannot be.
+// No step is under way.
+RexxMethod3(RexxObjectPtr, proxy_logon_wrap, POINTER, logon, RexxStringObject, message, logical_t, encipher)
+{
+    std::string out;
+    if (!(*(ProxyLogonPtr *)logon)->logon.wrap(context->StringData(message), context->StringLength(message), encipher != 0, out))
+    {
+        return context->Nil();
+    }
+    return context->NewString(out.data(), out.size());
+}
+
+RexxMethod2(RexxObjectPtr, proxy_logon_unwrap, POINTER, logon, RexxStringObject, message)
+{
+    std::string out;
+    bool enciphered = false;
+    if (!(*(ProxyLogonPtr *)logon)->logon.unwrap(std::string(context->StringData(message), context->StringLength(message)), out, enciphered))
+    {
+        return context->Nil();
+    }
+    return context->NewString(out.data(), out.size());
 }
 
 // nLogonEnd(logon): no more steps; one under way ends by itself.
@@ -11631,6 +11662,326 @@ static long outerSchannel(Sock *s, SchWant want, const SchOutcome &out, int &err
 }
 #endif
 
+/* Through a SOCKS5 proxy with Kerberos (RFC 1961) outer has no TLS: what goes */
+/* to the proxy and comes from it is in messages, 01 03, two bytes with the    */
+/* length, and what Kerberos made of the data: signed, or enciphered too. All */
+/* under outer's lock, which is also the one that wrap and unwrap need.       */
+struct Kerberized
+{
+    ProxyLogonPtr logon;                     // no step is under way any more
+    bool encipher = true;                    // else only signed
+    size_t longest = 0;                      // the data that fits in a message
+    std::string out;                         // made, and not taken by the socket yet
+    size_t gone = 0;                         // what the socket took of it
+    size_t waiting = 0;                      // wireSend's: the data in out, not told to the caller yet
+    std::string in;                          // the message that is arriving, with its 4 first bytes
+    size_t have = 0;
+    std::string plain;                       // read, and not given yet
+    size_t given = 0;
+    bool broken = false;                     // a message that was not good: nothing more is read or written
+};
+
+// Sends what is in out: 1 all, 0 the socket takes no more now, -1 an error.
+static int messageFlush(Sock *o, int &err)
+{
+    Kerberized *k = o->messages;
+    while (k->gone < k->out.size())
+    {
+        long n = (long)send(o->fd, k->out.data() + k->gone, (int)(k->out.size() - k->gone), SEND_FLAGS);
+        if (n >= 0)
+        {
+            k->gone += (size_t)n;
+            continue;
+        }
+        int e = lastError();
+        if (interrupted(e))
+        {
+            continue;
+        }
+        if (wouldBlock(e))
+        {
+            return 0;
+        }
+        err = e;
+        return -1;
+    }
+    k->out.clear();
+    k->gone = 0;
+    return 1;
+}
+
+// Makes a message of the first bytes of data, with out empty: how many; 0, it
+// cannot be made.
+static size_t messageMake(Sock *o, const char *data, size_t len)
+{
+    Kerberized *k = o->messages;
+    size_t n = len < k->longest ? len : k->longest;
+    std::string made;
+    if (k->broken || n == 0 || !k->logon->logon.wrap(data, n, k->encipher, made) || made.size() > 65535)
+    {
+        k->broken = true;
+        return 0;
+    }
+    k->out.assign("\1\3", 2);
+    k->out.push_back((char)(made.size() >> 8));
+    k->out.push_back((char)(made.size() & 255));
+    k->out += made;
+    return n;
+}
+
+// Reads until there is something to give: 1, 0 the end, -1 an error, or that
+// nothing more has arrived.
+static int messageFill(Sock *o, int &err)
+{
+    Kerberized *k = o->messages;
+    int unused = 0;
+    messageFlush(o, unused);                 // of a write whose time was over
+    while (k->given == k->plain.size())
+    {
+        if (k->broken)
+        {
+            err = wireCut();
+            return -1;
+        }
+        size_t need = 4;
+        if (k->have >= 4)
+        {
+            need += (size_t)(unsigned char)k->in[2] << 8 | (unsigned char)k->in[3];
+        }
+        if (k->have == need && need > 4)
+        {
+            bool enciphered = false;
+            k->plain.clear();
+            k->given = 0;
+            // what was agreed on to be enciphered and is only signed is refused
+            if (!k->logon->logon.unwrap(k->in.substr(4), k->plain, enciphered) || (k->encipher && !enciphered))
+            {
+                k->plain.clear();
+                k->broken = true;
+            }
+            k->have = 0;
+            continue;
+        }
+        if (k->have == 4 && need == 4)
+        {
+            k->broken = true;                // a message of no bytes is none of Kerberos'
+            continue;
+        }
+        k->in.resize(need);
+        long n = (long)recv(o->fd, &k->in[k->have], (int)(need - k->have), 0);
+        if (n > 0)
+        {
+            k->have += (size_t)n;
+            if ((k->have >= 1 && k->in[0] != 1) || (k->have >= 2 && k->in[1] != 3))
+            {
+                k->broken = true;
+            }
+            continue;
+        }
+        if (n == 0)
+        {
+            if (k->have == 0)
+            {
+                return 0;
+            }
+            k->broken = true;                // the end, in the middle of a message
+            continue;
+        }
+        int e = lastError();
+        if (interrupted(e))
+        {
+            continue;
+        }
+        err = e;
+        return -1;
+    }
+    return 1;
+}
+
+static size_t messageTake(Kerberized *k, char *data, size_t len, bool peek)
+{
+    size_t n = k->plain.size() - k->given;
+    n = n < len ? n : len;
+    memcpy(data, k->plain.data() + k->given, n);
+    if (!peek)
+    {
+        k->given += n;
+        if (k->given == k->plain.size())
+        {
+            k->plain.clear();
+            k->given = 0;
+        }
+    }
+    return n;
+}
+
+// A read and a write in clear by the program, through such messages: as
+// tlsRecv and tlsSend.
+static RexxArrayObject messageRecv(RexxMethodContext *context, Sock *o, size_t max, double timeout, bool peek)
+{
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0), sliceEnd = sliceFromNow();
+    std::vector<char> buf(max);
+    for (;;)
+    {
+        sock_t fd;
+        int err = 0, f;
+        size_t n = 0;
+        {
+            std::lock_guard<std::mutex> guard(o->mu);
+            fd = o->fd;
+            if (fd == BAD_SOCKET)
+            {
+                return closedResult(context);
+            }
+            f = messageFill(o, err);
+            if (f == 1)
+            {
+                n = messageTake(o->messages, buf.data(), max, peek);
+            }
+        }
+        if (f == 1)
+        {
+            return statusResult(context, "OK", context->NewString(buf.data(), n));
+        }
+        if (f == 0)
+        {
+            return statusResult(context, "EOF");
+        }
+        if (!wouldBlock(err))
+        {
+            return errorResult(context, err);
+        }
+        int w = waitSlice(fd, POLLIN, hasDeadline, deadline, &err);
+        if (w == 0)
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (w == 2 || (w == 1 && Clock::now() >= sliceEnd))
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+        if (w < 0)
+        {
+            return errorResult(context, err);
+        }
+    }
+}
+
+// What is in a message made counts as sent, though the socket may not have
+// taken all of it: it cannot be taken back, and goes first the next time.
+static RexxArrayObject messageSend(RexxMethodContext *context, Sock *o, const char *p, size_t left, double timeout)
+{
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0), sliceEnd = sliceFromNow();
+    size_t sent = 0;
+    for (;;)
+    {
+        sock_t fd;
+        int err = 0, f;
+        {
+            std::lock_guard<std::mutex> guard(o->mu);
+            fd = o->fd;
+            if (fd == BAD_SOCKET)
+            {
+                return closedResult(context);
+            }
+            f = messageFlush(o, err);
+            if (f == 1 && left > 0)
+            {
+                size_t n = messageMake(o, p + sent, left);
+                if (n == 0)
+                {
+                    return errorResult(context, wireCut());
+                }
+                sent += n;
+                left -= n;
+                f = messageFlush(o, err);
+            }
+        }
+        if (f < 0)
+        {
+            return errorResult(context, err);
+        }
+        if (f == 1)
+        {
+            if (left == 0)
+            {
+                return statusResult(context, "OK", context->StringSize(sent));
+            }
+            if (Clock::now() >= sliceEnd)
+            {
+                return againSent(context, sent, secondsLeft(hasDeadline, deadline));
+            }
+            continue;
+        }
+        int w = waitSlice(fd, POLLOUT, hasDeadline, deadline, &err);
+        if (w == 0)
+        {
+            return statusResult(context, "TIMEOUT", context->StringSize(sent));
+        }
+        if (w == 2 || (w == 1 && Clock::now() >= sliceEnd))
+        {
+            return againSent(context, sent, secondsLeft(hasDeadline, deadline));
+        }
+        if (w < 0)
+        {
+            return errorResult(context, err);
+        }
+    }
+}
+
+// The same for a TLS of the socket's own, as wireSend and wireRecv say. It
+// tries again with the same data, so data counts only when the socket has it.
+static long messageWireSend(Sock *s, Sock *o, const char *data, size_t len, int &err)
+{
+    Kerberized *k = o->messages;
+    int f = 1;
+    if (k->waiting == 0)
+    {
+        f = messageFlush(o, err);
+        if (f == 1)
+        {
+            k->waiting = messageMake(o, data, len);
+            if (k->waiting == 0)
+            {
+                err = wireCut();
+                return -1;
+            }
+        }
+    }
+    if (f == 1)
+    {
+        f = messageFlush(o, err);
+    }
+    if (f == 1)
+    {
+        long n = (long)k->waiting;
+        k->waiting = 0;
+        return n;
+    }
+    if (f == 0)
+    {
+        s->wireWants = POLLOUT;
+        err = wouldBlockError();
+    }
+    return -1;
+}
+
+static long messageWireRecv(Sock *s, Sock *o, char *data, size_t len, int &err)
+{
+    int f = messageFill(o, err);
+    if (f == 1)
+    {
+        return (long)messageTake(o->messages, data, len, false);
+    }
+    if (f < 0 && wouldBlock(err))
+    {
+        s->wireWants = POLLIN;
+    }
+    return f;
+}
+
 static long wireSend(Sock *s, const char *data, size_t len, int &err)
 {
     if (s->outer == nullptr)
@@ -11645,6 +11996,10 @@ static long wireSend(Sock *s, const char *data, size_t len, int &err)
     Sock *o = s->outer;
     std::lock_guard<std::mutex> guard(o->mu);
     s->wireWants = 0;
+    if (o->messages != nullptr)
+    {
+        return messageWireSend(s, o, data, len, err);
+    }
     long n;
 #ifdef _WIN32
     if (o->sch != nullptr)
@@ -11685,6 +12040,10 @@ static long wireRecv(Sock *s, char *data, size_t len, int &err)
     Sock *o = s->outer;
     std::lock_guard<std::mutex> guard(o->mu);
     s->wireWants = 0;
+    if (o->messages != nullptr)
+    {
+        return messageWireRecv(s, o, data, len, err);
+    }
 #ifdef _WIN32
     if (o->sch != nullptr)
     {
@@ -11723,7 +12082,8 @@ static int wireFlush(Sock *s, int &err)
 }
 #endif
 
-// close_notify to the proxy, if the socket takes it now. Under s's lock.
+// close_notify to the proxy, or what is left of a message, if the socket takes
+// it now. Under s's lock.
 static void outerGoodbye(Sock *s)
 {
     Sock *o = s->outer;
@@ -11732,6 +12092,12 @@ static void outerGoodbye(Sock *s)
         return;
     }
     std::lock_guard<std::mutex> guard(o->mu);
+    if (o->messages != nullptr)
+    {
+        int unused = 0;
+        messageFlush(o, unused);
+        return;
+    }
 #ifdef _WIN32
     if (o->sch != nullptr)
     {
@@ -11784,11 +12150,35 @@ RexxMethod1(RexxArrayObject, socket_through_tls, CSELF, cself)
     return statusResult(context, "OK");
 }
 
+// nThroughMessages(logon, encipher): the SOCKS5 proxy and we have agreed on
+// Kerberos' messages: from now on all goes in them, what the proxy is still
+// to be asked too.
+RexxMethod3(RexxArrayObject, socket_through_messages, CSELF, cself, POINTER, logon, logical_t, encipher)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET || isTls(s) || s->outer != nullptr)
+    {
+        return closedResult(context);
+    }
+    std::lock_guard<std::mutex> guard(s->mu);
+    Sock *o = new Sock(s->fd);
+    o->messages = new Kerberized;
+    o->messages->logon = *(ProxyLogonPtr *)logon;
+    o->messages->encipher = encipher != 0;
+    o->messages->longest = o->messages->logon->logon.longest(encipher != 0);
+    s->outer = o;
+    return statusResult(context, "OK");
+}
+
 // What a Sock's TLS, or the TLS to its proxy, has taken from the socket and
 // not given yet, so that the system does not say that it can be read.
 static bool heldByTls(Sock *s)
 {
     std::lock_guard<std::mutex> guard(s->mu);
+    if (s->messages != nullptr)
+    {
+        return s->messages->given < s->messages->plain.size();
+    }
 #ifdef _WIN32
     if (s->sch != nullptr && (!s->sch->plain.empty() || (!s->sch->in.empty() && !s->sch->needMore)))
     {
@@ -12813,7 +13203,8 @@ static RexxArrayObject recvOrPeekStep(RexxMethodContext *context, Sock *s, size_
     }
     if (s->outer != nullptr)
     {
-        return tlsRecv(context, s->outer, max, timeout, peek);
+        return s->outer->messages != nullptr ? messageRecv(context, s->outer, max, timeout, peek)
+                                             : tlsRecv(context, s->outer, max, timeout, peek);
     }
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
@@ -12940,7 +13331,8 @@ RexxMethod4(RexxArrayObject, socket_send, CSELF, cself, RexxStringObject, data, 
     }
     if (s->outer != nullptr)
     {
-        return tlsSend(context, s->outer, p, left, timeout);
+        return s->outer->messages != nullptr ? messageSend(context, s->outer, p, left, timeout)
+                                             : tlsSend(context, s->outer, p, left, timeout);
     }
     size_t sent = 0;
     Clock::time_point sliceEnd = sliceFromNow();
@@ -14105,6 +14497,7 @@ static void freeSock(Sock *s)
     {
         freeSock(s->outer);                  // closed already: its fd was this one's
     }
+    delete s->messages;
     delete s;
 }
 
@@ -25715,6 +26108,9 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(proxy_logon_start, proxy_logon_start),
     REXX_METHOD(proxy_logon_step, proxy_logon_step),
     REXX_METHOD(proxy_logon_end, proxy_logon_end),
+    REXX_METHOD(proxy_logon_wrap, proxy_logon_wrap),
+    REXX_METHOD(proxy_logon_unwrap, proxy_logon_unwrap),
+    REXX_METHOD(socket_through_messages, socket_through_messages),
     REXX_METHOD(gate_leave_write, gate_leave_write),
     REXX_METHOD(gate_leave_read, gate_leave_read),
     REXX_METHOD(proxy_random_hex, proxy_random_hex),
