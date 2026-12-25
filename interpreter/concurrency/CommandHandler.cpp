@@ -41,9 +41,11 @@
 /* Handlers for subcom callbacks                                              */
 /*                                                                            */
 /******************************************************************************/
+#include <exception>
 #include "RexxCore.h"
 #include "CommandHandler.hpp"
 #include "NativeActivation.hpp"
+#include "TrappingDispatcher.hpp"
 #include "RexxInternalApis.h"
 #include "ProtectedObject.hpp"
 #include "SystemInterpreter.hpp"
@@ -125,6 +127,89 @@ REXXPFN CommandHandler::resolveRegisteredName(const char *handlerName)
 }
 
 
+namespace
+{
+    /**
+     * One step of the end of a command's redirection after an error: an error
+     * or a condition raised by it is ignored, so that the first one goes on.
+     */
+    class EndRedirectionDispatcher : public TrappingDispatcher
+    {
+    public:
+        inline EndRedirectionDispatcher(RexxObject *c, CommandIOContext *io) : contextObject(c), ioContext(io) { }
+        virtual ~EndRedirectionDispatcher() { ; }
+
+        void run() override
+        {
+            if (contextObject != OREF_NULL)
+            {
+                ProtectedObject dummy;
+                contextObject->sendMessage(new_string("FINISH"), dummy);
+            }
+            else
+            {
+                ioContext->cleanup();
+            }
+        }
+        void handleError(wholenumber_t, DirectoryClass *) override { activation->clearException(); }
+        void handleError(DirectoryClass *) override { activation->clearException(); }
+        bool trapConditions() override { return true; }
+
+    protected:
+        RexxObject *contextObject;       // the .CommandContext to finish, or OREF_NULL
+        CommandIOContext *ioContext;     // the redirection to clean up
+    };
+
+
+    /**
+     * End the redirection of a command whose handler ended with an error or
+     * another condition: write what is still buffered, and close the streams.
+     * Called with the exception still to be thrown again.
+     *
+     * @param activity  The current activity.
+     * @param activation
+     *                  The activation that issued the command.
+     * @param depth     The depth of the activation stack when it did.
+     * @param contextObject
+     *                  The .CommandContext of a handler written in Rexx, if it
+     *                  has not been finished, or OREF_NULL.
+     * @param ioContext The ADDRESS ... WITH redirection, or OREF_NULL.
+     */
+    void endRedirection(Activity *activity, RexxActivation *activation, size_t depth, RexxObject *contextObject, CommandIOContext *ioContext)
+    {
+        if (ioContext == OREF_NULL)
+        {
+            return;
+        }
+        // if we're not the current kernel holder when things return, make sure we
+        // get the lock before we continue
+        if (ActivityManager::currentActivity != activity)
+        {
+            activity->requestAccess();
+        }
+        // the frames of the handler may still be in the stack, but the code that
+        // ran them has ended, and with it the arguments they refer to: remove
+        // them before a garbage collection finds them.  (The frame of the
+        // issuer is not there if the error goes on to its caller.)
+        if (activity->getActivationDepth() > depth)
+        {
+            activity->unwindToFrame(activation);
+        }
+        // an error in what we run here replaces the current condition, which
+        // is still needed if nothing traps the first one
+        Protected<DirectoryClass> current = activity->getCurrentCondition();
+        if (contextObject != OREF_NULL)
+        {
+            EndRedirectionDispatcher finish(contextObject, ioContext);
+            activity->run(finish);
+        }
+        EndRedirectionDispatcher cleanup(OREF_NULL, ioContext);
+        activity->run(cleanup);
+        activity->setCurrentCondition(current);
+    }
+}
+
+
 /**
  * Call a command handler
  *
@@ -185,8 +270,24 @@ void CommandHandler::call(Activity *activity, RexxActivation *activation, RexxSt
         {
             ioContext->init();
         }
-        // run this and give back the return code
-        activity->run(dispatcher);
+        size_t depth = activity->getActivationDepth();
+        std::exception_ptr ex; // manage delayed exception (see RexxActivation::run())
+        try
+        {
+            // run this and give back the return code
+            activity->run(dispatcher);
+        }
+        catch (...)
+        {
+            ex = std::current_exception();
+        }
+        if (ex)
+        {
+            // an error in the handler goes on to the caller, but what the
+            // handler wrote before it is not lost (bug #2331)
+            endRedirection(activity, activation, depth, OREF_NULL, ioContext);
+            std::rethrow_exception(ex);
+        }
 
         // and also perform clean up as soon as we get control back
         if (ioContext != OREF_NULL)
@@ -404,18 +505,29 @@ void CommandHandler::callRexxObject(Activity *activity, RexxActivation *activati
     }
 
     ProtectedObject commandResult;
+    bool finishing = false;             // FINISH has been sent
+    size_t depth = activity->getActivationDepth();
+    std::exception_ptr ex; // manage delayed exception (see RexxActivation::run())
     try
     {
         handlerObject->sendMessage(GlobalNames::COMMAND, command, (RexxObject *)contextObject, commandResult);
         // write what the output streams' charout left, while still valid
+        finishing = true;
         ProtectedObject dummy;
         ((RexxObject *)contextObject)->sendMessage(new_string("FINISH"), dummy);
     }
     catch (...)
     {
-        // an error in the handler (SYNTAX) reaches the caller as it is
+        ex = std::current_exception();
+    }
+    if (ex)
+    {
+        // an error or another condition raised in the handler reaches the
+        // caller as it is, but what the handler wrote before it is not lost
+        // (bug #2331)
+        endRedirection(activity, activation, depth, finishing ? OREF_NULL : (RexxObject *)contextObject, ioContext);
         state->valid = false;
-        throw;
+        std::rethrow_exception(ex);
     }
     state->valid = false;               // the context is dead from now on
 

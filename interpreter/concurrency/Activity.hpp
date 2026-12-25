@@ -394,6 +394,7 @@ class Activity : public RexxInternalObject
     }
 
     inline DirectoryClass *getCurrentCondition() { return conditionobj; }
+    inline void           setCurrentCondition(DirectoryClass *c) { conditionobj = c; }
     inline void           clearCurrentCondition() { conditionobj = OREF_NULL; }
     void setExitHandler(int exitNum, REXXPFN e) { getExitHandler(exitNum).setEntryPoint(e); }
     void setExitHandler(int exitNum, const char *e) { getExitHandler(exitNum).resolve(e); }
