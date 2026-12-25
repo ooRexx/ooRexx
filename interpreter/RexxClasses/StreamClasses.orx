@@ -982,13 +982,20 @@ syntax:
   if pos = 0 then
      raise syntax 88.916 array ("mode", "'A[ppend]' or 'R[eplace]'", mode)
 
+  -- get all the strings before we touch the file: an item without a string
+  -- value must not leave a replaced or partly written file behind
+  lines = .array~new
+  do o over collection
+     val = o~request("STRING")
+     if val~isNil then lines~append(o~string)
+                  else lines~append(val)
+  end
+
   s=.stream~new(fileName)
   s~open("WRITE" ("APPEND", "REPLACE")~at(pos))
   signal on syntax
-  do o over collection
-     val = o~request("STRING")
-     if val~isNil then s~lineOut(o~string)
-                  else s~lineOut(val)
+  do line over lines
+     s~lineOut(line)
   end
   s~close
   return
@@ -1004,12 +1011,15 @@ syntax:
   if pos = 0 then
      raise syntax 88.916 array ("mode", "'A[ppend]' or 'R[eplace]'", mode)
 
+  -- get the string before we touch the file: data without a string value must
+  -- not leave a replaced file behind
+  val = data~request("STRING")
+  if val~isNil then val = data~string
+
   s=.stream~new(fileName)
   s~open("WRITE" ("APPEND", "REPLACE")~at(pos))
   signal on syntax
-  val = data~request("STRING")
-  if val~isNil then s~charOut(data~string)
-               else s~charOut(val)
+  s~charOut(val)
   s~close
   return
 syntax:
