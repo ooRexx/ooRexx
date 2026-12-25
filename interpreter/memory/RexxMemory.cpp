@@ -812,20 +812,40 @@ bool MemoryObject::loadImage(char *&imageBuffer, size_t &imageSize, FileNameBuff
     // read in for the size of the image
     if (!image.read((char *)&imageSize, sizeof(imageSize), bytesRead))
     {
+        image.close();
         return false;
     }
 
+    // the stored size is the size of the whole file, and includes the size
+    // itself, which we have read already.  The file can be longer, if something
+    // has padded it, but not shorter.  getSize() gives 0 if it cannot tell.
+    int64_t fileSize = 0;
+    if (bytesRead != sizeof(imageSize) || imageSize <= sizeof(imageSize) ||
+        (image.getSize(fileSize) && fileSize > 0 && (uint64_t)imageSize > (uint64_t)fileSize))
+    {
+        Interpreter::logicError("the image is not valid");
+    }
+    imageSize -= sizeof(imageSize);
+
     // Create new segment for image
     imageBuffer = (char *)memoryObject.allocateImageBuffer(imageSize);
+    if (imageBuffer == NULL)
+    {
+        Interpreter::logicError("not enough storage for the image");
+    }
     // Create an object the size of the
     // image. We will be overwriting the
     // object header.
-    // read in the image, store the
-    // the size read
-    if (!image.read(imageBuffer, imageSize, imageSize))
+    // read in the image.  A short read is not an
+    // error for read(), so check the size too.
+    if (!image.read(imageBuffer, imageSize, bytesRead) || bytesRead != imageSize)
     {
         Interpreter::logicError("could not read in the image");
     }
+
+    // SysFile has no destructor: without this, the image file would stay open
+    // until the process ends
+    image.close();
     return true;
 }
 
