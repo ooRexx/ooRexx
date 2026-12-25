@@ -1297,15 +1297,8 @@
           key = self~flowSeq(afterQ)
         else if afterQ~left(1) == "{" then
           key = self~flowMap(afterQ)
-        else if afterQ~left(1) == "&" then do
-          parse var afterQ kATag kRest
-          kAnchor = kATag~substr(2)
-          kRest = kRest~strip
-          if kRest == "" then key = .nil
-          else                key = self~resolve(self~stripComment(kRest))
-          anchors[kAnchor] = key
-          if key \== .nil then anchorMap[key] = kAnchor
-        end
+        else if afterQ~left(1) == "&" then
+          key = self~mapValue(afterQ, blockIndent, .false, .false)
         else if afterQ~left(1) == "*" then do
           kAName = self~extractAliasName(afterQ~substr(2))
           key = self~getAnchor(kAName)
@@ -1470,11 +1463,13 @@
  *  @param parentIndent the indentation of the containing mapping
  *  @param allowInlineSeq .true if inline block sequence (: - item)
  *         is permitted (explicit key context only)
+ *  @param isMapValue .false for a sequence item or an explicit key: a
+ *         sequence at parentIndent is not its value
  *  @return the parsed value node
  */
 ::method mapValue private
   expose lines pos anchors anchorMap preserveTags flowMinIndent curLine
-  use strict arg valPart, parentIndent, allowInlineSeq = .false
+  use strict arg valPart, parentIndent, allowInlineSeq = .false, isMapValue = .true
 
   /* Tag prefix — strip and resolve */
   valTag = ""
@@ -1624,8 +1619,19 @@
         if val \== .nil, anchorMap~hasIndex(val), -
            \val~isA(.table), \val~isA(.array) then
           self~raiseError("Only one anchor is allowed per node")
+        if valTag \== "" then val = .YamlTagged~new(valTag, val)
         anchors[aName] = val
         if val \== .nil then anchorMap[val] = aName
+        return val
+      end
+      /* A sequence at the same indent as the mapping key, as below */
+      nextContent = lines[pos]~strip
+      if ni == parentIndent, isMapValue, -
+         nextContent~left(2) == "- " | nextContent == "-" then do
+        val = self~blockSeq(ni)
+        if valTag \== "" then val = .YamlTagged~new(valTag, val)
+        anchors[aName] = val
+        anchorMap[val] = aName
         return val
       end
       anchors[aName] = .nil
@@ -1636,7 +1642,10 @@
       self~raiseError("Anchor cannot precede alias:" valPart)
     if rest~left(1) == "&" then
       self~raiseError("Multiple anchors on same node:" valPart)
-    val = self~resolve(self~stripComment(rest))
+    /* Whatever a value can be without an anchor: a flow collection, a tagged
+       node, a quoted, block or plain scalar of one or more lines */
+    val = self~mapValue(rest, parentIndent)
+    if valTag \== "" then val = .YamlTagged~new(valTag, val)
     anchors[aName] = val
     if val \== .nil then anchorMap[val] = aName
     return val
@@ -1822,7 +1831,7 @@
         else                  arr~append(node)
       end
 
-      when self~findMapColon(afterDash) > 0 then do
+      when afterDash~left(2) \== "- ", self~findMapColon(afterDash) > 0 then do
         node = self~compactMap(afterDash, indent + 2)
         if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
         else                  arr~append(node)
@@ -1838,6 +1847,7 @@
             ni = self~indentOf(lines[pos])
             if ni > blockIndent then do
               val = self~blockNode(ni)
+              if seqTag \== "" then val = .YamlTagged~new(seqTag, val)
               anchors[aName] = val
               if val \== .nil then anchorMap[val] = aName
               arr~append(val)
@@ -1847,9 +1857,13 @@
           else do; anchors[aName] = .nil; arr~append(.nil); end
         end
         else do
-          val = self~resolve(self~stripComment(rest))
-          anchors[aName] = val
-          if val \== .nil then anchorMap[val] = aName
+          val = self~mapValue(afterDash, blockIndent, .false, .false)
+          if seqTag \== "" then do
+            if val \== .nil then anchorMap~remove(val)
+            val = .YamlTagged~new(seqTag, val)
+            anchors[aName] = val
+            anchorMap[val] = aName
+          end
           arr~append(val)
         end
       end
@@ -3601,8 +3615,9 @@
  *  @return a YAML-formatted string terminated by a single newline
  */
 ::method emit
-  expose indent directivesMap
+  expose indent directivesMap emitted
   use strict arg obj
+  emitted~empty              /* each document has its own anchors */
   mb = .mutableBuffer~new
   /* Emit directives if present for this root object */
   directives = directivesMap~at(obj)
@@ -3621,6 +3636,10 @@
     mb~append("---", "0A"x)
   end
   nodeOut = self~emitNode(obj, 0)
+  if self~isBlockCollection(obj, nodeOut) then do
+    rootAnchor = self~anchorPrefix(obj)~strip
+    if rootAnchor \== "" then mb~append(rootAnchor, "0A"x)
+  end
   out = nodeOut~strip("T", "0A"x)
   mb~append(out, "0A"x)
   return mb~string
@@ -3648,10 +3667,10 @@
     if child~pos("0A"x) = 0 then return tag || " " || child
     /* Block scalar child (| or >) — tag on the same line as the header,
        e.g. "!custom >\n  content\n". */
-    if child~left(1) == "|" | child~left(1) == ">" then
+    if self~isBlockChild(child) then
       return tag || " " || child
     /* Block collection child — tag on its own, child on next lines */
-    return tag || "0A"x || child
+    return tag || self~anchorPrefix(inner) || "0A"x || child
   end
 
   if obj == .nil then return "null"
@@ -3673,7 +3692,7 @@
     if obj~items = 0 then return aPrefix || "{}"
 
     /* Try flow style for small, simple, nested mappings (not top-level) */
-    mergeSources = mergeSourceMap~at(obj)
+    mergeSources = self~writtenSources(mergeSourceMap~at(obj))
     if level > 0, aPrefix == "", mergeSources == .nil, -
        self~canFlowStyle(obj) then do
       flow = self~emitFlowMap(obj)
@@ -3748,9 +3767,11 @@
         /* Inline key (flow collection or scalar) */
         if keyChild~pos("0A"x) = 0 then
           mb~append(pad, "? ", keyChild, "0A"x)
+        else if self~isBlockChild(keyChild) then
+          mb~append(pad, "? ", keyChild)
         /* Block key — on next line */
         else
-          mb~append(pad, "?", "0A"x, keyChild)
+          mb~append(pad, "?", self~anchorPrefix(key), "0A"x, keyChild)
         /* Value */
         if child~pos("0A"x) = 0 then
           mb~append(pad, ": ", child, "0A"x)
@@ -3803,20 +3824,14 @@
       /* Block mapping child — compact notation: first key on same line as "- " */
       else if item~isA(.MapCollection) then do
         itemAnchor = self~anchorPrefix(item)
-        firstLine = ""
-        restLines = ""
-        nlPos = child~pos("0A"x)
-        if nlPos > 0 then do
-          firstLine = child~left(nlPos - 1)
-          restLines = child~substr(nlPos)
-        end
-        else firstLine = child
-        mb~append(pad, "- ", itemAnchor, firstLine, "0A"x)
-        if restLines \== "" then mb~append(restLines)
+        /* "- &a key: value" would anchor the key: the mapping goes below */
+        if itemAnchor \== "" then mb~append(pad, "-", itemAnchor, "0A"x, child)
+        /* The first line is indented as the others: "- " takes that place */
+        else mb~append(pad, "- ", child~substr(level + 3))
       end
       /* Block sequence child — nested on next line */
       else if item~isA(.OrderedCollection) then
-        mb~append(pad, "-", "0A"x, child)
+        mb~append(pad, "-", self~anchorPrefix(item), "0A"x, child)
       /* Block scalar (starts with | or >) — inline after "- " */
       else
         mb~append(pad, "- ", child)
@@ -3843,6 +3858,36 @@
   anchorName = emitted~at(obj)
   if anchorName \== .nil then return " &" || anchorName
   return ""
+
+/** Tests whether what was written for an object is a collection in block
+ *  style, which needs its anchor on the line before.
+ *
+ *  @param obj   the object
+ *  @param child what emitNode returned for it
+ *  @return .true if it is a block collection, .false otherwise
+ */
+::method isBlockCollection private
+  use strict arg obj, child
+  if \obj~isA(.MapCollection), \obj~isA(.OrderedCollection) then return .false
+  return child~pos("0A"x) > 0
+
+/** Returns the merge sources that can be written as "<<: *name": those whose
+ *  anchor is already in this document.  The keys of the others are written
+ *  as if they were the mapping's own.
+ *
+ *  @param sources the .Array of merge sources, or .nil
+ *  @return an .Array, or .nil if there is none
+ */
+::method writtenSources private
+  expose emitted
+  use strict arg sources
+  if sources == .nil then return .nil
+  written = .array~new
+  do src over sources
+    if emitted~hasIndex(src) then written~append(src)
+  end
+  if written~isEmpty then return .nil
+  return written
 
 /* Returns keys of a Table ordered so that anchor definitions come
    before aliases.  Keys whose values define an anchor (in anchorMap but
@@ -4066,19 +4111,13 @@
   use strict arg child
   fc = child~left(1)
   if fc == "|" | fc == ">" then return .true
-  /* Tag prefix: starts with "!" — check if the first line contains
-     a block scalar indicator after the tag. */
-  if fc == "!" then do
-    nlPos = child~pos("0A"x)
-    if nlPos = 0 then return .false
-    firstLine = child~left(nlPos - 1)~strip("T")
-    /* Find the space separating the tag from the rest */
-    spPos = firstLine~pos(" ")
-    if spPos > 0 then do
-      afterTag = firstLine~substr(spPos + 1)~strip("L")
-      atc = afterTag~left(1)
-      if atc == "|" | atc == ">" then return .true
-    end
+  /* A tag, alone or with a block scalar: what follows it is indented */
+  if fc == "!" then return child~pos("0A"x) > 0
+  /* An anchor and a block scalar, maybe with a tag */
+  if fc == "&" then do
+    parse var child . rest
+    fc = rest~left(1)
+    return fc == "|" | fc == ">" | fc == "!"
   end
   return .false
 
@@ -4333,8 +4372,9 @@
  *  @return a well-formed XML string
  */
 ::method emit
-  expose schema directivesMap
+  expose schema directivesMap emitted
   use strict arg obj
+  emitted~empty              /* each document has its own anchors */
   mb = .mutableBuffer~new
   mb~append('<?xml version="1.0" encoding="UTF-8"?>', "0A"x)
   if schema == "xsd" then
