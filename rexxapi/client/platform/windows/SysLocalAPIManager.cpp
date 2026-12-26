@@ -150,30 +150,37 @@ void SysLocalAPIManager::startServerProcess()
         lpszCurDir = NULL;
     }
 
-    if (!CreateProcess(lpszImageName, lpszCommandLine, lpsaProcess,
-                       lpsaThread, fInheritHandles, fdwCreate, lpvEnvironment,
-                       lpszCurDir, lpsiStartInfo, lppiProcInfo))
+    // Start the server using an install-location based command line.  With
+    // no install location, the path search below is the only attempt.
+    BOOL startedServer = FALSE;
+
+    if (installLocation != NULL)
+    {
+        startedServer = CreateProcess(lpszImageName, lpszCommandLine, lpsaProcess,
+                                      lpsaThread, fInheritHandles, fdwCreate, lpvEnvironment,
+                                      lpszCurDir, lpsiStartInfo, lppiProcInfo) != 0;
+    }
+
+    // If the install-location attempt failed, try once more with a bare
+    // command line that will search the process path.
+    if (!startedServer)
     {
         free(fullExeName);
-        // if no install location, we did this already
-        if (installLocation == NULL)
+        fullExeName = strdup(apiExeName);
+        if (fullExeName != NULL)
         {
-            // if we failed using the install location, we'll try again just using the path.
-            throw new ServiceException(API_FAILURE, "Unable to start API server");
-        }
-
-        // use the fall back command line that will search the path.
-        lpszCommandLine = strdup(apiExeName);
-        if (!CreateProcess(lpszImageName, lpszCommandLine, lpsaProcess,
-                           lpsaThread, fInheritHandles, fdwCreate, lpvEnvironment,
-                           lpszCurDir, lpsiStartInfo, lppiProcInfo))
-        {
-            free(fullExeName);
-            // if we failed using the install location, we'll try again just using the path.
-            throw new ServiceException(API_FAILURE, "Unable to start API server");
+            lpszCommandLine = fullExeName;
+            startedServer = CreateProcess(lpszImageName, lpszCommandLine, lpsaProcess,
+                                          lpsaThread, fInheritHandles, fdwCreate, lpvEnvironment,
+                                          lpszCurDir, lpsiStartInfo, lppiProcInfo) != 0;
         }
     }
+
     free(fullExeName);
+    if (!startedServer)
+    {
+        throw new ServiceException(API_FAILURE, "Unable to start API server");
+    }
 }
 
 
