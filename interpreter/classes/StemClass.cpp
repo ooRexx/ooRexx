@@ -1653,41 +1653,49 @@ bool StemClass::sort(RexxString *prefix, int order, int type, size_t _first, siz
     }
     size_t bounds = last - _first + 1;
 
-    // get an array item and protect it.  We need to have space for
-    // the the variable anchors, the variable values, and a working buffer for the merge. */
-    ArrayClass *array = new_array(bounds * 3);
-    ProtectedObject p1(array);
+    // first, collect the variables.  The count comes from the program, and a wrong one
+    // can ask for more storage than there is, so we start with a limited size.  The
+    // array will grow if there really are more items.
+    const size_t InitialSortItems = 1000000;
+    ArrayClass *elements = new_array(bounds < InitialSortItems ? bounds : InitialSortItems);
+    ProtectedObject p1(elements);
 
     size_t i;
-    size_t j;
-    for (j = 1, i = _first; i <= last; i++, j++)
+    for (i = _first; i <= last; i++)
     {
         CompoundVariableTail nextStem(prefix, (size_t)i);
         CompoundTableElement *next_element = findCompoundVariable(nextStem);
 
-        if (next_element == OREF_NULL)
+        if (next_element == OREF_NULL || next_element->getVariableValue() == OREF_NULL)
         {
             reportException(Error_Incorrect_call_stem_sparse_array, i);
             return false;
         }
+        elements->append(next_element);
+    }
 
-        RexxInternalObject *nextValue = next_element->getVariableValue();
+    // all of the items exist.  Now we need to have space for the variable values,
+    // and a working buffer for the merge.
+    ArrayClass *array = new_array(bounds * 2);
+    ProtectedObject p2(array);
+
+    for (i = 1; i <= bounds; i++)
+    {
+        // converting an earlier item to a string can run a method that drops this one
+        RexxInternalObject *nextValue = ((CompoundTableElement *)elements->get(i))->getVariableValue();
         if (nextValue == OREF_NULL)
         {
-            reportException(Error_Incorrect_call_stem_sparse_array, i);
+            reportException(Error_Incorrect_call_stem_sparse_array, _first + i - 1);
             return false;
         }
         // force this to a string value.
-        nextValue = nextValue->requestString();
-        // now anchor both in the sorting array
-        array->put(next_element, j);
-        array->put(nextValue, j + bounds);
+        array->put(nextValue->requestString(), i);
     }
 
     // the data to be sorted
-    RexxString **aData = (RexxString **)array->data(bounds + 1);
+    RexxString **aData = (RexxString **)array->data(1);
     // the merge sort work area
-    RexxString **working = (RexxString **)array->data((bounds * 2) + 1);
+    RexxString **working = (RexxString **)array->data(bounds + 1);
 
     {
         // we're releasing kernel access during the process.  The sort is being
@@ -1735,8 +1743,8 @@ bool StemClass::sort(RexxString *prefix, int order, int type, size_t _first, siz
     /* each variable back to its new value. */
     for (i = 1; i <= bounds; i++)
     {
-        CompoundTableElement *element = (CompoundTableElement *)array->get(i);
-        RexxObject *_value = (RexxObject *)array->get(i + bounds);
+        CompoundTableElement *element = (CompoundTableElement *)elements->get(i);
+        RexxObject *_value = (RexxObject *)array->get(i);
         element->set(_value);
     }
     return true;
