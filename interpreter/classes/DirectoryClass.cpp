@@ -197,6 +197,22 @@ void DirectoryClass::runMethod(MethodClass *method, RexxString *name, RexxObject
     // directory again (SUPPLIER, for example), and then there is no
     // message send in between to check the stack space
     ActivityManager::currentActivity.load()->checkStackSpace();
+#if defined(ORX_WASM)
+    // nor an activation, so checkStackSpace() does not ask about the host's
+    // native stack.  Asking is slow, so only do it every few levels of
+    // nesting: a method that does not run another one never asks (see
+    // LanguageParser::parseMessageSubterm()).
+    static thread_local size_t nesting = 0;
+    struct NestingGuard
+    {
+        NestingGuard()  { nesting++; }
+        ~NestingGuard() { nesting--; }
+    } guard;
+    if (nesting % 8 == 0)
+    {
+        ActivityManager::currentActivity.load()->checkNativeStack();
+    }
+#endif
     method->run(ActivityManager::currentActivity, this, name, arguments, count, result);
 }
 
