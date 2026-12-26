@@ -190,18 +190,32 @@ halted:
   if list~items == 0 then raise syntax 88.917 array("proxy", "must be .nil, a proxy's URL or an Array of them; found an empty Array")
   timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
   started = .DateTime~new
-  last = list~last
-  -- what is wrong in any of them, before connecting to the first
-  do i = 1 to last
-    if list[i] == .nil then iterate
+  -- what is wrong in any of them, before connecting to the first; those that
+  -- cannot give Network~proxyProtection's protection are passed over
+  use = .array~new; open = .nil
+  do i = 1 to list~last
+    if list[i] == .nil then do
+      use~append(.nil)
+      iterate
+    end
     do
       x = .ProxyRoute~new(list[i], host, port, .nil)
+      use~append(list[i])
     catch c = syntax
+      if notProtected(c) then do
+        open = c
+        iterate
+      end
       if c~code == 88.917, c~additional[1] == "proxy" then
         raise syntax 88.917 array("proxy", "item" i c~additional[2])
       raise syntax (c~code) additional (c~additional)
     end
   end
+  if use~items == 0 then do
+    if tls then raise syntax 48.4 additional (open~additional)
+    raise syntax 48.3 additional (open~additional)
+  end
+  list = use; last = use~items
   do i = 1 to last
     left = timeout
     if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
@@ -218,7 +232,7 @@ halted:
       if goOn then do
         if p == .nil then goOn = wordPos(c~additional[5], "SOCKET NAME") > 0
         else goOn = c~additional[1]~startsWith("no connection to the proxy:") | -
-                    c~additional[1]~startsWith("no TLS connection to the proxy:")
+                    c~additional[1]~startsWith("no TLS connection to the proxy:") | notProtected(c)
       end
       if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
       if \goOn then raise syntax (c~code) additional (c~additional)
@@ -798,10 +812,13 @@ halted:
 -- Kerberos is offered as for an HTTP proxy; if the proxy chooses it and it
 -- cannot begin here, again without it, on a new connection; and if the proxy
 -- does not take enciphered messages, again with messages that are only signed.
+-- Kerberos is SOCKS5's only protection: with Network~proxyProtection nothing
+-- else is offered, and nothing less taken.
 ::method askSocksProxy private
   signal on halt name halted
   use arg route
   kerberos = route~proxy~user \== .nil | .Network~proxyLogon \== "NONE"
+  protection = route~protection
   encipher = .true; troubles = ""
   loop
     why = self~askSocks(route, kerberos, encipher, troubles)
@@ -809,9 +826,13 @@ halted:
     if why == .nil then return .nil
     select case why[1]
       when .nil then do                      -- Kerberos cannot begin: why
+        if protection \== "NONE" then return .array~of(tooOpen(protection, "Kerberos cannot be used here:" why[2]), "EACCES", 0)
         kerberos = .false; troubles = "; Kerberos:" why[2]
       end
-      when .false then encipher = .false
+      when .false then do                    -- so that who cuts the connection gains nothing
+        if protection == "ENCIPHERED" then return .array~of(tooOpen(protection, "the proxy does not encipher"), "EPROTO", 0)
+        encipher = .false
+      end
       otherwise return why
     end
     why = self~proxyAgain(route)
@@ -827,8 +848,10 @@ halted:
   signal on halt name halted
   use arg route, kerberos, encipher, troubles
   user = route~proxy~user
+  protected = route~protection \== "NONE"
   methods = "00"x
-  withPassword = user \== .nil & .Network~proxyBasic
+  if protected then methods = ""
+  withPassword = user \== .nil & .Network~proxyBasic & \protected
   if withPassword then methods = "02"x || methods
   if kerberos then methods = "01"x || methods
   why = self~tellProxy(route, "05"x || methods~length~d2c || methods)
@@ -839,7 +862,7 @@ halted:
   if r[2]~left(1) \== "05"x then return other
   method = r[2]~right(1)
   select
-    when method == "00"x then nop
+    when method == "00"x, \protected then nop
     when method == "01"x, kerberos then do
       why = self~socksKerberos(route, encipher)
       if why \== .nil then return why
@@ -852,6 +875,8 @@ halted:
       if r[2]~right(1) \== "00"x then
         return .array~of("the proxy did not accept the user and the password" || troubles, "EACCES", r[2]~right(1)~c2d)
     end
+    when method == "FF"x, protected then
+      return .array~of(tooOpen(route~protection, "the proxy does not take Kerberos, which is SOCKS5's only protection"), "EACCES", 255)
     when method == "FF"x, user == .nil then return .array~of("the proxy asks for a user and a password" || troubles, "EACCES", 255)
     when method == "FF"x, \withPassword then
       return .array~of("the proxy asks for authentication, and SOCKS5 would send the password in clear, but Network~proxyBasic is .false" || troubles, "EACCES", 255)
@@ -945,6 +970,8 @@ halted:
   level = self~nLogonUnwrap(logon, a[2])
   if level \== "01"x & level \== "02"x then
     return .array~of("the proxy does not protect the connection as asked (Kerberos)", "EPROTO", 0)
+  if level == "01"x, route~protection == "ENCIPHERED" then
+    return .array~of(tooOpen("ENCIPHERED", "the proxy only signs"), "EPROTO", 0)
   self~nThroughMessages(logon, level == "02"x)
   proxySigned = .true
   return .nil
@@ -1631,7 +1658,6 @@ halted:
   expose closed st desc name linger
   use strict arg
   signal on halt name halted
-  lingering = .false
   sent = .true
   -- not behind a write under way in another activity: that write sends
   -- what was kept, and the close makes it end (its result says how)
@@ -1639,7 +1665,6 @@ halted:
   self~drainInput               -- after shutdownInput: unread bytes would reset
   failure = desc
   if sent, \closed, linger \== .nil then do
-    lingering = .true
     self~nShutdown                           -- what fails here, the wait reports
     r = self~nLingerWait(linger)
     loop while r[1] == "AGAIN"               -- see "HALT" in oosockets.cpp
@@ -1661,12 +1686,11 @@ halted:
   st = "UNKNOWN"; desc = "UNKNOWN:"
   if sent then return "READY:"
   raise notready description(name) additional(self) return (failure)
-halted:
-  if lingering then do                       -- only the wait is given up
-    self~nClose
-    closed = .true
-    st = "UNKNOWN"; desc = "UNKNOWN:"
-  end
+halted:                         -- closed all the same (Rony, 26/12/2026): what was still kept is lost
+  closed = .true
+  st = "UNKNOWN"; desc = "UNKNOWN:"
+  self~nClose
+  self~dropKept
   raise propagate
 
 /** abort: drops the connection at once (a TCP reset). What bufferOutput
@@ -8661,8 +8685,9 @@ halted:
 -- The class's own state: the limit of the lookups without a timeout of
 -- their own, and the name servers lookup asks, .nil the system's.
 ::method activate class
-  expose limit servers proxyDiscovery proxyBasic proxyLogon proxyService
+  expose limit servers proxyDiscovery proxyBasic proxyLogon proxyService proxyProtection
   limit = .nil; servers = .nil; proxyDiscovery = .true; proxyBasic = .true; proxyLogon = "KERBEROS"; proxyService = .nil
+  proxyProtection = "NONE"
 
 /** lookupTimeout (P21): the seconds a lookup of a name may take when it has
     no timeout of its own; .nil, the default: as long as the system's
@@ -9085,6 +9110,21 @@ halted:
       raise syntax 88.917 array("proxyService", "must be .nil or a service's name, of letters, digits, -, _ and .; found" urlVisible(value))
   end
   proxyService = value
+
+/** proxyProtection (class attribute): what viaProxy asks of the way to a
+    proxy: "NONE" (the default), nothing; "SIGNED", that nobody on it can
+    change what goes: SOCKS5 with Kerberos, or https://; "ENCIPHERED", that
+    nobody can read it either: SOCKS5 with Kerberos enciphered, or https://.
+    A proxy that gives less is not used, and nothing of the program's is sent
+    to it. A direct connection (.nil) has no such way. (Rony, 26/12/2026.) */
+::attribute proxyProtection get class unguarded
+::attribute proxyProtection set class unguarded
+  expose proxyProtection
+  use strict arg value
+  v = value~string~upper
+  if wordPos(v, "NONE SIGNED ENCIPHERED") == 0 | v~words \== 1 then
+    raise syntax 88.916 array("proxyProtection", '"NONE", "SIGNED", "ENCIPHERED"', value)
+  proxyProtection = v
 
 /** proxyDiscovery (class attribute): .true (the default), proxyFor lets the
     system ask the network which proxy to use, where the system's settings say
@@ -9551,10 +9591,11 @@ halted:
 ::attribute port get
 ::attribute address get                      -- the host as the proxy gets it
 ::attribute options get                      -- the TLSOptions for an https:// proxy, or .nil
+::attribute protection get                   -- Network~proxyProtection, as it was when this began
 ::attribute command get                      -- "CONNECT"; "BIND": then host is the only one that may connect, "" anyone; or "UDP", host a DTLSSocket's
 
 ::method init
-  expose proxy password host port address timeout started options command
+  expose proxy password host port address timeout started options command protection
   signal on halt name halted
   use arg proxy, host, port, timeout, code = 48.3, options = .nil, command = "CONNECT"
   started = .DateTime~new
@@ -9586,12 +9627,14 @@ halted:
     else if proxy~user == "" | proxy~user~length > 255 | password == "" | password~length > 255 then
       raise syntax 88.917 array("proxy", "must have a user and a password of 1 to 255 bytes, or none; found" urlShown(text))
   end
+  protection = .Network~proxyProtection
   who = "host"
   if bind then who = "peer"
   if command \== "CONNECT", host == .nil then do   -- anyone may connect; or a UDPSocket's
     host = ""; port = 0
     timeout = checkTimeout(timeout, "viaProxy", "connectTimeout")
     address = "0.0.0.0"
+    self~protects(code)
     return
   end
   if host~isA(.Collection) then
@@ -9614,6 +9657,7 @@ halted:
   address = host
   if proxy~scheme~left(6) == "socks4", ipv6Bytes(host) \== .nil then
     raise syntax 88.917 array(who, "must be an IPv4 address or a name, since a SOCKS4 proxy knows no other; found" host)
+  self~protects(code)                        -- before a name is looked up
   if proxy~scheme == "socks4", ipv4Bytes(host) == .nil then do
     -- the name is looked up here, and only IPv4 can be sent
     do
@@ -9647,6 +9691,23 @@ halted:
 halted:
   raise propagate
 
+-- Raises code if it is known already, without connecting, that the proxy does
+-- not give the protection asked for (Network~proxyProtection).
+::method protects private
+  expose proxy protection
+  signal on halt name halted
+  use arg code
+  if protection == "NONE" then return
+  select
+    when proxy~scheme == "http" | proxy~scheme~left(6) == "socks4" then why = proxy~scheme":// has none"
+    when proxy~scheme~left(6) == "socks5", proxy~user == .nil, .Network~proxyLogon == "NONE" then
+      why = 'without a user, and with Network~proxyLogon "NONE", SOCKS5 has none'
+    otherwise return
+  end
+  raise syntax (code) additional (failureItems(tooOpen(protection, why) "(" || hostAndPort(proxy~host, proxy~port)")", "EACCES", 0, "", "PROXY"))
+halted:
+  raise propagate
+
 -- BIND: whether who connected is the one asked for, as far as can be told: the
 -- proxy sees to it, and here only an address that was sent to it is compared.
 ::method mayConnect
@@ -9670,6 +9731,23 @@ halted:
   expose timeout started
   if timeout == .nil then return .nil
   return timeout - (.DateTime~new - started)~totalSeconds
+
+-- Why a proxy cannot be used with Network~proxyProtection's protection, and
+-- whether that is what a condition says.
+::routine tooOpen
+  signal on halt name halted
+  use arg protection, why
+  return "the way to the proxy is not protected as asked (Network~proxyProtection" protection"):" why
+halted:
+  raise propagate
+
+::routine notProtected
+  signal on halt name halted
+  use arg c
+  if c~code~left(3) \== "48." then return .false
+  return c~additional[1]~startsWith("the way to the proxy is not protected as asked")
+halted:
+  raise propagate
 
 ::routine socksVersion
   signal on halt name halted
@@ -9697,7 +9775,7 @@ halted:
   if many then list = proxy
   else list = .array~of(proxy)
   if many, list~items == 0 then raise syntax 88.917 array("proxy", "must be .nil, a proxy's URL or an Array of them; found an empty Array")
-  use = .array~new
+  use = .array~new; open = .nil
   do i = 1 to list~last
     p = list[i]
     if p == .nil then do
@@ -9708,12 +9786,17 @@ halted:
     do
       x = .ProxyRoute~new(p, .nil, 0, .nil, code, .nil, command)
     catch c = syntax
+      if many, notProtected(c) then do       -- passed over
+        open = c
+        iterate
+      end
       if many, c~code == 88.917, c~additional[1] == "proxy" then
         raise syntax 88.917 array("proxy", "item" i c~additional[2])
       raise syntax (c~code) additional (c~additional)
     end
     use~append(p)
   end
+  if use~items == 0, open \== .nil then raise syntax (code) additional (open~additional)
   if use~items == 0 then raise syntax 88.917 array("proxy", none)
   return use
 halted:
@@ -9727,6 +9810,7 @@ halted:
   if p == .nil then return .false
   if c~code~left(3) \== "48." then return .false
   if c~additional[1]~startsWith("no connection to the proxy:") then return .true
+  if notProtected(c) then return .true
   return c~additional[2] == "EOPNOTSUPP" & c~additional[5] == "PROXY"
 halted:
   raise propagate
