@@ -382,6 +382,7 @@ struct Arrival
 };
 
 class RawCapture;
+struct UdpRelay;
 
 struct Sock : PeerCheck
 {
@@ -407,7 +408,9 @@ struct Sock : PeerCheck
     int ioError = 0;             // the last socket error the BIO met
     std::atomic<bool> closing{false};  // close has started (UDP: a recv it
                                        // wakes must not read as a datagram)
+    bool through = false;        // TCPServerSocket behind a proxy: it has no socket of its own
     bool connected = false;      // UDP: connect was made
+    UdpRelay *relay = nullptr;   // UDP: through a SOCKS5 proxy (see "Datagrams through a SOCKS5 proxy")
     // TCPServerSocket~receiveBufferSize and sendBufferSize, as set (0: not set):
     // for the sockets it accepts (macOS does not pass the listener's on).
     std::atomic<int> rcvSize{0};
@@ -1589,6 +1592,7 @@ static void removeUnixFile(Sock *s);
 static void outerGoodbye(Sock *s);
 static void outerClosed(Sock *s);
 
+static void relayClose(UdpRelay *r);
 static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
 {
     if (s == nullptr)
@@ -1597,6 +1601,7 @@ static void closeSock(Sock *s, CloseMode mode = CLOSE_NORMAL)
     }
     s->closing = true;
     std::lock_guard<std::mutex> guard(s->mu);
+    relayClose(s->relay);            // the association ends with its connection to the proxy
     struct UnixFile                  // a UnixServerSocket's file goes when its socket has
     {
         Sock *s;
@@ -10952,7 +10957,7 @@ RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings
 {
     TlsSettings t = tlsSettings(context, settings);
     Sock *s = (Sock *)cself;
-    if (s == nullptr || s->fd == BAD_SOCKET)
+    if (s == nullptr || (s->fd == BAD_SOCKET && !s->through))
     {
         return closedResult(context);
     }
@@ -11294,7 +11299,7 @@ static void proxyLogonThread(ProxyLogonPtr p, std::string token)
 
 // nLogonStart(kind, host, user, domain, password, certificate, service): what
 // the steps need, a Pointer for them and for nLogonEnd. kind: "NEGOTIATE",
-// "NTLM" or "SOCKS" (Kerberos for SOCKS5); host, the proxy's; service, its
+// "NTLM", "SOCKS" (Kerberos for SOCKS5) or "SOCKSUDP" (for its datagrams too); host, the proxy's; service, its
 // name for Kerberos; user .nil: the one who is logged on;
 // certificate, an https:// proxy's (DER), or "". .nil without random numbers.
 RexxMethod7(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, RexxObjectPtr, user, RexxStringObject, domain,
@@ -11302,7 +11307,8 @@ RexxMethod7(RexxObjectPtr, proxy_logon_start, CSTRING, kind, CSTRING, host, Rexx
 {
     proxyauth::Settings s;
     s.ntlm = strcmp(kind, "NTLM") == 0;
-    s.messages = strcmp(kind, "SOCKS") == 0;
+    s.datagrams = strcmp(kind, "SOCKSUDP") == 0;
+    s.messages = s.datagrams || strcmp(kind, "SOCKS") == 0;
     s.service = service;
     s.host = host;
     s.loggedOn = user == context->Nil();
@@ -14479,9 +14485,11 @@ RexxMethod1(RexxObjectPtr, sock_close, CSELF, cself)
 }
 
 // Closes a Sock and frees it.
+static void relayFree(UdpRelay *r);
 static void freeSock(Sock *s)
 {
     closeSock(s);
+    relayFree(s->relay);
     if (s->ssl != nullptr)
     {
         SSL_free(s->ssl);
@@ -14512,6 +14520,8 @@ RexxMethod1(RexxObjectPtr, sock_free, CSELF, cself)
     }
     return NULLOBJECT;
 }
+
+static RexxArrayObject relayPeer(RexxMethodContext *context, UdpRelay *r);
 
 // nAddress(which): "R" the peer's, "L" ours. Returns an array (address,
 // port), or an error result.
@@ -14547,6 +14557,10 @@ RexxMethod2(RexxArrayObject, sock_address, CSELF, cself, CSTRING, which)
             context->ArrayAppendString(all, host.c_str(), host.size());
         }
         return statusResult(context, "OK", all);
+    }
+    if (s->relay != nullptr && (which[0] == 'R' || which[0] == 'r'))
+    {
+        return relayPeer(context, s->relay);
     }
     struct sockaddr_storage ss;
     memset(&ss, 0, sizeof(ss));          // a Unix domain socket's path may be left out
@@ -15182,6 +15196,65 @@ RexxMethod4(RexxArrayObject, server_listen, CSTRING, port, CSTRING, address, int
     return listenOnEvery(context, found->found, atoi(port), backlog);
 }
 
+// A TLSServerSocket's s: the connection c gets its TLS, whose handshake happens
+// on the first read or write, in whatever activity serves this client. A
+// TCPServerSocket's: nothing.
+static void serveTls(Sock *s, Sock *c)
+{
+    SSL_CTX *ctx;
+#ifdef _WIN32
+    std::shared_ptr<SchCred> cred;
+#endif
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        ctx = s->ctx;
+        if (ctx != nullptr)
+        {
+            SSL_CTX_up_ref(ctx);
+        }
+#ifdef _WIN32
+        cred = s->schCred;
+#endif
+    }
+#ifdef _WIN32
+    if (cred)
+    {
+        std::lock_guard<std::mutex> guard(c->mu);
+        c->sch = schServer(cred);
+        c->peerIsClient = true;
+    }
+#endif
+    if (ctx != nullptr && attachSsl(c, ctx, true))
+    {
+        SSL_set_accept_state(c->ssl);
+    }
+}
+
+// nThrough: the CSELF of a server socket behind a proxy, which has no socket of
+// its own (its connection to the proxy is a TCPSocket): for its TLS.
+RexxMethod0(RexxObjectPtr, server_through)
+{
+    Sock *s = new Sock(BAD_SOCKET);
+    s->through = true;
+    setCself(context, s);
+    return NULLOBJECT;
+}
+
+// nServeTLS(socket): the TLSSocket that is a proxy's connection, now with a
+// client, gets this server's TLS (serveTls).
+RexxMethod2(RexxArrayObject, server_serve_tls, CSELF, cself, RexxObjectPtr, socket)
+{
+    Sock *s = (Sock *)cself;
+    Sock *c = (Sock *)context->ObjectToCSelf(socket);
+    if (s == nullptr || c == nullptr || c->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    setBlocking(c->fd, false);
+    serveTls(s, c);
+    return statusResult(context, "OK");
+}
+
 // nAccept(timeout): "OK" and a .Pointer for TCPSocket's nAdopt, or
 // "TIMEOUT", or "AGAIN" and the seconds left, or an error.
 RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
@@ -15247,33 +15320,7 @@ RexxMethod2(RexxArrayObject, server_accept, CSELF, cself, double, timeout)
             }
             Sock *c = new Sock(fd);
             rememberPeer(c);           // a UnixServerSocket's client (macOS)
-            SSL_CTX *ctx;
-            {
-                std::lock_guard<std::mutex> guard(s->mu);
-                ctx = s->ctx;
-                if (ctx != nullptr)
-                {
-                    SSL_CTX_up_ref(ctx);
-                }
-#ifdef _WIN32
-                if (s->schCred)
-                {
-                    // TLSServerSocket with Schannel: the handshake happens
-                    // on the first read or write, as below.
-                    c->sch = schServer(s->schCred);
-                    c->peerIsClient = true;
-                }
-#endif
-            }
-            if (ctx != nullptr)
-            {
-                // TLSServerSocket: the handshake happens on the first read
-                // or write, in whatever activity serves this client.
-                if (attachSsl(c, ctx, true))
-                {
-                    SSL_set_accept_state(c->ssl);
-                }
-            }
+            serveTls(s, c);
             return statusResult(context, "OK", context->NewPointer(c));
         }
         if (interrupted(e))
@@ -16309,6 +16356,605 @@ static RexxArrayObject datagramTarget(RexxMethodContext *context, Sock *s, const
     return nullptr;
 }
 
+/*----------------------------------------------------------------------------*/
+/* Datagrams through a SOCKS5 proxy (UDP ASSOCIATE, RFC 1928)                 */
+/*                                                                            */
+/* The proxy gives an address and a port of its own, its relay. A datagram is */
+/* sent there after a header with where it is to go; those that come back     */
+/* have one with where they come from. The UDP socket is connected to the     */
+/* relay, so that the system takes the proxy's datagrams only. All of it      */
+/* lasts as long as the TCP connection on which it was asked for (control),   */
+/* which is kept, and watched: nothing more comes on it but its end. With     */
+/* Kerberos (RFC 1961) each datagram, header and all, is one of its messages. */
+/*                                                                            */
+/* What the socket has is taken from it, read, and dropped or kept (kept): a  */
+/* peek, available and select look at what is kept. A datagram of Kerberos'   */
+/* could not be read twice.                                                   */
+/*----------------------------------------------------------------------------*/
+
+struct UdpRelay
+{
+    sock_t fd = BAD_SOCKET;              // the UDP socket, until a Sock or a DtlsEndpoint has it
+    Sock *control = nullptr;             // the connection to the proxy
+    bool here = false;                   // socks5: names are looked up here, not by the proxy
+    bool dtls = false;                   // a DTLSSocket's: the handshake says who the peer is
+    std::atomic<bool> ended{false};      // the proxy has closed control
+    // What follows, under mu
+    std::mutex mu;
+    int error = 0;                       // an error of the socket, not told yet
+    struct Kept { std::string from, data; };
+    std::deque<Kept> kept;
+    // connect's peer, all as in a header: 1, 4 bytes or 4, 16 bytes or 3, a
+    // length and a name; and the port. A name's address is not known until an
+    // answer brings it (settled).
+    std::string peer;                    // "": not connected
+    std::string name;                    // the name, while peer is one or was
+    bool sent = false;                   // something has gone to peer
+};
+
+static void relayClose(UdpRelay *r)
+{
+    if (r != nullptr)
+    {
+        closeSock(r->control);
+    }
+}
+
+static void relayFree(UdpRelay *r)
+{
+    if (r != nullptr)
+    {
+        if (r->fd != BAD_SOCKET)
+        {
+            closesock(r->fd);
+        }
+        freeSock(r->control);
+        delete r;
+    }
+}
+
+// The bytes a header's address takes, its kind included, without the port; 0,
+// it is none.
+static size_t relayAddressSize(const char *p, size_t n)
+{
+    size_t size = n == 0 ? 0 : p[0] == 1 ? 5 : p[0] == 4 ? 17 : p[0] == 3 && n > 1 && p[1] != 0 ? 2 + (size_t)(unsigned char)p[1] : 0;
+    return size + 2 <= n ? size : 0;
+}
+
+// A header's address and port, from bytes of 4 or 16; IPv4 written as IPv6 is IPv4.
+static std::string relayAddress(const void *bytes, size_t n, int port)
+{
+    static const unsigned char mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+    const char *b = (const char *)bytes;
+    if (n == 16 && memcmp(b, mapped, 12) == 0)
+    {
+        b += 12;
+        n = 4;
+    }
+    std::string a(1, n == 4 ? '\1' : '\4');
+    a.append(b, n);
+    a.push_back((char)(port >> 8));
+    a.push_back((char)(port & 255));
+    return a;
+}
+
+// ... as text.
+static void relayText(const std::string &a, std::string &host, int &port)
+{
+    host.clear();
+    port = 0;
+    if (a.size() < 4)
+    {
+        return;
+    }
+    port = (unsigned char)a[a.size() - 2] << 8 | (unsigned char)a[a.size() - 1];
+    char buf[INET6_ADDRSTRLEN] = "";
+    if (a[0] == 3)
+    {
+        host = a.substr(2, a.size() - 4);
+    }
+    else if (inet_ntop(a[0] == 1 ? AF_INET : AF_INET6, (void *)(a.data() + 1), buf, sizeof(buf)) != nullptr)
+    {
+        host = buf;
+    }
+}
+
+static bool sameName(const std::string &a, const std::string &b)
+{
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y)
+           { return tolower((unsigned char)x) == tolower((unsigned char)y); });
+}
+
+// Whether the proxy has closed the connection that the association lives on.
+// What it may say there is of no use, and dropped.
+static bool relayEnded(UdpRelay *r)
+{
+    if (r->ended)
+    {
+        return true;
+    }
+    std::lock_guard<std::mutex> guard(r->control->mu);
+    char junk[1024];
+    for (int i = 0; i < 64; i++)
+    {
+        long n = r->control->fd == BAD_SOCKET ? 0 : (long)recv(r->control->fd, junk, sizeof(junk), 0);
+        if (n > 0)
+        {
+            continue;
+        }
+        if (n < 0 && interrupted(lastError()))
+        {
+            continue;
+        }
+        if (n == 0 || !wouldBlock(lastError()))
+        {
+            r->ended = true;
+        }
+        break;
+    }
+    return r->ended;
+}
+
+// The error of a relay: 0, the proxy has ended the association; else the
+// socket's, whose other end is the proxy.
+static RexxArrayObject relayError(RexxMethodContext *context, int e)
+{
+    if (e == 0)
+    {
+        return errorArray(context, "the proxy has closed the connection, and its datagrams end with it", "EOF", 0, "", "PROXY");
+    }
+#ifdef _WIN32
+    if (e == WSAECONNRESET)
+    {
+        e = WSAECONNREFUSED;             // the "port unreachable" that Linux and macOS call so
+    }
+#endif
+    return errorArray(context, "the proxy does not take the datagrams: " + errorText(e), errInfo(e).name, e, systemText(e), "PROXY");
+}
+
+// A datagram for the proxy: to, as in a header, and data. 1; 0, it would be too
+// long; -1, Kerberos cannot make it.
+static int relayWrap(UdpRelay *r, const std::string &to, const char *data, size_t size, std::string &out)
+{
+    out.assign("\0\0\0", 3);
+    out += to;
+    if (size > 65507 - out.size())
+    {
+        return 0;
+    }
+    out.append(data, size);
+    Sock *o = r->control->outer;
+    if (o == nullptr || o->messages == nullptr)
+    {
+        return 1;
+    }
+    std::string made;
+    {
+        std::lock_guard<std::mutex> guard(o->mu);
+        Kerberized *k = o->messages;
+        if (out.size() > k->longest)
+        {
+            return 0;
+        }
+        if (!k->logon->logon.wrap(out.data(), out.size(), k->encipher, made))
+        {
+            return -1;
+        }
+    }
+    if (made.size() > 65507 - 4)
+    {
+        return 0;
+    }
+    out.assign("\1\3", 2);
+    out.push_back((char)(made.size() >> 8));
+    out.push_back((char)(made.size() & 255));
+    out += made;
+    return 1;
+}
+
+// One of the proxy's: false, it is none, or a fragment (SOCKS5's own: RFC 1928
+// lets us drop them).
+static bool relayUnwrap(UdpRelay *r, const char *p, size_t n, std::string &from, std::string &data)
+{
+    std::string plain;
+    Sock *o = r->control->outer;
+    if (o != nullptr && o->messages != nullptr)
+    {
+        if (n <= 4 || p[0] != 1 || p[1] != 3 || ((size_t)(unsigned char)p[2] << 8 | (unsigned char)p[3]) != n - 4)
+        {
+            return false;
+        }
+        bool enciphered = false;
+        std::lock_guard<std::mutex> guard(o->mu);
+        if (!o->messages->logon->logon.unwrap(std::string(p + 4, n - 4), plain, enciphered) || (o->messages->encipher && !enciphered))
+        {
+            return false;
+        }
+        p = plain.data();
+        n = plain.size();
+    }
+    if (n < 4 || p[2] != 0)
+    {
+        return false;
+    }
+    size_t size = relayAddressSize(p + 3, n - 3);
+    if (size == 0)
+    {
+        return false;
+    }
+    from.assign(p + 3, size + 2);
+    if (from[0] == 4)
+    {
+        from = relayAddress(from.data() + 1, 16, (unsigned char)from[17] << 8 | (unsigned char)from[18]);
+    }
+    data.assign(p + 3 + size + 2, n - 3 - size - 2);
+    return true;
+}
+
+// Whether a datagram from there is the peer's (under mu). A name that the proxy
+// looks up has no address yet: any on the peer's port will do, once something
+// has been sent there; for UDP, the first one settles it (Rony, 25/12/2026).
+static bool relayFrom(UdpRelay *r, const std::string &from)
+{
+    if (r->peer.empty())
+    {
+        return true;
+    }
+    if (r->peer[0] == 3 && !r->sent)
+    {
+        return false;
+    }
+    if (from == r->peer)
+    {
+        return true;
+    }
+    if (from.compare(from.size() - 2, 2, r->peer, r->peer.size() - 2, 2) != 0)
+    {
+        return false;
+    }
+    if (from[0] == 3)
+    {
+        return !r->name.empty() && sameName(from.substr(2, from.size() - 4), r->name);
+    }
+    if (r->peer[0] != 3)
+    {
+        return false;
+    }
+    if (!r->dtls)
+    {
+        r->peer = from;
+    }
+    return true;
+}
+
+// The next datagram for the program, in kept (under mu): 1, there is one; 0,
+// nothing more has arrived; 2, only others' so far; -1, an error, in error.
+static int relayFill(UdpRelay *r, sock_t fd)
+{
+    if (!r->kept.empty())
+    {
+        return 1;
+    }
+    if (r->error != 0)
+    {
+        return -1;
+    }
+    std::vector<char> buf(65536);
+    for (int i = 0; i < 64; i++)
+    {
+        long n = (long)recv(fd, buf.data(), (int)buf.size(), 0);
+        if (n < 0)
+        {
+            int e = lastError();
+            if (interrupted(e))
+            {
+                continue;
+            }
+            if (wouldBlock(e))
+            {
+                return 0;
+            }
+            r->error = e;
+            return -1;
+        }
+        UdpRelay::Kept k;
+        if (relayUnwrap(r, buf.data(), (size_t)n, k.from, k.data) && relayFrom(r, k.from))
+        {
+            r->kept.push_back(k);
+            return 1;
+        }
+    }
+    return 2;
+}
+
+// select: whether receive would not wait.
+static bool relayReady(Sock *s)
+{
+    UdpRelay *r = s->relay;
+    bool ended = relayEnded(r);              // first: what came before the end is given
+    std::lock_guard<std::mutex> guard(r->mu);
+    int f = relayFill(r, s->fd);
+    return f == 1 || f == -1 || (f == 0 && ended);
+}
+
+// UDPSocket's receive and peek (udpReceive says what they return).
+static RexxArrayObject relayReceive(RexxMethodContext *context, Sock *s, double timeout, bool peek)
+{
+    UdpRelay *r = s->relay;
+    bool hasDeadline = timeout >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0), sliceEnd = sliceFromNow();
+    for (;;)
+    {
+        bool ended = relayEnded(r);
+        UdpRelay::Kept k;
+        int f, e = 0;
+        {
+            std::lock_guard<std::mutex> guard(r->mu);
+            f = relayFill(r, s->fd);
+            if (f == 1)
+            {
+                k = r->kept.front();
+                if (!peek)
+                {
+                    r->kept.pop_front();
+                }
+            }
+            else if (f == -1)
+            {
+                e = r->error;
+                if (!peek)
+                {
+                    r->error = 0;
+                }
+            }
+        }
+        if (s->closing)
+        {
+            return closedResult(context);
+        }
+        if (f == 1)
+        {
+            std::string host, local;
+            int port = 0, localPort = 0;
+            relayText(k.from, host, port);
+            struct sockaddr_storage me;
+            socklen_type meLen = sizeof(me);
+            memset(&me, 0, sizeof(me));
+            if (getsockname(s->fd, (struct sockaddr *)&me, &meLen) == 0)
+            {
+                addressText((struct sockaddr *)&me, local, localPort);
+            }
+            RexxArrayObject a = statusResult(context, "OK", context->NewString(k.data.data(), k.data.size()));
+            context->ArrayAppendString(a, host.c_str(), host.size());
+            context->ArrayAppend(a, context->WholeNumber(port));
+            context->ArrayAppendString(a, local.c_str(), local.size());
+            return a;
+        }
+        if (f == -1)
+        {
+            return relayError(context, ended || relayEnded(r) ? 0 : e);
+        }
+        if (f == 0 && ended)
+        {
+            return relayError(context, 0);
+        }
+        int w = 1, err = 0;
+        if (f == 0)
+        {
+            std::vector<sock_t> fds = {s->fd, r->control->fd};
+            w = waitSliceAll(fds, POLLIN, hasDeadline, deadline, &err);
+        }
+        if (s->closing)
+        {
+            return closedResult(context);
+        }
+        if (w == 0 || (f == 2 && hasDeadline && msLeft(hasDeadline, deadline) <= 0))
+        {
+            return statusResult(context, "TIMEOUT");
+        }
+        if (w == 2 || (w == 1 && Clock::now() >= sliceEnd))
+        {
+            return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+        }
+        if (w < 0)
+        {
+            return errorResult(context, err);
+        }
+    }
+}
+
+// Where to send to, as in a header: an address; a name, for the proxy to look
+// up, or looked up here, IPv4 first (many proxies have no IPv6). As
+// datagramTarget.
+static RexxArrayObject relayTarget(RexxMethodContext *context, UdpRelay *r, const char *host, const char *port,
+                                   double left, std::string &to)
+{
+    int number = atoi(port);
+    unsigned char b[16];
+    if (inet_pton(AF_INET, host, b) == 1)
+    {
+        to = relayAddress(b, 4, number);
+        return nullptr;
+    }
+    if (inet_pton(AF_INET6, host, b) == 1)
+    {
+        to = relayAddress(b, 16, number);
+        return nullptr;
+    }
+    if (!r->here)
+    {
+        size_t n = strlen(host);         // 1 to 255: oosockets.cls sees to it
+        to = std::string("\3") + (char)n + host + (char)(number >> 8) + (char)(number & 255);
+        return nullptr;
+    }
+    bool hasDeadline = left >= 0;
+    Clock::time_point deadline = deadlineFrom(hasDeadline ? left : 0);
+    std::shared_ptr<Lookup> list;
+    int step = lookupStep(addressQuestion(host, port, SOCK_DGRAM, IPPROTO_UDP, 0), true, hasDeadline, deadline, list);
+    if (step != 1)
+    {
+        return lookupWaits(context, step, hasDeadline, deadline);
+    }
+    if (list->rc != 0 || list->found.empty())
+    {
+        return gaiErrorResult(context, list->rc != 0 ? list->rc : EAI_NONAME);
+    }
+    const Found *pick = &list->found[0];
+    for (const Found &f : list->found)
+    {
+        pick = pick->family != AF_INET && f.family == AF_INET ? &f : pick;
+    }
+    to = pick->family == AF_INET ? relayAddress(&((const struct sockaddr_in *)&pick->addr)->sin_addr, 4, number)
+                                 : relayAddress(&((const struct sockaddr_in6 *)&pick->addr)->sin6_addr, 16, number);
+    return nullptr;
+}
+
+// connect (to "": disconnect). What was kept of others' goes.
+static void relayConnect(UdpRelay *r, const std::string &to)
+{
+    std::lock_guard<std::mutex> guard(r->mu);
+    r->peer = to;
+    r->name = !to.empty() && to[0] == 3 ? to.substr(2, to.size() - 4) : "";
+    r->sent = false;
+    std::deque<UdpRelay::Kept> all;
+    all.swap(r->kept);
+    for (const UdpRelay::Kept &k : all)
+    {
+        if (relayFrom(r, k.from))
+        {
+            r->kept.push_back(k);
+        }
+    }
+}
+
+// The datagram that UDPSocket's send sends to the proxy; host "": to the peer.
+// Else what send returns.
+static RexxArrayObject relayMessage(RexxMethodContext *context, Sock *s, const char *data, size_t size,
+                                    const char *host, const char *port, double left, std::string &out)
+{
+    UdpRelay *r = s->relay;
+    std::string to;
+    if (host[0] != '\0')
+    {
+        RexxArrayObject bad = relayTarget(context, r, host, port, left, to);
+        if (bad != nullptr)
+        {
+            return bad;
+        }
+    }
+    if (relayEnded(r))
+    {
+        return s->closing ? closedResult(context) : relayError(context, 0);
+    }
+    if (to.empty())
+    {
+        std::lock_guard<std::mutex> guard(r->mu);
+        to = r->peer;
+        r->sent = true;
+    }
+    int made = relayWrap(r, to, data, size, out);
+#ifdef _WIN32
+    const int tooLong = WSAEMSGSIZE;
+#else
+    const int tooLong = EMSGSIZE;
+#endif
+    return made == 1 ? nullptr : errorResult(context, made == 0 ? tooLong : wireCut());
+}
+
+// nAddress("R"): the peer, as far as it is known: a name's address, once an
+// answer has brought it ("" until then).
+// named: its name, then (a Datagram has what the proxy says).
+static void relayPeerText(UdpRelay *r, std::string &host, int &port, bool named = false)
+{
+    std::lock_guard<std::mutex> guard(r->mu);
+    relayText(r->peer, host, port);
+    if (r->peer.empty() || (r->peer[0] == 3 && !named))
+    {
+        host.clear();
+    }
+}
+
+static RexxArrayObject relayPeer(RexxMethodContext *context, UdpRelay *r)
+{
+    std::string host;
+    int port = 0;
+    relayPeerText(r, host, port);
+    RexxArrayObject a = statusResult(context, "OK", context->String(host.c_str(), host.size()));
+    context->ArrayAppend(a, context->WholeNumber(port));
+    return a;
+}
+
+// nRelay(address, port, here, peer, peerPort): TCPSocket's, that has asked for
+// an association: "OK" and a Pointer with it, and with its UDP socket, connected
+// to the relay at address and port; or an error. The TCPSocket has no
+// connection any more: the association has. peer, a DTLSSocket's host ("":
+// none): a name for the proxy to look up, or an address.
+RexxMethod6(RexxArrayObject, socket_relay, CSELF, cself, CSTRING, address, CSTRING, port, logical_t, here,
+            CSTRING, peer, CSTRING, peerPort)
+{
+    Sock *s = (Sock *)cself;
+    if (s == nullptr || s->fd == BAD_SOCKET)
+    {
+        return closedResult(context);
+    }
+    std::shared_ptr<Lookup> list;            // an address, as text: no waiting
+    if (lookupStep(addressQuestion(address, port, SOCK_DGRAM, IPPROTO_UDP, AI_NUMERICHOST), true, false, Clock::now(), list) != 1
+        || list->rc != 0 || list->found.empty())
+    {
+        return errorArray(context, "the proxy did not say where it takes the datagrams", "EPROTO", 0, "", "PROXY");
+    }
+    const Found &at = list->found[0];
+    sock_t fd = socket(at.family, SOCK_DGRAM, IPPROTO_UDP);
+    int e = fd == BAD_SOCKET ? lastError() : 0;
+    if (e == 0)
+    {
+        prepareSocket(fd);
+        e = connect(fd, (const struct sockaddr *)&at.addr, at.len) != 0 ? lastError() : connectedToItself(fd) ? refusedError() : 0;
+    }
+    if (e != 0)
+    {
+        if (fd != BAD_SOCKET)
+        {
+            closesock(fd);
+        }
+        return relayError(context, e);
+    }
+    datagramBuffers(fd);
+    connReset(fd, true);
+    setBlocking(fd, false);
+    setBlocking(s->fd, false);
+    UdpRelay *r = new UdpRelay;
+    r->fd = fd;
+    r->control = s;
+    r->here = here != 0;
+    if (peer[0] != '\0')
+    {
+        std::string to;
+        r->here = false;                     // looked up already, if it was to be
+        relayTarget(context, r, peer, peerPort, 0, to);
+        r->dtls = true;
+        relayConnect(r, to);
+        r->sent = true;
+    }
+    context->SetObjectVariable("CSELF", context->NewPointer(nullptr));
+    return statusResult(context, "OK", context->NewPointer(r));
+}
+
+// nAdoptRelay(relay): what nRelay has returned: a UDPSocket's, from now on.
+RexxMethod1(RexxArrayObject, udp_adopt_relay, RexxArrayObject, relay)
+{
+    if (context->ArrayItems(relay) != 2)
+    {
+        return relay;                        // the error
+    }
+    UdpRelay *r = (UdpRelay *)context->PointerValue((RexxPointerObject)context->ArrayAt(relay, 2));
+    Sock *s = new Sock(r->fd);
+    r->fd = BAD_SOCKET;
+    s->relay = r;
+    setCself(context, s);
+    return statusResult(context, "OK");
+}
+
 // nConnect(host, port): from now on, send goes there and only its
 // datagrams are received.
 static void noteBound(Sock *s, sock_t fd);
@@ -16364,6 +17010,17 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
     if (s == nullptr || s->fd == BAD_SOCKET)
     {
         return closedResult(context);
+    }
+    if (s->relay != nullptr)
+    {
+        std::string peer;
+        RexxArrayObject no = relayTarget(context, s->relay, host, port, left, peer);
+        if (no != nullptr)
+        {
+            return no;
+        }
+        relayConnect(s->relay, peer);
+        return statusResult(context, "OK");
     }
     struct sockaddr_storage to;
     socklen_type toLen = 0;
@@ -16560,6 +17217,11 @@ RexxMethod1(RexxArrayObject, udp_disconnect, CSELF, cself)
     {
         return closedResult(context);
     }
+    if (s->relay != nullptr)
+    {
+        relayConnect(s->relay, "");
+        return statusResult(context, "OK");
+    }
     forgetError(s);
 #ifdef __FreeBSD__
     // FreeBSD 14 takes a disconnected UDP socket out of its lookup table
@@ -16668,6 +17330,18 @@ RexxMethod6(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
     struct sockaddr_storage to;
     socklen_type toLen = 0;
     sock_t out = s->fd;
+    std::string message;
+    if (s->relay != nullptr)
+    {
+        RexxArrayObject no = relayMessage(context, s, p, size, host, port, left, message);
+        if (no != nullptr)
+        {
+            return no;
+        }
+        p = message.data();
+        size = message.size();
+        host = "";                           // to the proxy, which the socket is connected to
+    }
     if (host[0] != '\0')
     {
         size_t index = 0;
@@ -16772,6 +17446,10 @@ RexxMethod6(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
                 return statusResult(context, "AGAIN", context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
             }
             continue;
+        }
+        if (s->relay != nullptr)
+        {
+            return relayError(context, relayEnded(s->relay) ? 0 : e);
         }
         return errorResult(context, e);
     }
@@ -17142,6 +17820,10 @@ static RexxArrayObject udpReceive(RexxMethodContext *context, Sock *s, double ti
     {
         return closedResult(context);
     }
+    if (s->relay != nullptr)
+    {
+        return relayReceive(context, s, timeout, peek);
+    }
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
     std::vector<char> buf(65536);
@@ -17346,6 +18028,12 @@ RexxMethod1(RexxArrayObject, udp_available, CSELF, cself)
     if (s == nullptr || s->fd == BAD_SOCKET || s->closing)
     {
         return statusResult(context, "OK", context->WholeNumber(0));
+    }
+    if (s->relay != nullptr)
+    {
+        std::lock_guard<std::mutex> guard(s->relay->mu);
+        size_t next = relayFill(s->relay, s->fd) == 1 ? s->relay->kept.front().data.size() : 0;
+        return statusResult(context, "OK", context->WholeNumber((wholenumber_t)next));
     }
     std::vector<char> buf(65536);
     std::vector<sock_t> fds;
@@ -19896,6 +20584,7 @@ struct DtlsConn : PeerCheck
     std::string random;                  // server: its ClientHello's random
     bool mute = false;                   // server: what OpenSSL sends goes to held
     std::deque<std::string> held;        // instead (see "the cookie of DTLS 1.3")
+    int relayFailed = -1;                // client through a proxy: relayError's e, if it was that that failed
 #ifdef _WIN32
     Sch *sch = nullptr;                  // the client's DTLS by Schannel, instead of ssl
 #endif
@@ -19936,6 +20625,7 @@ struct DtlsEndpoint
     bool dtls13 = false;                       // server: it speaks DTLS 1.3,
     bool only13 = false;                       // and nothing else (a client of 1.2 is told)
     DtlsConn *client = nullptr;                // client: its connection
+    UdpRelay *relay = nullptr;                 // client through a SOCKS5 proxy (see "Datagrams through a SOCKS5 proxy")
     unsigned char secret[32];                  // server: for the cookies
     ~DtlsEndpoint();
 };
@@ -19969,6 +20659,17 @@ static std::vector<sock_t> epSockets(DtlsEndpoint *ep)
     return all;
 }
 
+// What a waiter polls: its sockets, and the connection to the proxy.
+static std::vector<sock_t> epWatched(DtlsEndpoint *ep)
+{
+    std::vector<sock_t> all = epSockets(ep);
+    if (ep->relay != nullptr && !all.empty() && ep->relay->control->fd != BAD_SOCKET)
+    {
+        all.push_back(ep->relay->control->fd);
+    }
+    return all;
+}
+
 // Closes the endpoint's sockets (under its lock, or when nobody else has it).
 static void closeEndpointNow(DtlsEndpoint *ep)
 {
@@ -19978,6 +20679,7 @@ static void closeEndpointNow(DtlsEndpoint *ep)
     }
     ep->fd = BAD_SOCKET;
     ep->more.clear();
+    relayClose(ep->relay);
 }
 
 static void freeConn(DtlsConn *c)
@@ -20036,6 +20738,7 @@ DtlsEndpoint::~DtlsEndpoint()
         SSL_CTX_free(ctxBefore);
     }
     closeEndpointNow(this);
+    relayFree(relay);
 }
 
 // The datagram MTU OpenSSL fragments the handshake for: small enough for
@@ -20060,6 +20763,25 @@ static const int DTLS_CTX_BEFORE_MS = 60000;
 
 /* ---- the BIO: a connection's datagrams --------------------------------------- */
 
+// A client's datagram, to its server: as send, through a proxy too.
+static long clientSend(DtlsEndpoint *ep, const char *data, size_t len)
+{
+    if (ep->relay == nullptr)
+    {
+        return (long)send(ep->fd, data, (int)len, 0);
+    }
+    std::string to, message;
+    {
+        std::lock_guard<std::mutex> guard(ep->relay->mu);
+        to = ep->relay->peer;
+    }
+    if (relayWrap(ep->relay, to, data, len, message) != 1)
+    {
+        return (long)len;                // as if lost on the way
+    }
+    return (long)send(ep->fd, message.data(), (int)message.size(), 0);
+}
+
 // Sends a datagram of c: len, or -1 and why in ioError.
 static int connWrite(DtlsConn *c, const char *data, int len)
 {
@@ -20078,7 +20800,7 @@ static int connWrite(DtlsConn *c, const char *data, int len)
         // on every address, from the address the client sent to (P26)
         long n = c->ep->server
                  ? sendFrom(fd, data, (size_t)len, 0, (struct sockaddr *)&c->peer, c->peerLen, &c->src)
-                 : (long)send(fd, data, len, 0);
+                 : clientSend(c->ep, data, (size_t)len);
         if (n >= 0)
         {
             return len;
@@ -20522,7 +21244,7 @@ static void schDtlsSend(DtlsEndpoint *ep, const std::string &d)
 {
     if (!d.empty() && ep->fd != BAD_SOCKET)
     {
-        send(ep->fd, d.data(), (int)d.size(), 0);   // connected; a lost one is sent again
+        clientSend(ep, d.data(), d.size());         // connected; a lost one is sent again
     }
 }
 
@@ -21419,9 +22141,60 @@ static void dispatch(DtlsEndpoint *ep, const char *d, size_t n, const struct soc
     }
 }
 
+// A client's datagram through a proxy: dispatched, if it is one of the server's.
+// A server known by a name that the proxy looks up has the address of the
+// datagram with which the handshake ended, its certificate checked, or of the
+// first data after it: whoever answers first does not take its place (Rony,
+// 25/12/2026).
+static void relayDispatch(DtlsEndpoint *ep, const char *d, size_t n)
+{
+    UdpRelay *r = ep->relay;
+    DtlsConn *c = ep->client;
+    std::string from, data;
+    if (c == nullptr || !relayUnwrap(r, d, n, from, data))
+    {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(r->mu);
+        if (!relayFrom(r, from))
+        {
+            return;
+        }
+    }
+    DtlsConn::State before = c->state;
+    size_t had = c->app.size();
+    dispatch(ep, data.data(), data.size(), c->peer, c->peerLen, 0, Dest());
+    if ((c->state == DtlsConn::OPEN || c->state == DtlsConn::PEER_CLOSED) && (before != c->state || c->app.size() > had))
+    {
+        std::lock_guard<std::mutex> guard(r->mu);
+        if (r->peer[0] == 3 && from[0] != 3)
+        {
+            r->peer = from;
+        }
+    }
+}
+
+// The proxy, or what the socket says of it, has ended the client's connection.
+static void relayFail(DtlsEndpoint *ep, int e)
+{
+    DtlsConn *c = ep->client;
+    if (c == nullptr || c->state > DtlsConn::OPEN)
+    {
+        return;
+    }
+    c->relayFailed = relayEnded(ep->relay) ? 0 : e;
+    TlsOutcome o;
+    o.status = TLS_SOCKET_ERROR;
+    o.socketError = wireCut();
+    o.handshaking = c->state == DtlsConn::HANDSHAKING;
+    failConn(ep, c, o);
+}
+
 // Reads every datagram waiting (under the lock).
 static void pump(DtlsEndpoint *ep)
 {
+    bool ended = ep->relay != nullptr && relayEnded(ep->relay);   // first: what came before is read
     std::vector<char> buf(65536);
     // A server on a name: its other sockets first, then fd (whose loop is
     // the client's too).
@@ -21466,6 +22239,11 @@ static void pump(DtlsEndpoint *ep)
             }
             if (wouldBlock(e) || ep->server)
             {
+                break;
+            }
+            if (ep->relay != nullptr)
+            {
+                relayFail(ep, e);
                 return;
             }
             // The client's socket is connected: "port unreachable" comes
@@ -21487,7 +22265,16 @@ static void pump(DtlsEndpoint *ep)
             }
             return;
         }
+        if (ep->relay != nullptr)
+        {
+            relayDispatch(ep, buf.data(), (size_t)n);
+            continue;
+        }
         dispatch(ep, buf.data(), (size_t)n, from, fromLen, 0, dest);
+    }
+    if (ended)
+    {
+        relayFail(ep, 0);
     }
 }
 
@@ -21627,7 +22414,7 @@ static int dtlsWait(DtlsEndpoint *ep, std::unique_lock<std::mutex> &lk, bool has
         {
             ep->reading = true;
             std::vector<struct pollfd> p;
-            for (sock_t fd : epSockets(ep))
+            for (sock_t fd : epWatched(ep))
             {
                 struct pollfd one;
                 one.fd = fd;
@@ -21714,6 +22501,10 @@ static RexxArrayObject connResult(RexxMethodContext *context, DtlsConn *c)
         default:
             break;
     }
+    if (c->relayFailed >= 0)
+    {
+        return relayError(context, c->relayFailed);
+    }
     const TlsOutcome &o = c->failure;
     if (o.status == TLS_SOCKET_ERROR)
     {
@@ -21757,6 +22548,10 @@ static RexxArrayObject clientStep(RexxMethodContext *context, DtlsHandle *h, dou
         if (c->failure.status == TLS_TIMEOUT)
         {
             return statusResult(context, "TIMEOUT");
+        }
+        if (c->relayFailed >= 0)
+        {
+            return relayError(context, c->relayFailed);
         }
         return handshakeFailure(context, c, c->failure);
     }
@@ -21833,10 +22628,27 @@ static bool boundToEvery(sock_t fd)
 // have. "WRONG" and what the socket is, if it is not one.
 // localAddress ("": any) and localPort (0: the system's choice): this end's,
 // as socket_connect's.
-RexxMethod8(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
-            double, timeout, double, lookupLeft, CSTRING, handle, CSTRING, localAddress, int, localPort)
+// relay: .nil, or what nRelay has returned (through a proxy): its error, or its
+// UDP socket is this one's: no lookup.
+RexxMethod9(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArrayObject, settings,
+            double, timeout, double, lookupLeft, CSTRING, handle, CSTRING, localAddress, int, localPort, RexxObjectPtr, relay)
 {
     sock_t adopted = BAD_SOCKET;
+    struct RelayGuard                    // freed if the connection is not made
+    {
+        UdpRelay *r = nullptr;
+        ~RelayGuard() { relayFree(r); }
+    } relayGuard;
+    if (relay != context->Nil())
+    {
+        if (context->ArrayItems((RexxArrayObject)relay) != 2)
+        {
+            return (RexxArrayObject)relay;
+        }
+        relayGuard.r = (UdpRelay *)context->PointerValue((RexxPointerObject)context->ArrayAt((RexxArrayObject)relay, 2));
+        adopted = relayGuard.r->fd;
+        relayGuard.r->fd = BAD_SOCKET;   // adoptedGuard's
+    }
     if (handle[0] != '\0')
     {
         RexxArrayObject bad = adoptDatagram(context, handle, true, adopted);
@@ -22064,6 +22876,8 @@ RexxMethod8(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
     DtlsEndpoint *ep = h->ep.get();
     ep->fd = fd;
     adopted = BAD_SOCKET;                // the endpoint's from now on
+    ep->relay = relayGuard.r;
+    relayGuard.r = nullptr;
 #ifdef _WIN32
     if (bySchannel)
     {
@@ -22404,6 +23218,10 @@ RexxMethod4(RexxArrayObject, dtls_send, CSELF, cself, RexxStringObject, data, do
             return closedResult(context);
         }
     }
+    if (ep->relay != nullptr && relayEnded(ep->relay))
+    {
+        pump(ep);                            // what came before, and then the end
+    }
     if (c->state != DtlsConn::OPEN)
     {
         return connResult(context, c);
@@ -22608,7 +23426,14 @@ static RexxArrayObject dtlsReceive(RexxMethodContext *context, void *cself, doub
         }
         std::string host;
         int port = 0;
-        addressText((struct sockaddr *)&c->peer, host, port);
+        if (ep->relay != nullptr)
+        {
+            relayPeerText(ep->relay, host, port, true);
+        }
+        else
+        {
+            addressText((struct sockaddr *)&c->peer, host, port);
+        }
         RexxArrayObject r = context->NewArray(4);
         context->ArrayAppendString(r, "OK", 2);
         context->ArrayAppend(r, context->NewString(d.data(), d.size()));
@@ -22751,6 +23576,10 @@ RexxMethod2(RexxArrayObject, dtls_address, CSELF, cself, CSTRING, which)
         if (h->conn == nullptr)
         {
             return closedResult(context);
+        }
+        if (h->ep->relay != nullptr)
+        {
+            return relayPeer(context, h->ep->relay);
         }
         memcpy(&ss, &h->conn->peer, sizeof(ss));
     }
@@ -23175,6 +24004,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 it.ready = true;
             }
+            else if (it.s->relay != nullptr && !writing && !urgent)
+            {
+                it.ready = relayReady(it.s);
+            }
 #ifdef RAW_NO_TCP_UDP
             else if (!writing && !urgent && it.s->rawProtocol >= 0)
             {
@@ -23281,6 +24114,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 it.p2 = add(helper, events);
             }
+            if (it.s->relay != nullptr && events == POLLIN)
+            {
+                it.p2 = add(it.s->relay->control->fd, events);
+            }
             // the other addresses' sockets (a UDPSocket's: unless it is
             // connected, when only the peer's, p1, is read)
             for (sock_t l : it.s->listeners)
@@ -23302,7 +24139,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         if (!ep->reading && !ep->closing && ep->fd != BAD_SOCKET)
         {
             ep->reading = true;
-            for (sock_t fd : epSockets(ep))      // a server on a name: all of them
+            for (sock_t fd : epWatched(ep))      // a server on a name: all of them
             {
                 int at = add(fd, POLLIN);
                 epPoll[k] = epPoll[k] < 0 ? at : epPoll[k];
@@ -23389,6 +24226,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                     if (index < 0 || (p[index].revents & any) == 0)
                     {
                         continue;
+                    }
+                    if (it.s->relay != nullptr && events == POLLIN && !relayReady(it.s))
+                    {
+                        continue;                // another's, or none of the proxy's
                     }
                     if (it.s->rawProtocol >= 0 && !writing && (p[index].revents & POLLIN) != 0 && !rawKeepsNext(it.s))
                     {
@@ -26130,6 +26971,10 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(sock_address,    sock_address),
     REXX_METHOD(server_listen,   server_listen),
     REXX_METHOD(server_accept,   server_accept),
+    REXX_METHOD(server_through,  server_through),
+    REXX_METHOD(socket_relay,    socket_relay),
+    REXX_METHOD(udp_adopt_relay, udp_adopt_relay),
+    REXX_METHOD(server_serve_tls, server_serve_tls),
     REXX_METHOD(socket_starttls, socket_starttls),
     REXX_METHOD(socket_through_tls, socket_through_tls),
     REXX_METHOD(socket_held, socket_held),

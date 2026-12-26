@@ -345,6 +345,7 @@ halted:
     when "socks4", "socks4a" then why = self~askSocks4Proxy(route)
     otherwise why = self~askSocksProxy(route)
   end
+  if why == .nil, route~command \== "CONNECT" then return   -- TCPServerSocket's, or UDPSocket's, from here on
   if why == .nil then do
     if route~proxy~scheme == "https" then do
       self~nThroughTLS                       -- the TLS made is the proxy's; the socket has none
@@ -356,7 +357,12 @@ halted:
     return
   end
   self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
-  text = why[1] "(" || route~host || ", port" route~port", through" hostAndPort(route~proxy~host, route~proxy~port)")"
+  through = "through" hostAndPort(route~proxy~host, route~proxy~port)")"
+  select
+    when route~command == "BIND" then text = why[1] "(listening" through
+    when route~port == 0 then text = why[1] "(datagrams" through
+    otherwise text = why[1] "(" || route~host || ", port" route~port"," through
+  end
   raise syntax (errorCode(self)) additional (failureItems(text, why[2], why[3], "", "PROXY"))
 halted:
   raise propagate
@@ -860,32 +866,27 @@ halted:
     when v6 \== .nil then address = "04"x || v6
     otherwise address = "03"x || route~address~length~d2c || route~address
   end
-  why = self~tellProxy(route, "050100"x || address || route~port~d2c(2))
+  select case route~command
+    when "BIND" then request = "050200"x || address || route~port~d2c(2)
+    -- UDP ASSOCIATE: where our datagrams will come from; behind a NAT we do not know
+    when "UDP" then request = "050300 01 00000000 0000"x
+    otherwise request = "050100"x || address || route~port~d2c(2)
+  end
+  why = self~tellProxy(route, request)
   if why \== .nil then return why
-  r = self~hearProxy(route, 4)
-  if r[1] \== "OK" then return r[2]
-  if r[2]~left(1) \== "05"x then return other
-  code = r[2]~subchar(2)~c2d
-  if code \= 0 then do
-    texts = .array~of("it failed", "its rules do not allow it", "the network cannot be reached", "the host cannot be reached", -
-      "connection refused", "it took too many hops", "it does not make connections", "it does not take this kind of address")
-    names = "SOCKS EACCES ENETUNREACH EHOSTUNREACH ECONNREFUSED EHOSTUNREACH EOPNOTSUPP EAFNOSUPPORT"
-    if code > 8 then return .array~of("the proxy could not connect: error" code, "SOCKS", code)
-    return .array~of("the proxy could not connect:" texts[code], names~word(code), code)
+  reply = ""
+  loop
+    n = socksReplyNeeds(reply, 5)
+    if n == 0 then leave
+    r = self~hearProxy(route, n)
+    if r[1] \== "OK" then return r[2]
+    reply ||= r[2]
   end
-  -- the address it connected from: read, and of no use here
-  select case r[2]~right(1)
-    when "01"x then n = 4
-    when "04"x then n = 16
-    when "03"x then do
-      r = self~hearProxy(route, 1)
-      if r[1] \== "OK" then return r[2]
-      n = r[2]~c2d
-    end
-    otherwise return other
-  end
-  r = self~hearProxy(route, n + 2)
-  if r[1] \== "OK" then return r[2]
+  -- the address it connected from is of no use here; the one it listens on, or
+  -- takes the datagrams at, is
+  r = socksReply(reply, 5, route~command)
+  if r[1] \== .nil then return r
+  if route~command \== "CONNECT" then self~listensThere(r[2], r[3])
   return .nil
 halted:
   raise propagate
@@ -900,8 +901,10 @@ halted:
   use arg route, encipher
   services = .Network~proxyService
   if services == .nil then services = "rcmd socks"     -- Dante's and curl's; the RFC's
+  kind = "SOCKS"
+  if route~command == "UDP" then kind = "SOCKSUDP"
   do service over services~makeArray(" ")
-    self~startLogon(route, "SOCKS", service)
+    self~startLogon(route, kind, service)
     r = self~logonStep(route, "")
     if r[1] \== "NO" then leave
     if \r[4] then leave
@@ -985,21 +988,93 @@ halted:
   user = route~proxy~user
   if user == .nil then user = ""
   v4 = ipv4Bytes(route~address)
-  if v4 \== .nil then request = "0401"x || route~port~d2c(2) || v4 || user || "00"x
-  else request = "0401"x || route~port~d2c(2) || "00000001"x || user || "00"x || route~address || "00"x
+  bind = route~command == "BIND"
+  if bind then command = "0402"x
+  else command = "0401"x
+  if v4 \== .nil then request = command || route~port~d2c(2) || v4 || user || "00"x
+  else request = command || route~port~d2c(2) || "00000001"x || user || "00"x || route~address || "00"x
   why = self~tellProxy(route, request)
   if why \== .nil then return why
   r = self~hearProxy(route, 8)
   if r[1] \== "OK" then return r[2]
-  code = r[2]~subchar(2)~c2d
-  if r[2]~left(1) \== "00"x | code < 90 | code > 93 then
-    return .array~of("the proxy did not answer as a SOCKS4 proxy", "EPROTO", 0)
-  select case code
-    when 90 then return .nil
-    when 91 then return .array~of("the proxy could not connect: it refused or failed", "SOCKS", code)
-    when 92 then return .array~of("the proxy could not connect: it cannot reach this machine's identd", "SOCKS", code)
-    otherwise return .array~of("the proxy could not connect: this machine's identd gave another user", "EACCES", code)
+  r = socksReply(r[2], 4, route~command)
+  if r[1] \== .nil then return r
+  if bind then self~listensThere(r[2], r[3])
+  return .nil
+halted:
+  raise propagate
+
+/* A server socket behind a SOCKS proxy (BIND: TCPServerSocket~viaProxy) has
+   this TCPSocket, the connection to the proxy. The proxy answers twice: at
+   once, with the address it listens on (listensThere), and when somebody has
+   connected (peerStep), and from then on this is the connection with that
+   peer (peerCame). */
+::method listensThere private
+  expose boundAddress boundPort
+  signal on halt name halted
+  use arg boundAddress, boundPort
+  -- "every address" is the proxy's own, as this machine sees it
+  if boundAddress == "0.0.0.0" | boundAddress == "::" then boundAddress = self~remoteAddress
+  return
+halted:
+  raise propagate
+
+-- For UDPSocket's and DTLSSocket's viaProxy: an association (nRelay), which
+-- takes this connection.
+::method nRelay package external "LIBRARY oosockets socket_relay"
+
+::attribute boundAddress package get unguarded
+::attribute boundPort package get unguarded
+
+-- Waits for the second answer, a slice at most: "OK" and its bytes; "AGAIN" and
+-- the seconds left; "TIMEOUT"; or what went wrong, then and ever after. What
+-- comes after the answer is not read: it is the peer's, TLS's perhaps. All that
+-- has been taken is in answered in the clause that takes it, so that a HALT
+-- loses nothing. Called by who holds the server's read gate.
+::method peerStep package unguarded
+  expose answered
+  signal on halt name halted
+  use arg version, timeout
+  if \var("answered") then answered = .array~new
+  loop
+    r = answeredSoFar(answered)
+    if r[1] \== "OK" then return r
+    n = socksReplyNeeds(r[2], version)
+    if n == 0 then return r
+    answered~append(self~nRecv(n, timeout))
+    r = answered~lastItem
+    if r[1] == "AGAIN" | r[1] == "TIMEOUT" then do
+      answered~delete(answered~last)       -- nothing came
+      return r
+    end
   end
+halted:
+  raise propagate
+
+-- Whether the second answer is there, or never will be.
+::method peerAnswered package unguarded
+  expose answered closed
+  signal on halt name halted
+  use arg version
+  if closed then return .true
+  if \var("answered") then return .false
+  r = answeredSoFar(answered)
+  if r[1] \== "OK" then return .true
+  return socksReplyNeeds(r[2], version) == 0
+halted:
+  raise propagate
+
+-- Somebody has connected: known by the address that the proxy says.
+::method peerCame package
+  expose name peerHost peerPort readTimeout writeTimeout tls throughAddress throughPort
+  signal on halt name halted
+  use arg address, port, secure
+  throughAddress = address; throughPort = port
+  peerHost = address; peerPort = port
+  name = hostAndPort(address, port)
+  readTimeout = .nil; writeTimeout = .nil
+  tls = secure
+  return
 halted:
   raise propagate
 
@@ -1022,7 +1097,8 @@ halted:
   raise propagate
 
 -- The next n bytes from the proxy: "OK" and them, or "ERROR" and why not.
--- No more is read, so that what the host sends stays in the stream.
+-- What the host sends stays in the stream; BIND's second answer, and the TLS
+-- that may follow it, in the system: no more than n is taken from it.
 ::method hearProxy private
   expose readTimeout
   signal on halt name halted
@@ -1030,6 +1106,24 @@ halted:
   left = route~timeLeft
   if left \== .nil, left <= 0 then
     return .array~of("ERROR", .array~of("the proxy did not answer in time", "ETIMEDOUT", 0))
+  if route~command == "BIND" then do
+    bytes = ""
+    if left == .nil then left = -1
+    loop while bytes~length < n
+      r = self~nRecv(n - bytes~length, left)
+      loop while r[1] == "AGAIN"
+        r = self~nRecv(n - bytes~length, r[2])
+      end
+      select case r[1]
+        when "OK" then bytes ||= r[2]
+        when "EOF" then return .array~of("ERROR", .array~of("the proxy closed the connection", "EOF", 0))
+        when "TIMEOUT" then return .array~of("ERROR", .array~of("the proxy did not answer in time", "ETIMEDOUT", 0))
+        otherwise return .array~of("ERROR", .array~of("the connection to the proxy failed:" r[2], r[3], r[4]))
+      end
+      if route~timeLeft \== .nil then left = max(0, route~timeLeft)
+    end
+    return .array~of("OK", bytes)
+  end
   readTimeout = left
   why = .nil
   do
@@ -1662,17 +1756,30 @@ halted:
   if \var("lastFailure") then return .nil
   return lastFailure~copy
 
+/** remoteAddress, remotePort: the other end's; through a proxy, the proxy's,
+    but for a connection accepted there (TCPServerSocket~viaProxy), which has
+    those of who connected, as the proxy says. */
 ::method remoteAddress unguarded
+  expose throughAddress
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
-  if r[1] == "OK" then return r[2]
-  return ""
+  if r[1] \== "OK" then return ""
+  if var("throughAddress") then return throughAddress
+  return r[2]
+halted:
+  raise propagate
 
 ::method remotePort unguarded
+  expose throughPort
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
-  if r[1] == "OK" then return r[3]
-  return 0
+  if r[1] \== "OK" then return 0
+  if var("throughPort") then return throughPort
+  return r[3]
+halted:
+  raise propagate
 
 ::method localAddress unguarded
   use strict arg
@@ -3261,6 +3368,7 @@ halted:
   if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
     use strict arg route, options
     self~init:super(route)
+    if route~command == "BIND" then return   -- TLSServerSocket's: the peer is still to come
     timeout = route~timeLeft
     if timeout \== .nil then timeout = max(0, timeout)
     self~handshake(route~host, options, timeout, "TLSSocket~viaProxy")
@@ -5337,15 +5445,90 @@ halted:
 ::method nAddress private unguarded external "LIBRARY oosockets sock_address"
 ::method nBufferSize private unguarded external "LIBRARY oosockets sock_buffer_size"
 ::method nOption    private unguarded external "LIBRARY oosockets sock_option"
+::method nThrough private external "LIBRARY oosockets server_through"
+::method nServeTLS private unguarded external "LIBRARY oosockets server_serve_tls"
 ::method optionWho  private unguarded
   return "TCPServerSocket"
+
+/** viaProxy(proxy [, peer [, connectTimeout]]) (class method): a server socket
+    that listens at a SOCKS proxy (its BIND: see TCPSocket~viaProxy for its
+    URL), so that somebody outside can connect to this program. localAddress
+    and localPort are where the proxy listens: what the other side is to be
+    told. peer, a host, is the only one that may connect; without it, or .nil,
+    anyone. The proxy gives one connection for each request: accept returns
+    it (its remoteAddress and remotePort are the peer's, as the proxy says)
+    and another accept is a SYNTAX condition, 48.3. proxy .nil: a server
+    socket of this machine, on every address and a port that is free, which
+    takes as many as come (from peer only). Or an Array of them
+    (Network~proxiesFor's): those that are no SOCKS proxies are passed over,
+    and the next one is tried when one cannot be reached, or does not listen
+    for others; connectTimeout is for it all. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, peer = .nil, connectTimeout = .nil
+  return self~viaBind(proxy, peer, connectTimeout, .array~new)
+halted:
+  raise propagate
+
+-- viaProxy's, a TLSServerSocket's too: options is an Array with its TLSOptions
+-- (empty for a TCPServerSocket).
+::method viaBind class private unguarded
+  signal on halt name halted
+  use arg proxy, peer, connectTimeout, options
+  timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
+  started = .DateTime~new
+  if options~items == 0 then code = 48.3
+  else code = 48.4
+  if peer \== .nil then call checkBindPeer peer
+  use = proxiesWith(proxy, "BIND", code)
+  last = use~items
+  do i = 1 to last
+    left = timeout
+    if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
+    p = use[i]
+    do
+      if p == .nil then do
+        if options~items == 0 then s = self~new(0)
+        else s = self~new(0, options[1])
+        if peer \== .nil then do
+          do
+            only = .Network~resolve(peer, left)
+          catch c = syntax
+            s~close
+            raise syntax (code) additional (c~additional)
+          end
+          s~onlyFrom(only)
+        end
+        return s
+      end
+      route = .ProxyRoute~new(p, peer, 0, left, code, .nil, "BIND")
+      if options~items == 0 then return self~new(route)
+      return self~new(route, options[1])
+    catch c = syntax
+      goOn = i < last & anotherProxyMay(p, c)
+      if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
+      if \goOn then raise syntax (c~code) additional (c~additional)
+    end
+  end
+halted:
+  raise propagate
 
 /** new(port [, address [, backlog]]): listens. port 0 asks the system for
     a free one (see localPort). Without an address, on every address,
     IPv6 and IPv4. */
 ::method init
-  expose port closed acceptTimeout where
+  expose port closed acceptTimeout where through waiting waitsAt
   signal on halt name halted
+  if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route
+    closed = .false; acceptTimeout = .nil
+    self~nThrough                              -- no socket of its own
+    waiting = self~connectionThrough(route)    -- the connection to the proxy, until accept gives it
+    through = route
+    port = waiting~boundPort; waitsAt = waiting~boundAddress
+    where = waiting~boundAddress", port" port", through" hostAndPort(route~proxy~host, route~proxy~port)
+    return
+  end
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- a UnixServerSocket's (P16), or adopted (P13)
     use strict arg pointer, unixPath = .nil
     self~nServerAdopt(pointer)
@@ -5387,6 +5570,97 @@ halted:
 halted:
   raise propagate
 
+-- The connection to the proxy that is to listen for this server.
+::method connectionThrough private
+  signal on halt name halted
+  use arg route
+  return .TCPSocket~new(route)
+halted:
+  raise propagate
+
+-- What a server socket behind a proxy has: the ProxyRoute, or .nil.
+::method isThrough private unguarded
+  expose through
+  return var("through")
+
+-- select: the socket the system is to be asked about, for this server; .nil, none.
+::method waitedOn package unguarded
+  expose through waiting
+  if \var("through") then return self
+  return waiting
+
+-- select: what the proxy has said comes in, without waiting, unless an accept
+-- in another activity is waiting for it.
+::method hearNow package unguarded
+  expose through waiting
+  signal on halt name halted
+  if \var("through") then return
+  if \self~tryEnterRead(.context) then return
+  do
+    if waiting \== .nil then waiting~peerStep(socksVersion(through), 0)
+  finally
+    self~leaveRead(.context)
+  end
+  return
+halted:
+  self~leaveRead(.context)
+  raise propagate
+
+-- viaProxy without a proxy, with a peer: the addresses that may connect.
+::method onlyFrom package
+  expose allowed
+  use arg allowed
+
+-- accept, behind a proxy: the second answer of BIND. The read gate is held.
+::method acceptThrough private unguarded
+  expose through waiting where closed
+  signal on halt name halted
+  use arg timeout
+  if waiting == .nil then
+    raise syntax (errorCode(self)) additional (failureItems("the proxy gives a server socket one connection, and this one has had its own (accepting on" where || ")", "EINVAL", 0, "", "PROXY"))
+  version = socksVersion(through)
+  s = waiting
+  r = s~peerStep(version, timeout)
+  loop while r[1] == "AGAIN"                 -- see "HALT" in oosockets.cpp
+    self~acceptWaiting
+    r = s~peerStep(version, r[2])
+  end
+  if closed then                             -- by another activity: the systems say it each in its way
+    raise syntax (errorCode(self)) additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
+  if r[1] == "TIMEOUT" then return .nil
+  if r[1] == "OK" then do
+    r = socksReply(r[2], version, "BIND")
+    if r[1] == .nil then do
+      who = r[2]; whosePort = r[3]
+      if \through~mayConnect(who) then
+        r = .array~of("the proxy let another one connect," hostAndPort(who, whosePort), "EACCES", 0)
+      else do
+        secure = self~serveThrough(s)
+        s~peerCame(who, whosePort, secure)
+        waiting = .nil
+        return s
+      end
+    end
+    else r[1] = r[1]~changeStr("the proxy could not listen:", "the proxy got no connection:")
+    layer = "PROXY"; system = ""
+  end
+  else if r[1] == "EOF" then do
+    r = .array~of("the proxy closed the connection", "EOF", 0); layer = "PROXY"; system = ""
+  end
+  else do
+    layer = r[6]; system = r[5]
+    r = .array~of(r[2], r[3], r[4])
+  end
+  waiting = .nil
+  s~close
+  raise syntax (errorCode(self)) additional (failureItems(r[1] "(accepting on" where || ")", r[2], r[3], system, layer))
+halted:
+  raise propagate
+
+-- What the connection that came needs: nothing. Returns whether it is TLS's.
+::method serveThrough private unguarded
+  return .false
+
 ::method uninit
   self~nFree
 
@@ -5409,7 +5683,7 @@ halted:
     (OpenBSD, DragonFly), the first one's: see handles. */
 ::method handle unguarded
   use strict arg
-  h = self~nHandles
+  h = self~handles
   if h~items == 0 then return .nil
   return h[1]
 
@@ -5417,8 +5691,16 @@ halted:
     for each address of a name (or two for every address on OpenBSD and
     DragonFly, where no socket takes IPv6 and IPv4); empty once closed. */
 ::method handles unguarded
+  expose through waiting
+  signal on halt name halted
   use strict arg
+  if var("through") then do                  -- behind a proxy: the connection to it
+    if waiting == .nil then return .array~new
+    return waiting~handles
+  end
   return self~nHandles
+halted:
+  raise propagate
 
 /** detach: the handle, which the server gives up without closing it (see
     TCPSocket~detach): the server is closed, the socket is not. Of a server
@@ -5431,6 +5713,8 @@ halted:
   do
     if closed then
       raise syntax 48.3 additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
+    if self~isThrough then
+      raise syntax 48.3 additional (failureItems("cannot detach: the server socket is the proxy's (" || where || ")", "EINVAL", 0, "", "PROXY"))
     r = self~nDetach
     if r[1] \== "OK" then
       raise syntax 48.3 additional (failureItems("cannot detach:" r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
@@ -5452,7 +5736,7 @@ halted:
   return
 
 ::method accept unguarded
-  expose closed acceptTimeout where
+  expose closed acceptTimeout where allowed
   use strict arg
   signal on halt name halted
   if closed then
@@ -5461,10 +5745,19 @@ halted:
   if timeout == .nil then timeout = -1
   self~enterRead(.context)                             -- one accept at a time: see ReadGate
   do
-    r = self~nAccept(timeout)
-    loop while r[1] == "AGAIN"               -- see "HALT" in oosockets.cpp
-      self~acceptWaiting
-      r = self~nAccept(r[2])
+    if self~isThrough then return self~acceptThrough(timeout)
+    started = .DateTime~new
+    loop
+      r = self~nAccept(timeout)
+      loop while r[1] == "AGAIN"             -- see "HALT" in oosockets.cpp
+        self~acceptWaiting
+        r = self~nAccept(r[2])
+      end
+      if r[1] \== "OK" | \var("allowed") then leave
+      s = self~accepted(r[2])                -- viaProxy's peer, without a proxy
+      if allowed~hasItem(s~remoteAddress) then return s
+      s~abort
+      if acceptTimeout \== .nil then timeout = max(0, acceptTimeout - (.DateTime~new - started)~totalSeconds)
     end
   finally
     self~leaveRead(.context)
@@ -5481,14 +5774,16 @@ halted:
   raise propagate
 
 ::method close unguarded
-  expose closed
+  expose closed through waiting
   signal on halt name halted
   use strict arg
+  closed = .true                -- first: an accept it wakes must see it
+  if var("through"), waiting \== .nil then waiting~close
   self~nClose
-  closed = .true
   return "READY:"
 halted:                         -- closed all the same (nClose twice is harmless)
   closed = .true
+  if var("through"), waiting \== .nil then waiting~close
   self~nClose
   raise propagate
 
@@ -5508,29 +5803,63 @@ halted:
   raise propagate
 
 ::method readyNow package unguarded
-  expose closed
-  return closed
+  expose closed through waiting
+  signal on halt name halted
+  use arg mode
+  if closed then return .true
+  if \var("through") then return .false
+  if mode \== "R" & mode \== "L" then return .false
+  if self~readBusy then return .false
+  if waiting == .nil then return .true
+  return waiting~peerAnswered(socksVersion(through))
+halted:
+  raise propagate
 
+/** localAddress, localPort: where it listens; behind a proxy, where the proxy
+    does. */
 ::method localAddress unguarded
+  expose closed through waitsAt
+  signal on halt name halted
   use strict arg
+  if var("through") then do
+    if closed then return ""
+    return waitsAt
+  end
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method localPort unguarded
+  expose closed through port
+  signal on halt name halted
   use strict arg
+  if var("through") then do
+    if closed then return 0
+    return port
+  end
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** localAddresses (P15): an Array of the addresses the server listens on,
     localAddress's first: one, unless the server was made with a name that
     has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
 ::method localAddresses unguarded
+  signal on halt name halted
   use strict arg
+  if self~isThrough then do
+    if self~localAddress == "" then return .array~new
+    return .array~of(self~localAddress)
+  end
   r = self~nAddress("A")
   if r[1] == "OK" then return r[2]
   return .array~new
+halted:
+  raise propagate
 
 /** Seconds accept may wait; .nil, the default: as long as it takes. */
 ::attribute acceptTimeout get unguarded
@@ -5582,6 +5911,7 @@ halted:
 ::method optionOfMine private unguarded
   expose acceptTimeout
   use arg name, set, value
+  if self~isThrough then raise syntax 88.938 array("option", "a server socket behind a proxy", "the TCPSocket that accept returns")
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("TCPServerSocket", name, set, acceptTimeout, "acceptTimeout")
     when "SO_SNDTIMEO" then return optionMilliseconds("TCPServerSocket", name, set, .nil, "")
@@ -5613,6 +5943,7 @@ halted:
 ::method bufferSize private unguarded
   expose closed where
   use arg which, bytes
+  if self~isThrough then raise syntax 88.938 array("A buffer's size", "a server socket behind a proxy", "the TCPSocket that accept returns")
   if closed then
     raise syntax (errorCode(self)) additional (failureItems("the server socket is closed (" || where || ")", "EBADF", 0, "", "SOCKET"))
   r = self~nBufferSize(which, bytes)
@@ -5643,6 +5974,17 @@ halted:
 
 ::method nTLS private external "LIBRARY oosockets server_tls"
 
+/** viaProxy(proxy, options [, peer [, connectTimeout]]) (class method): as
+    TCPServerSocket's; options as for new. The TLS is with who connects: the
+    proxy only passes it on. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, options, peer = .nil, connectTimeout = .nil
+  call serverSettings options, "TLSServerSocket~viaProxy"
+  return self~viaBind(proxy, peer, connectTimeout, .array~of(options))
+halted:
+  raise propagate
+
 ::method init
   expose options version
   signal on halt name halted
@@ -5652,6 +5994,11 @@ halted:
     settings = serverSettings(options, "TLSServerSocket~adopt")
     self~init:super(pointer)
     listening = .true
+  end
+  else if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route, options
+    settings = options~settings
+    self~init:super(route)
   end
   else do
     use strict arg port, options, address = "", backlog = 0
@@ -5715,6 +6062,27 @@ halted:
   s = .TLSSocket~new(pointer)
   s~fetchLimit = options~onlineRevocationTimeout   -- see TCPSocket~fetchRound
   return s
+halted:
+  raise propagate
+
+::method connectionThrough private
+  signal on halt name halted
+  use arg route
+  return .TLSSocket~new(route, .nil)
+halted:
+  raise propagate
+
+-- Behind a proxy: the handshake with who came is made on the first read or
+-- write, as accepted's.
+::method serveThrough private unguarded
+  expose options
+  signal on halt name halted
+  use arg s
+  r = self~nServeTLS(s)
+  if r[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems(r[2], r[3], r[4], r[5], r[6]))
+  s~fetchLimit = options~onlineRevocationTimeout   -- see TCPSocket~fetchRound
+  return .true
 halted:
   raise propagate
 
@@ -5941,6 +6309,9 @@ halted:
 
 ::class UnixServerSocket public subclass TCPServerSocket
 
+::method viaProxy class
+  raise syntax 88.938 array("viaProxy", "a UnixServerSocket", "a TCPServerSocket")
+
 ::method nUnixListen private external "LIBRARY oosockets unix_listen"
 ::method optionWho  private unguarded
   return "UnixServerSocket"
@@ -6042,6 +6413,7 @@ halted:
 ::class UDPSocket public inherit OptionsByName ReadGate
 
 ::method nOpen      private external "LIBRARY oosockets udp_open"
+::method nAdoptRelay private external "LIBRARY oosockets udp_adopt_relay"
 ::method nConnect   private external "LIBRARY oosockets udp_connect"
 ::method nDisconnect private external "LIBRARY oosockets udp_disconnect"
 ::method nSend      private unguarded external "LIBRARY oosockets udp_send"
@@ -6061,6 +6433,42 @@ halted:
 ::method nDetach    private unguarded external "LIBRARY oosockets sock_detach"
 ::method nAdoptHandle class private external "LIBRARY oosockets sock_adopt_handle"
 
+/** viaProxy(proxy [, connectTimeout]) (class method): a UDPSocket whose
+    datagrams go through a SOCKS5 proxy (its UDP ASSOCIATE), and come back
+    through it: a URL as TCPSocket~viaProxy's, "socks5://" (the names given to
+    send and connect are looked up here) or "socks5h://" (the proxy looks them
+    up). send, receive, connect and select are as ever, and a Datagram has the
+    address of who sent it, not the proxy's. It lasts as long as its connection
+    to the proxy: once the proxy ends it, send and receive are a SYNTAX
+    condition, 48.3. A datagram that the proxy cannot deliver is lost, and
+    nobody says so; some proxies cut the long ones. connectTimeout is for the
+    connection to the proxy, and what is asked of it. proxy .nil: a UDPSocket
+    of this machine. Or an Array of them (Network~proxiesFor's): those that are
+    no SOCKS5 proxies are passed over, and the next one is tried when one
+    cannot be reached, or passes no datagrams on. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, connectTimeout = .nil
+  timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
+  started = .DateTime~new
+  use = proxiesWith(proxy, "UDP", 48.3)
+  last = use~items
+  do i = 1 to last
+    left = timeout
+    if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
+    p = use[i]
+    if p == .nil then return self~new
+    do
+      return self~new(.ProxyRoute~new(p, .nil, 0, left, 48.3, .nil, "UDP"))
+    catch c = syntax
+      goOn = i < last & anotherProxyMay(p, c)
+      if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
+      if \goOn then raise syntax (c~code) additional (c~additional)
+    end
+  end
+halted:
+  raise propagate
+
 /** new([port [, address]]): a UDP socket on port (without it, or 0, one
     the system chooses: see localPort). Without an address, on every
     address, IPv6 and IPv4. With a name, on every address of the name
@@ -6069,8 +6477,20 @@ halted:
     answer to a datagram leaves from the address the datagram came to (on
     every address, the system says which that was: P26). */
 ::method init
-  expose port closed peer receiveTimeout sendTimeout
+  expose port closed peer receiveTimeout sendTimeout through
   signal on halt name halted
+  if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route
+    closed = .false; peer = .nil; receiveTimeout = .nil; sendTimeout = .nil
+    control = .TCPSocket~new(route)
+    where = relayAt(control, route)          -- where the proxy takes the datagrams
+    r = self~nAdoptRelay(control~nRelay(where, control~boundPort, route~proxy~scheme == "socks5", "", ""))
+    if r[1] \== "OK" then
+      raise syntax 48.3 additional (failureItems(r[2] "(datagrams through" hostAndPort(route~proxy~host, route~proxy~port)")", r[3], r[4], r[5], r[6]))
+    through = route
+    port = self~localPort
+    return
+  end
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt (P13)
     use strict arg pointer
     self~nAdopt(pointer)
@@ -6110,7 +6530,7 @@ halted:
 /** send(data, host, port): data as one datagram to host (a name or an
     address) and port. On a connected socket, send(data). */
 ::method send unguarded
-  expose peer sendTimeout
+  expose peer sendTimeout through
   signal on halt name halted
   if peer == .nil then do
     use strict arg data, host, port
@@ -6118,6 +6538,7 @@ halted:
     if host == "" then
       raise syntax 88.908 array("host")
     port = checkPort(port, "UDPSocket~send")
+    if var("through") then host = relayHost(host)
   end
   else do
     if arg() > 1 then
@@ -6209,13 +6630,14 @@ halted:
     datagrams are received. A datagram to a port where nobody listens can
     then make the next receive (or send) fail with "connection refused". */
 ::method connect
-  expose peer late
+  expose peer late through
   signal on halt name halted
   use strict arg host, port
   host = host~string
   if host == "" then
     raise syntax 88.908 array("host")
   port = checkPort(port, "UDPSocket~connect")
+  if var("through") then host = relayHost(host)
   self~checkOpen
   late = .nil                                  -- of the peer before
   r = self~nConnect(host, port, .Network~lookupLeft)
@@ -6298,12 +6720,14 @@ halted:                         -- closed all the same (nClose twice is harmless
     is closed, the socket is not. Of one on several sockets (see handles), a
     SYNTAX condition, 48.3. */
 ::method detach unguarded
-  expose closed port
+  expose closed port through
   use strict arg
   signal on halt name halted
   self~enterRead(.context)                             -- not under a receive
   do
     self~checkOpen
+    if var("through") then
+      raise syntax 48.3 additional (failureItems("cannot detach: the datagrams go through a proxy (port" port")", "EINVAL", 0, "", "PROXY"))
     r = self~nDetach
     if r[1] \== "OK" then
       raise syntax 48.3 additional (failureItems("cannot detach:" r[2] "(port" port")", r[3], r[4], r[5], r[6]))
@@ -6409,7 +6833,9 @@ halted:
   if r[1] == "OK" then return r[2]
   return .array~new
 
-/** The connected peer's address and port ("" and 0 if not connected). */
+/** The connected peer's address and port ("" and 0 if not connected). Through
+    a proxy that looks the names up, a name's address is "" until an answer has
+    brought it. */
 ::method remoteAddress unguarded
   use strict arg
   r = self~nAddress("R")
@@ -6542,6 +6968,9 @@ halted:
    the chapter); pair gives two connected to each other.               */
 
 ::class UnixDatagramSocket public subclass UDPSocket
+
+::method viaProxy class
+  raise syntax 88.938 array("viaProxy", "a UnixDatagramSocket", "a UDPSocket")
 
 ::method nUnixOpen       private external "LIBRARY oosockets unix_dgram_open"
 ::method nUnixSend       private unguarded external "LIBRARY oosockets unix_dgram_send"
@@ -6850,6 +7279,9 @@ halted:
 
 ::class RawSocket public subclass UDPSocket
 
+::method viaProxy class
+  raise syntax 88.938 array("viaProxy", "a RawSocket", "a UDPSocket")
+
 ::method nRawOpen       private external "LIBRARY oosockets raw_open"
 ::method nRawAdoptHandle class private external "LIBRARY oosockets raw_adopt_handle"
 ::method nRawInfo       private unguarded external "LIBRARY oosockets raw_info"
@@ -7124,6 +7556,9 @@ halted:
 
 ::class MulticastSocket public subclass UDPSocket
 
+::method viaProxy class
+  raise syntax 88.938 array("viaProxy", "a MulticastSocket", "a UDPSocket")
+
 ::method nGroup  private unguarded external "LIBRARY oosockets mcast_group"
 ::method nGroupOption private unguarded external "LIBRARY oosockets mcast_option"
 
@@ -7270,6 +7705,40 @@ halted:
 ::method optionWho   private unguarded
   return "DTLSSocket"
 
+/** viaProxy(proxy, host, port [, options [, connectTimeout]]) (class method): a
+    DTLSSocket to host and port through a SOCKS5 proxy, as UDPSocket's viaProxy;
+    the handshake is made at once, with the host, whose name the certificate
+    must have, as new makes it. connectTimeout is for it all. An error is 48.4.
+    proxy .nil: new. */
+::method viaProxy class unguarded
+  signal on halt name halted
+  use strict arg proxy, host, port, options = .nil, connectTimeout = .nil
+  host = host~string
+  call checkHostString host
+  port = checkPort(port, "DTLSSocket~viaProxy")
+  if options \== .nil, \options~isA(.TLSOptions) then
+    raise syntax 88.914 array("options", "TLSOptions")
+  timeout = checkTimeout(connectTimeout, "viaProxy", "connectTimeout")
+  started = .DateTime~new
+  use = proxiesWith(proxy, "UDP", 48.4)
+  last = use~items
+  if use[1] \== .nil | last > 1 then x = relayHost(host)   -- a proxy knows no more than these
+  do i = 1 to last
+    left = timeout
+    if timeout \== .nil then left = max(0.001, timeout - (.DateTime~new - started)~totalSeconds)
+    p = use[i]
+    do
+      if p == .nil then return self~new(host, port, options, left)
+      return self~new(.ProxyRoute~new(p, host, port, left, 48.4, .nil, "UDP"), options)
+    catch c = syntax
+      goOn = i < last & anotherProxyMay(p, c)
+      if timeout \== .nil, timeout - (.DateTime~new - started)~totalSeconds <= 0 then goOn = .false
+      if \goOn then raise syntax (c~code) additional (c~additional)
+    end
+  end
+halted:
+  raise propagate
+
 ::method init
   expose host port closed receiveTimeout sendTimeout accepted peerDers peerChain
   signal on halt name halted
@@ -7282,8 +7751,14 @@ halted:
     host = self~remoteAddress; port = self~remotePort
     return
   end
-  handle = ""
-  if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
+  handle = ""; route = .nil
+  if arg(1, "E"), arg(1)~isA(.ProxyRoute) then do   -- from viaProxy
+    use strict arg route, options
+    host = route~host; port = route~port
+    connectTimeout = route~timeLeft
+    if connectTimeout \== .nil then connectTimeout = max(0, connectTimeout)
+  end
+  else if arg(1, "E"), arg(1)~isA(.DTLSAdopted) then do  -- adopt (P13)
     use strict arg adopted, host, options, connectTimeout
     handle = adopted~handle
     if host == .nil then host = ""           -- the peer's address (the native's)
@@ -7307,20 +7782,34 @@ halted:
   if options == .nil then options = .TLSOptions~new
   where = "(" || host || ", port" port")"
   if handle \== "" then where = "(handle" handle || ")"
+  if route \== .nil then where = where~left(where~length - 1)", through" hostAndPort(route~proxy~host, route~proxy~port)")"
   call clientStaples options, where
   settings = options~settings
   -- The host's lookup, within the timeout, or, without one, within
   -- Network~lookupTimeout: see "Lookups" in oosockets.cpp
-  if timeout >= 0 then do
-    r = self~nConnect(host, port, settings, timeout, -1, handle, localAddress, localPort)
+  if route \== .nil then do                   -- looked up by now, or the proxy's to look up
+    do
+      control = .TCPSocket~new(route)
+      at = relayAt(control, route)
+    catch c = syntax
+      closed = .true
+      if c~code~left(3) \== "48." then raise syntax (c~code) additional (c~additional)
+      raise syntax 48.4 additional (c~additional)
+    end
+    if timeout >= 0 then timeout = max(0, route~timeLeft)
+    r = self~nConnect(host, port, settings, timeout, -1, "", "", 0, -
+                      control~nRelay(at, control~boundPort, .false, route~address, port))
+  end
+  else if timeout >= 0 then do
+    r = self~nConnect(host, port, settings, timeout, -1, handle, localAddress, localPort, .nil)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, r[2], -1, handle, localAddress, localPort)
+      r = self~nConnect(host, port, settings, r[2], -1, handle, localAddress, localPort, .nil)
     end
   end
   else do
-    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft, handle, localAddress, localPort)
+    r = self~nConnect(host, port, settings, -1, .Network~lookupLeft, handle, localAddress, localPort, .nil)
     loop while r[1] == "LOOKUP"
-      r = self~nConnect(host, port, settings, -1, r[2], handle, localAddress, localPort)
+      r = self~nConnect(host, port, settings, -1, r[2], handle, localAddress, localPort, .nil)
     end
   end
   if r[1] == "WRONG" then do
@@ -8804,6 +9293,7 @@ halted:
   if reading then
     do o over list
       if o~isA(.TCPSocket) then if \o~readBusy then o~fillNow(.true)
+      if o~isA(.TCPServerSocket) then o~hearNow
     end
   loop
     -- Those ready by what oosockets.cls itself knows, and then the
@@ -8815,15 +9305,18 @@ halted:
     end
     wait = left
     if some then wait = 0
-    asked = list; askedKinds = kinds; at = .nil
-    if reading then do
-      -- not asked of the system: it would say "ready" for what is the
-      -- other read's (accept's, receive's), time and again
-      asked = .array~new; askedKinds = ""; at = .array~new
-      do i = 1 to list~items
-        if list[i]~readBusy then iterate
-        asked~append(list[i]); askedKinds ||= kinds~subchar(i); at~append(i)
+    -- (nor a server socket behind a proxy, but for reading: it is its
+    -- connection to the proxy that is asked about)
+    asked = .array~new; askedKinds = ""; at = .array~new
+    do i = 1 to list~items
+      o = list[i]
+      if reading, o~readBusy then iterate
+      if o~isA(.TCPServerSocket) then do
+        w = o~waitedOn
+        if w \== o, w == .nil | \reading then iterate
+        o = w
       end
+      asked~append(o); askedKinds ||= kinds~subchar(i); at~append(i)
     end
     r = self~nPoll(asked, askedKinds, nativeMode, wait)
     flagged = .array~new(list~items)
@@ -8836,11 +9329,11 @@ halted:
         -- its buffer says whether that made it ready (a part of a line,
         -- or of a TLS record, does not); the others are ready.
         do i over r[2]
-          o = asked[i]
+          o = list[at[i]]
           if reading, o~isA(.TCPSocket) then do
             if \o~readBusy then o~fillNow(.false)
           end
-          else if at == .nil then flagged[i] = .true
+          else if o~isA(.TCPServerSocket), o~waitedOn \== o then o~hearNow
           else flagged[at[i]] = .true
         end
       end
@@ -9058,11 +9551,12 @@ halted:
 ::attribute port get
 ::attribute address get                      -- the host as the proxy gets it
 ::attribute options get                      -- the TLSOptions for an https:// proxy, or .nil
+::attribute command get                      -- "CONNECT"; "BIND": then host is the only one that may connect, "" anyone; or "UDP", host a DTLSSocket's
 
 ::method init
-  expose proxy password host port address timeout started options
+  expose proxy password host port address timeout started options command
   signal on halt name halted
-  use arg proxy, host, port, timeout, code = 48.3, options = .nil
+  use arg proxy, host, port, timeout, code = 48.3, options = .nil, command = "CONNECT"
   started = .DateTime~new
   text = proxy~string
   r = urlParts(text)
@@ -9071,6 +9565,11 @@ halted:
   proxy = .URL~new(text)
   if wordPos(proxy~scheme, "http https socks4 socks4a socks5 socks5h") == 0 then
     raise syntax 88.917 array("proxy", "must be the URL of an HTTP, HTTPS, SOCKS4, SOCKS4a, SOCKS5 or SOCKS5h proxy; found" urlShown(text))
+  bind = command == "BIND"
+  if bind, proxy~scheme~left(5) \== "socks" then
+    raise syntax 88.917 array("proxy", "must be the URL of a SOCKS proxy, since no other can listen for a server socket; found" urlShown(text))
+  if command == "UDP", proxy~scheme~left(6) \== "socks5" then
+    raise syntax 88.917 array("proxy", "must be the URL of a SOCKS5 proxy, since no other passes datagrams on; found" urlShown(text))
   password = proxy~password
   if password == .nil then password = ""
   if proxy~user \== .nil then do
@@ -9087,23 +9586,34 @@ halted:
     else if proxy~user == "" | proxy~user~length > 255 | password == "" | password~length > 255 then
       raise syntax 88.917 array("proxy", "must have a user and a password of 1 to 255 bytes, or none; found" urlShown(text))
   end
+  who = "host"
+  if bind then who = "peer"
+  if command \== "CONNECT", host == .nil then do   -- anyone may connect; or a UDPSocket's
+    host = ""; port = 0
+    timeout = checkTimeout(timeout, "viaProxy", "connectTimeout")
+    address = "0.0.0.0"
+    return
+  end
   if host~isA(.Collection) then
     raise syntax 88.938 array("A collection of addresses", "a proxy", "one host")
-  if host~string == "" then raise syntax 88.908 array("host")
+  if host~string == "" then raise syntax 88.908 array(who)
   -- it is written into the request
   r = urlHost(host~string)
   if r[1] \== "OK" then
-    raise syntax 88.917 array("host", "must be a host name or an address: it" r[2]"; found" urlVisible(host~string))
+    raise syntax 88.917 array(who, "must be a host name or an address: it" r[2]"; found" urlVisible(host~string))
   host = r[2]
-  if host~length > 255 then raise syntax 88.917 array("host", "must be a name of at most 255 bytes; found" host)
-  text = port~string
-  r = urlPort(text)
-  if r[1] \== "OK" | text == "" then raise syntax 88.917 array("port", "must be a whole number from 1 to 65535; found" urlVisible(text))
-  port = r[2]
+  if host~length > 255 then raise syntax 88.917 array(who, "must be a name of at most 255 bytes; found" host)
+  if bind then port = 0                      -- from any port
+  else do
+    text = port~string
+    r = urlPort(text)
+    if r[1] \== "OK" | text == "" then raise syntax 88.917 array("port", "must be a whole number from 1 to 65535; found" urlVisible(text))
+    port = r[2]
+  end
   timeout = checkTimeout(timeout, "viaProxy", "connectTimeout")
   address = host
   if proxy~scheme~left(6) == "socks4", ipv6Bytes(host) \== .nil then
-    raise syntax 88.917 array("host", "must be an IPv4 address or a name, since a SOCKS4 proxy knows no other; found" host)
+    raise syntax 88.917 array(who, "must be an IPv4 address or a name, since a SOCKS4 proxy knows no other; found" host)
   if proxy~scheme == "socks4", ipv4Bytes(host) == .nil then do
     -- the name is looked up here, and only IPv4 can be sent
     do
@@ -9117,7 +9627,7 @@ halted:
     end
     if address == .nil then
       raise syntax (code) additional (failureItems("the host has no IPv4 address, and a SOCKS4 proxy knows no other (" || -
-        host || ", port" port", through" hostAndPort(proxy~host, proxy~port)")", "EAFNOSUPPORT", 0, "", "PROXY"))
+        proxyWhere(host, port)", through" hostAndPort(proxy~host, proxy~port)")", "EAFNOSUPPORT", 0, "", "PROXY"))
   end
   if proxy~scheme == "socks5", ipv4Bytes(host) == .nil, ipv6Bytes(host) == .nil then do
     -- the name is looked up here; an IPv4 address, if it has one: many
@@ -9137,11 +9647,222 @@ halted:
 halted:
   raise propagate
 
+-- BIND: whether who connected is the one asked for, as far as can be told: the
+-- proxy sees to it, and here only an address that was sent to it is compared.
+::method mayConnect
+  expose host address
+  signal on halt name halted
+  use arg who
+  if host == "" then return .true
+  asked = ipv4Bytes(address)
+  if asked == .nil then asked = ipv6Bytes(address)
+  if asked == .nil then return .true
+  came = ipv4Bytes(who)
+  if came == .nil then came = ipv6Bytes(who)
+  if came == .nil then return .true
+  if came == "00000000"x | came == ("00"x)~copies(16) then return .true
+  return came == asked | came == "00000000000000000000FFFF"x || asked
+halted:
+  raise propagate
+
 -- The seconds left; .nil, no limit.
 ::method timeLeft
   expose timeout started
   if timeout == .nil then return .nil
   return timeout - (.DateTime~new - started)~totalSeconds
+
+::routine socksVersion
+  signal on halt name halted
+  use arg route
+  if route~proxy~scheme~left(6) == "socks4" then return 4
+  return 5
+halted:
+  raise propagate
+
+-- viaProxy's proxies that can have the command ("BIND", "UDP"), in order, an
+-- Array: .nil, none, and URLs. Those of an Array that cannot are left out. What
+-- is wrong in any of them is said before connecting to the first.
+::routine proxiesWith
+  signal on halt name halted
+  use arg proxy, command, code
+  if command == "BIND" then do
+    others = "http https"
+    none = "must have a SOCKS proxy, since no other can listen for a server socket"
+  end
+  else do
+    others = "http https socks4 socks4a"
+    none = "must have a SOCKS5 proxy, since no other passes datagrams on"
+  end
+  many = proxy~isA(.Array)
+  if many then list = proxy
+  else list = .array~of(proxy)
+  if many, list~items == 0 then raise syntax 88.917 array("proxy", "must be .nil, a proxy's URL or an Array of them; found an empty Array")
+  use = .array~new
+  do i = 1 to list~last
+    p = list[i]
+    if p == .nil then do
+      use~append(.nil)
+      iterate
+    end
+    if many, urlParts(p~string)[1] == "OK", wordPos(.URL~new(p~string)~scheme, others) > 0 then iterate
+    do
+      x = .ProxyRoute~new(p, .nil, 0, .nil, code, .nil, command)
+    catch c = syntax
+      if many, c~code == 88.917, c~additional[1] == "proxy" then
+        raise syntax 88.917 array("proxy", "item" i c~additional[2])
+      raise syntax (c~code) additional (c~additional)
+    end
+    use~append(p)
+  end
+  if use~items == 0 then raise syntax 88.917 array("proxy", none)
+  return use
+halted:
+  raise propagate
+
+-- Whether the next proxy of an Array may do, after p failed with c: this one was
+-- not reached, or does not have the command.
+::routine anotherProxyMay
+  signal on halt name halted
+  use arg p, c
+  if p == .nil then return .false
+  if c~code~left(3) \== "48." then return .false
+  if c~additional[1]~startsWith("no connection to the proxy:") then return .true
+  return c~additional[2] == "EOPNOTSUPP" & c~additional[5] == "PROXY"
+halted:
+  raise propagate
+
+-- The address where a proxy takes the datagrams of an association, as it said
+-- on control: a name is looked up.
+::routine relayAt
+  signal on halt name halted
+  use arg control, route
+  control~keepAlive = .true                  -- nothing goes on it any more, and what is in between may forget it
+  address = control~boundAddress
+  if ipv4Bytes(address) \== .nil then return address
+  if address~pos(":") > 0 then return address
+  left = route~timeLeft
+  if left \== .nil then left = max(0.001, left)
+  return .Network~resolve(address, left)[1]
+halted:
+  raise propagate
+
+-- A host to send to, as a SOCKS5 proxy gets it.
+::routine relayHost
+  signal on halt name halted
+  use arg host
+  r = urlHost(host)
+  if r[1] == "OK", host~pos("%") > 0 then r = .array~of("ERROR", "has a zone, which is this machine's own, and the proxy does not know it")
+  if r[1] == "OK", r[2]~length > 255 then r = .array~of("ERROR", "is longer than 255 bytes")
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("host", "must be a host name or an address: it" r[2]"; found" urlVisible(host))
+  return r[2]
+halted:
+  raise propagate
+
+-- viaProxy's peer (TCPServerSocket).
+::routine checkBindPeer
+  signal on halt name halted
+  use arg peer
+  if peer~isA(.Collection) then
+    raise syntax 88.938 array("A collection of addresses", "viaProxy's peer", "one host")
+  if peer~string == "" then raise syntax 88.908 array("peer")
+  r = urlHost(peer~string)
+  if r[1] \== "OK" then
+    raise syntax 88.917 array("peer", "must be a host name or an address: it" r[2]"; found" urlVisible(peer~string))
+  return
+halted:
+  raise propagate
+
+::routine proxyWhere
+  signal on halt name halted
+  use arg host, port
+  if port == 0 then return host              -- BIND's
+  return host || ", port" port
+halted:
+  raise propagate
+
+-- How many bytes more a SOCKS proxy's answer needs: 0, it is whole, or it is
+-- none of SOCKS (socksReply says so).
+::routine socksReplyNeeds
+  signal on halt name halted
+  use arg reply, version
+  have = reply~length
+  if version == 4 then return max(0, 8 - have)
+  if have == 0 then return 4
+  if reply~left(1) \== "05"x then return 0
+  if have < 4 then return 4 - have
+  if reply~subchar(2) \== "00"x then return 0  -- refused: some send no address
+  select case reply~subchar(4)
+    when "01"x then return 10 - have
+    when "04"x then return 22 - have
+    when "03"x then do
+      if have == 4 then return 1
+      return 7 + reply~subchar(5)~c2d - have
+    end
+    otherwise return 0
+  end
+  return
+halted:
+  raise propagate
+
+-- What a whole answer says: .nil, the address and the port; or why not, the
+-- error's name and the number.
+::routine socksReply
+  signal on halt name halted
+  use arg reply, version, command
+  select case command
+    when "BIND" then could = "the proxy could not listen:"
+    when "UDP" then could = "the proxy could not pass datagrams on:"
+    otherwise could = "the proxy could not connect:"
+  end
+  other = .array~of("the proxy did not answer as a SOCKS" || version "proxy", "EPROTO", 0)
+  code = reply~subchar(2)~c2d
+  if version == 4 then do
+    if reply~left(1) \== "00"x | code < 90 | code > 93 then return other
+    select case code
+      when 90 then return .array~of(.nil, addressText(reply~substr(5, 4)), reply~substr(3, 2)~c2d)
+      when 91 then return .array~of(could "it refused or failed", "SOCKS", code)
+      when 92 then return .array~of(could "it cannot reach this machine's identd", "SOCKS", code)
+      otherwise return .array~of(could "this machine's identd gave another user", "EACCES", code)
+    end
+  end
+  if reply~left(1) \== "05"x then return other
+  if code \= 0 then do
+    texts = .array~of("it failed", "its rules do not allow it", "the network cannot be reached", "the host cannot be reached", -
+      "connection refused", "it took too many hops", "it does not make connections", "it does not take this kind of address")
+    if command == "BIND" then texts[7] = "it does not listen for others"
+    if command == "UDP" then texts[7] = "it has no such command"
+    names = "SOCKS EACCES ENETUNREACH EHOSTUNREACH ECONNREFUSED EHOSTUNREACH EOPNOTSUPP EAFNOSUPPORT"
+    if code > 8 then return .array~of(could "error" code, "SOCKS", code)
+    return .array~of(could texts[code], names~word(code), code)
+  end
+  port = reply~right(2)~c2d
+  select case reply~subchar(4)
+    when "01"x then return .array~of(.nil, addressText(reply~substr(5, 4)), port)
+    when "04"x then return .array~of(.nil, addressText(reply~substr(5, 16)), port)
+    when "03"x then return .array~of(.nil, reply~substr(6, reply~subchar(5)~c2d), port)
+    otherwise return other
+  end
+  return
+halted:
+  raise propagate
+
+-- What nRecv has given (TCPSocket~peerStep): "OK" and the bytes, or the first
+-- answer that ends it ("EOF", "ERROR"...).
+::routine answeredSoFar
+  signal on halt name halted
+  use arg answered
+  bytes = ""
+  do r over answered
+    select case r[1]
+      when "OK" then bytes ||= r[2]
+      when "AGAIN", "TIMEOUT" then nop
+      otherwise return r
+    end
+  end
+  return .array~of("OK", bytes)
+halted:
+  raise propagate
 
 -- viaProxy's proxyOptions: .nil or a TLSOptions that a client can use.
 ::routine checkProxyOptions

@@ -54,6 +54,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -70,10 +71,211 @@ struct Settings
     bool loggedOn = false;             // the user who is logged on: no user and password
     std::string service = "HTTP";      // the proxy's, as Kerberos knows it: "HTTP", "rcmd"...
     bool messages = false;             // SOCKS5: Kerberos' own token, without SPNEGO, and wrap and unwrap after it
+    bool datagrams = false;            // ... and the messages may be datagrams, which get lost and overtake each other
     std::string host;                  // the proxy's name, in ASCII
     std::string user, domain, password;   // UTF-8; domain may be empty
     std::string binding;               // RFC 5929's application data, or empty
     std::string random;                // 8 bytes, for NTLM
+};
+
+// Which of the proxy's messages have come, when they may be datagrams: each is
+// taken once, in any order, and none older than the last 1024. Ours, since the
+// libraries do not agree: Windows' takes none after one that is missing, and
+// Heimdal's counts one that was forged as if it had come (measured, 26/12/2026).
+// The number is in clear in RFC 4121's messages (AES), which the library has
+// checked. The older ones (RC4, RFC 1964) hide it: those are taken as they come,
+// as datagrams may come twice anyway.
+class Seen
+{
+public:
+    // message: as it came, or its first 16 bytes
+    bool isNew(const std::string &message)
+    {
+        if (message.size() < 16 || message[0] != 5 || message[1] != 4)
+        {
+            return true;
+        }
+        uint64_t n = 0;
+        for (int i = 8; i < 16; i++)
+        {
+            n = n << 8 | (unsigned char)message[i];
+        }
+        if (!any)
+        {
+            any = true;
+            last = n;
+        }
+        else if ((int64_t)(n - last) > 0)
+        {
+            for (uint64_t k = last + 1; k != n && k - last <= SIZE; k++)
+            {
+                come[k % SIZE] = false;
+            }
+            last = n;
+        }
+        else if (last - n >= SIZE || come[n % SIZE])
+        {
+            return false;
+        }
+        come[n % SIZE] = true;
+        return true;
+    }
+
+private:
+    static const uint64_t SIZE = 1024;
+    bool come[1024] = {};
+    bool any = false;
+    uint64_t last = 0;
+};
+
+// A message of Kerberos' (RFC 4121, a Wrap token of the acceptor's) opened by
+// hand, with the context's key: AES with SHA-1 (RFC 3962), 128 or 256 bits. For
+// Windows, whose own function takes no message after one that is missing, and
+// has no way not to look (measured, 26/12/2026). Cipher has the system's
+//   void aes(const std::string &key, bool decipher, unsigned char *block)
+//   std::string hmac(const std::string &key, const std::string &data)
+// False: it is none, or not one that the proxy made.
+template <class Cipher> class MessageOpener
+{
+public:
+    MessageOpener(Cipher &system, const std::string &contextKey) : with(system)
+    {
+        kc = derive(contextKey, 0x99);
+        ke = derive(contextKey, 0xaa);
+        ki = derive(contextKey, 0x55);
+    }
+
+    bool open(const std::string &t, std::string &out, bool &enciphered)
+    {
+        const size_t MAC = 12;
+        if (t.size() < 16 + MAC || t[0] != 5 || t[1] != 4 || (t[2] & 1) == 0 || (unsigned char)t[3] != 0xff)
+        {
+            return false;
+        }
+        enciphered = (t[2] & 2) != 0;
+        size_t extra = (size_t)(unsigned char)t[4] << 8 | (unsigned char)t[5];
+        size_t turn = (size_t)(unsigned char)t[6] << 8 | (unsigned char)t[7];
+        std::string head = t.substr(0, 16), body = t.substr(16);
+        turn %= body.size();
+        body = body.substr(turn) + body.substr(0, turn);
+        std::string mac = body.substr(body.size() - MAC);
+        body.resize(body.size() - MAC);
+        head[6] = head[7] = 0;                       // as it was when it was signed
+        if (!enciphered)
+        {
+            head[4] = head[5] = 0;
+            if (extra != MAC || !same(with.hmac(kc, body + head), mac))
+            {
+                return false;
+            }
+            out = body;
+            return true;
+        }
+        // what was enciphered: 16 random bytes, the data, extra bytes, the header
+        if (body.size() < 32 + extra)
+        {
+            return false;
+        }
+        decipher(body);
+        if (!same(with.hmac(ki, body), mac) || body.compare(body.size() - 16, 16, head) != 0)
+        {
+            return false;
+        }
+        out = body.substr(16, body.size() - 32 - extra);
+        return true;
+    }
+
+private:
+    Cipher &with;
+    std::string kc, ke, ki;
+
+    static bool same(const std::string &whole, const std::string &mac)
+    {
+        unsigned char differs = whole.size() < mac.size();
+        for (size_t i = 0; i < mac.size() && i < whole.size(); i++)
+        {
+            differs |= (unsigned char)(whole[i] ^ mac[i]);
+        }
+        return differs == 0;
+    }
+
+    // RFC 3961's DK, for the usage 22 (the acceptor's messages)
+    std::string derive(const std::string &key, unsigned char kind)
+    {
+        const unsigned char usage[5] = {0, 0, 0, 22, kind};
+        // its n-fold to 16 bytes: 16 copies, each turned 13 bits more, added in
+        // 16 bytes with the carry brought round
+        unsigned char all[80], block[16];
+        for (int bit = 0; bit < 640; bit++)
+        {
+            int copy = bit / 40, from = ((bit % 40 - 13 * copy) % 40 + 40) % 40;
+            int on = usage[from / 8] >> (7 - from % 8) & 1;
+            all[bit / 8] = (unsigned char)((bit % 8 == 0 ? 0 : all[bit / 8]) | on << (7 - bit % 8));
+        }
+        unsigned sum[16] = {};
+        for (int i = 0; i < 80; i++)
+        {
+            sum[i % 16] += all[i];
+        }
+        for (int pass = 0; pass < 3; pass++)
+        {
+            unsigned carry = 0;
+            for (int i = 15; i >= 0; i--)
+            {
+                sum[i] += carry;
+                carry = sum[i] >> 8;
+                sum[i] &= 255;
+            }
+            sum[15] += carry;
+        }
+        for (int i = 0; i < 16; i++)
+        {
+            block[i] = (unsigned char)sum[i];
+        }
+        std::string made;
+        while (made.size() < key.size())
+        {
+            with.aes(key, false, block);
+            made.append((const char *)block, 16);
+        }
+        made.resize(key.size());
+        return made;
+    }
+
+    // CBC with ciphertext stealing (RFC 3962), from zeros; 32 bytes or more
+    void decipher(std::string &c)
+    {
+        size_t n = c.size(), rest = n % 16 == 0 ? 16 : n % 16, whole = n - rest - 16;
+        std::string before(16, '\0');
+        unsigned char b[16];
+        auto one = [&](size_t at)
+        {
+            std::string now = c.substr(at, 16);
+            memcpy(b, now.data(), 16);
+            with.aes(ke, true, b);
+            for (int i = 0; i < 16; i++)
+            {
+                c[at + i] = (char)(b[i] ^ (unsigned char)before[i]);
+            }
+            before = now;
+        };
+        for (size_t at = 0; at < whole; at += 16)
+        {
+            one(at);
+        }
+        // the last two, exchanged, and the last one cut
+        memcpy(b, c.data() + whole, 16);
+        with.aes(ke, true, b);
+        std::string last(c, whole + 16, rest), end(rest, '\0');
+        for (size_t i = 0; i < rest; i++)
+        {
+            end[i] = (char)(b[i] ^ (unsigned char)last[i]);
+        }
+        last.append((const char *)b + rest, 16 - rest);
+        c.replace(whole, 16, last);
+        one(whole);
+        c.replace(whole + 16, rest, end);
+    }
 };
 
 struct Answer
@@ -223,6 +425,80 @@ inline std::string sspiText(SECURITY_STATUS s)
     return (t.empty() ? "error" : t) + " (" + number + ")";
 }
 
+// What MessageOpener needs of the system.
+class WindowsCipher
+{
+public:
+    WindowsCipher()
+    {
+        BCryptOpenAlgorithmProvider(&aesAlgorithm, BCRYPT_AES_ALGORITHM, nullptr, 0);
+        BCryptSetProperty(aesAlgorithm, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB, sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
+        BCryptOpenAlgorithmProvider(&shaAlgorithm, BCRYPT_SHA1_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+    }
+    ~WindowsCipher()
+    {
+        dropKey();
+        if (aesAlgorithm != nullptr)
+        {
+            BCryptCloseAlgorithmProvider(aesAlgorithm, 0);
+        }
+        if (shaAlgorithm != nullptr)
+        {
+            BCryptCloseAlgorithmProvider(shaAlgorithm, 0);
+        }
+    }
+    WindowsCipher(const WindowsCipher &) = delete;
+    WindowsCipher &operator=(const WindowsCipher &) = delete;
+
+    // One block of 16 bytes. What fails here, the signature says.
+    void aes(const std::string &k, bool decipher, unsigned char *block)
+    {
+        if (key == nullptr || k != keyBytes)         // the same for a whole message
+        {
+            dropKey();
+            keyBytes = k;
+            BCryptGenerateSymmetricKey(aesAlgorithm, &key, nullptr, 0, (PUCHAR)k.data(), (ULONG)k.size(), 0);
+        }
+        ULONG n = 0;
+        if (decipher)
+        {
+            BCryptDecrypt(key, block, 16, nullptr, nullptr, 0, block, 16, &n, 0);
+        }
+        else
+        {
+            BCryptEncrypt(key, block, 16, nullptr, nullptr, 0, block, 16, &n, 0);
+        }
+    }
+
+    // HMAC with SHA-1; empty if it cannot be made, which is no signature.
+    std::string hmac(const std::string &k, const std::string &data)
+    {
+        BCRYPT_HASH_HANDLE h = nullptr;
+        std::string out(20, '\0');
+        bool good = BCryptCreateHash(shaAlgorithm, &h, nullptr, 0, (PUCHAR)k.data(), (ULONG)k.size(), 0) == 0
+            && BCryptHashData(h, (PUCHAR)data.data(), (ULONG)data.size(), 0) == 0 && BCryptFinishHash(h, (PUCHAR)&out[0], 20, 0) == 0;
+        if (h != nullptr)
+        {
+            BCryptDestroyHash(h);
+        }
+        return good ? out : "";
+    }
+
+private:
+    BCRYPT_ALG_HANDLE aesAlgorithm = nullptr, shaAlgorithm = nullptr;
+    BCRYPT_KEY_HANDLE key = nullptr;
+    std::string keyBytes;
+
+    void dropKey()
+    {
+        if (key != nullptr)
+        {
+            BCryptDestroyKey(key);
+        }
+        key = nullptr;
+    }
+};
+
 class Logon
 {
 public:
@@ -306,7 +582,7 @@ public:
         SecBufferDesc od = {SECBUFFER_VERSION, 1, &ob};
         unsigned long got = 0;
         std::wstring target = utf16(set.service + "/" + set.host);
-        const unsigned long protect = ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_INTEGRITY;
+        const unsigned long protect = (set.datagrams ? 0 : ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT) | ISC_REQ_CONFIDENTIALITY | ISC_REQ_INTEGRITY;
         s = InitializeSecurityContextW(&cred, haveCtx ? &ctx : nullptr, (SEC_WCHAR *)target.c_str(),
                                        ISC_REQ_ALLOCATE_MEMORY | (set.messages ? protect : ISC_REQ_CONNECTION) | (set.ntlm ? 0 : ISC_REQ_MUTUAL_AUTH),
                                        0, SECURITY_NATIVE_DREP, id.cBuffers > 0 ? &id : nullptr, 0, &ctx, &od, &got, &ts);
@@ -335,6 +611,10 @@ public:
             if ((got & all) != all || QueryContextAttributesW(&ctx, SECPKG_ATTR_SIZES, &sizes) != SEC_E_OK)
             {
                 return no(UNPROTECTED);
+            }
+            if (set.datagrams && !openByHand())
+            {
+                return no("Windows' Kerberos cannot protect datagrams without AES (SHA-1)");
             }
             ready = true;
         }
@@ -382,6 +662,10 @@ public:
         {
             return false;
         }
+        if (opener)
+        {
+            return opener->open(in, out, enciphered) && seen.isNew(in);
+        }
         SecBuffer b[2] = {{(unsigned long)in.size(), SECBUFFER_STREAM, &in[0]}, {0, SECBUFFER_DATA, nullptr}};
         SecBufferDesc d = {SECBUFFER_VERSION, 2, b};
         unsigned long quality = 0;
@@ -400,6 +684,32 @@ private:
     CtxtHandle ctx;
     SecPkgContext_Sizes sizes;
     bool haveCred = false, haveCtx = false, ready = false;
+    Seen seen;
+    std::unique_ptr<WindowsCipher> cipher;                  // for datagrams, both
+    std::unique_ptr<MessageOpener<WindowsCipher>> opener;
+
+    bool openByHand()
+    {
+        SecPkgContext_SessionKey k = {0, nullptr};
+        SecPkgContext_KeyInfoW info;
+        memset(&info, 0, sizeof(info));
+        bool good = QueryContextAttributesW(&ctx, SECPKG_ATTR_KEY_INFO, &info) == SEC_E_OK
+            && (info.EncryptAlgorithm == 17 || info.EncryptAlgorithm == 18)
+            && QueryContextAttributesW(&ctx, SECPKG_ATTR_SESSION_KEY, &k) == SEC_E_OK && k.SessionKeyLength == (info.EncryptAlgorithm == 17 ? 16u : 32u);
+        if (good)
+        {
+            cipher.reset(new WindowsCipher);
+            opener.reset(new MessageOpener<WindowsCipher>(*cipher, std::string((const char *)k.SessionKey, k.SessionKeyLength)));
+        }
+        for (void *p : {(void *)k.SessionKey, (void *)info.sSignatureAlgorithmName, (void *)info.sEncryptAlgorithmName})
+        {
+            if (p != nullptr)
+            {
+                FreeContextBuffer(p);
+            }
+        }
+        return good;
+    }
 };
 
 #else
@@ -926,13 +1236,14 @@ public:
     // A message of the proxy's. False: not one that it made now, for us; also
     // one that comes twice or after a gap, which the library only remarks on
     // (any answer but 0).
-    bool unwrap(const std::string &data, std::string &out, bool &enciphered)
+    bool unwrap(std::string data, std::string &out, bool &enciphered)
     {
         if (!ready)
         {
             return false;
         }
         OM minor, m, quality = 0;
+        std::string start = data.substr(0, 16);      // MIT's opens a signed one where it is
         Buf in = {data.size(), (void *)data.data()}, o = {0, nullptr};
         int did = 0;
         OM major = gss->unwrap(&minor, ctx, &in, &o, &did, &quality);
@@ -945,7 +1256,7 @@ public:
         {
             gss->release_buffer(&m, &o);
         }
-        return major == 0;
+        return major == 0 && (!set.datagrams || seen.isNew(start));
     }
 
 private:
@@ -953,6 +1264,7 @@ private:
     const Gss *gss = nullptr;
     void *ctx = nullptr, *name = nullptr, *cred = nullptr;
     bool begun = false, ready = false;
+    Seen seen;
 #ifdef __APPLE__
     MacTicket ticket;
 #endif
@@ -1112,8 +1424,8 @@ private:
 #ifdef __APPLE__
             ticket.use(true);
 #endif
-            // mutual; and for messages: replay, sequence, enciphered, signed
-            major = gss->init_sec_context(&minor, cred, &ctx, name, krb5Mechanism(), set.messages ? 2 | 4 | 8 | 16 | 32 : 2, 0,
+            // mutual; and for messages: replay and sequence (not for datagrams: see Seen), enciphered, signed
+            major = gss->init_sec_context(&minor, cred, &ctx, name, krb5Mechanism(), set.messages ? 2 | (set.datagrams ? 0 : 4 | 8) | 16 | 32 : 2, 0,
                                           set.binding.empty() ? nullptr : &b, begun ? &input : nullptr, nullptr, &output, &got, nullptr);
 #ifdef __APPLE__
             ticket.use(false);
