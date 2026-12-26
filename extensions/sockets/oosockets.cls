@@ -135,6 +135,7 @@
     Every socket class has its own, with the values of a new socket of its
     kind. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("TCP", "IPv4")
   all["SO_ERROR"] = .nil
@@ -147,6 +148,8 @@
   all["SO_TYPE"] = "STREAM"
   all["TCP_NODELAY"] = 0
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
@@ -578,6 +581,7 @@ halted:
 -- the proxy's name for Kerberos.
 ::method startLogon private
   expose logon proxyDers
+  signal on halt name halted
   use arg route, kind, service = (.Network~proxyService)
   if service == .nil then service = "HTTP"
   self~endLogon
@@ -592,13 +596,20 @@ halted:
     raise syntax (errorCode(self)) additional (failureItems("the system gives no random numbers (" || -
       route~host || ", port" route~port", through" hostAndPort(route~proxy~host, route~proxy~port)")", "EIO", 0, "", "SOCKET"))
   end
+  return
+halted:
+  raise propagate
 
 ::method endLogon private
   expose logon
+  signal on halt name halted
   if \var("logon") then return
   pointer = logon
   drop logon
   self~nLogonEnd(pointer)
+  return
+halted:
+  raise propagate
 
 -- A step: an Array, "DONE" or "MORE" and the token to send; "NO", why,
 -- whether it was the user or the password, and whether Kerberos knows no such
@@ -767,6 +778,7 @@ halted:
 -- Digest's Proxy-Authorization (RFC 7616) for a challenge's parameters; the
 -- method is CONNECT, but in the tests.
 ::method digestAnswer private
+  signal on halt name halted
   use arg route, p, where, method = "CONNECT"
   algorithm = digestAlgorithm(p)
   hash = algorithm~changeStr("-sess", "")
@@ -801,6 +813,8 @@ halted:
   if p["opaque"] \== .nil then answer ||= ', opaque="'quotedText(p["opaque"])'"'
   if hashed then answer ||= ", userhash=true"
   return answer
+halted:
+  raise propagate
 
 ::method nDigest private external "LIBRARY oosockets proxy_digest"
 ::method nRandomHex private external "LIBRARY oosockets proxy_random_hex"
@@ -1181,11 +1195,14 @@ halted:
     TCPSocket has it, and closes it. A handle that is no socket is a SYNTAX
     condition, 48.3; a socket of another kind, 88.917. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "TCP")
   call adoptFailed r, handle, "a connected TCP socket"
   return self~new(r[2])
+halted:
+  raise propagate
 
 /** handle: the system's socket, a whole number (a file descriptor; on
     Windows, a SOCKET), for a program that hands it to another library or
@@ -1195,16 +1212,22 @@ halted:
     and, once TLS is on, past TLS (in the clear, which breaks the
     connection). */
 ::method handle unguarded
+  signal on halt name halted
   use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
+halted:
+  raise propagate
 
 /** handles: an Array of the system's sockets (see handle): one for a
     TCPSocket; empty once closed. */
 ::method handles unguarded
+  signal on halt name halted
   use strict arg
   return self~nHandles
+halted:
+  raise propagate
 
 /** detach: the handle (see handle), which the TCPSocket gives up without
     closing it: the TCPSocket is closed, the socket is not. What
@@ -1305,6 +1328,7 @@ halted:
     NOTREADY, and "". */
 ::method readUrgent unguarded
   expose name closed st desc
+  signal on halt name halted
   use strict arg
   self~noTlsForUrgent("readUrgent")
   if closed then do
@@ -1316,6 +1340,8 @@ halted:
   if r[1] == "NONE" then return ""
   self~failed(r)
   raise notready description(name) additional(self) return ("")
+halted:
+  raise propagate
 
 /** atUrgentMark: .true when the next byte the program reads is where the
     urgent byte was sent (the mark): all that was sent before it has been
@@ -1324,6 +1350,7 @@ halted:
     SIOCATMARK says that instead). If it fails, NOTREADY, and .false. */
 ::method atUrgentMark unguarded
   expose name closed st desc buffer
+  signal on halt name halted
   use strict arg
   self~noTlsForUrgent("atUrgentMark")
   if closed then do
@@ -1334,16 +1361,22 @@ halted:
   if r[1] == "OK" then return r[2] == 1 & buffer == ""
   self~failed(r)
   raise notready description(name) additional(self) return (.false)
+halted:
+  raise propagate
 
 /** .false (the default): an urgent byte is read apart, by readUrgent.
     .true: it stays in the stream, at its place (SO_OOBINLINE). */
 ::attribute urgentInline get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nUrgentInline(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
+halted:
+  raise propagate
 ::attribute urgentInline set unguarded
   expose name
+  signal on halt name halted
   use strict arg value
   if value \== .true & value \== .false then
     raise syntax 88.927 array("urgentInline", value)
@@ -1352,15 +1385,22 @@ halted:
     self~failed(r)
     raise notready description(name) additional(self)
   end
+  return
+halted:
+  raise propagate
 
 -- Urgent data and TLS: the byte would go past TLS.
 ::method noTlsForUrgent private unguarded
   expose tls name proxyTls proxySigned
+  signal on halt name halted
   use arg who
   if \tls, var("proxySigned") then
     raise syntax (errorCode(self)) additional (failureItems("urgent data would go past the proxy's Kerberos (" || name || ")", "EOPNOTSUPP", 0, "", "PROXY"))
   if tls | var("proxyTls") then
     raise syntax 48.4 additional (failureItems("urgent data would go past TLS (" || name || ")", "EOPNOTSUPP", 0, "", "TLS"))
+  return
+halted:
+  raise propagate
 
 /* ---- input -------------------------------------------------------------- */
 
@@ -1806,16 +1846,22 @@ halted:
   raise propagate
 
 ::method localAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method localPort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** The line end lineOut writes: "0d0a"x (CRLF) unless set. */
 ::attribute lineEnd get unguarded
@@ -1876,12 +1922,16 @@ halted:
     system's default) when the system may wait briefly to join them
     (Nagle's algorithm). */
 ::attribute noDelay get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nNoDelay(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
+halted:
+  raise propagate
 ::attribute noDelay set unguarded
   expose name
+  signal on halt name halted
   use strict arg value
   if value \== .true & value \== .false then
     raise syntax 88.927 array("noDelay", value)
@@ -1890,6 +1940,9 @@ halted:
     self~failed(r)
     raise notready description(name) additional(self)
   end
+  return
+halted:
+  raise propagate
 
 /** .false (the default): a connection without traffic is never checked.
     .true: the system probes the peer now and then (TCP keep-alive), and a
@@ -1898,11 +1951,15 @@ halted:
     keepAliveCount, each the system's own until it is set (typically the
     first probe after two hours). 1 and 0 are .true and .false. */
 ::attribute keepAlive get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nKeepAlive(-1)
   if r[1] \== "OK" then return .false
   return r[2] == 1
+halted:
+  raise propagate
 ::attribute keepAlive set unguarded
+  signal on halt name halted
   use strict arg value
   select
     when value == .true then r = self~nKeepAlive(1)
@@ -1911,6 +1968,9 @@ halted:
       raise syntax 88.927 array("keepAlive", value)
   end
   if r[1] \== "OK" then self~optionFailed(r)
+  return
+halted:
+  raise propagate
 
 /** The seconds without traffic before the first keep-alive probe: a whole
     number, 1 or more. Reads back what was set, or .nil while it is the
@@ -1919,10 +1979,14 @@ halted:
     one socket (OpenBSD), SYNTAX 48.3 (ENOPROTOOPT). */
 ::attribute keepAliveIdle get unguarded
   expose keepIdle
+  signal on halt name halted
   use strict arg
   return keepIdle
+halted:
+  raise propagate
 ::attribute keepAliveIdle set unguarded
   expose keepIdle
+  signal on halt name halted
   use strict arg value
   if \value~isA(.String) then signal bad
   if \value~dataType("W") then signal bad
@@ -1933,6 +1997,8 @@ halted:
   return
 bad:
   raise syntax 88.905 array("keepAliveIdle", value)
+halted:
+  raise propagate
 
 /** The seconds between two keep-alive probes that get no answer
     (TCP_KEEPINTVL): a whole number, 1 or more. Reads back what was set, or
@@ -1941,10 +2007,14 @@ bad:
     keepAlive, which turns the probes on. */
 ::attribute keepAliveInterval get unguarded
   expose keepInterval
+  signal on halt name halted
   use strict arg
   return keepInterval
+halted:
+  raise propagate
 ::attribute keepAliveInterval set unguarded
   expose keepInterval
+  signal on halt name halted
   use strict arg value
   if \value~isA(.String) then signal bad
   if \value~dataType("W") then signal bad
@@ -1955,16 +2025,22 @@ bad:
   return
 bad:
   raise syntax 88.905 array("keepAliveInterval", value)
+halted:
+  raise propagate
 
 /** How many keep-alive probes without an answer end the connection
     (TCP_KEEPCNT): a whole number, 1 or more. Reads back what was set, or
     .nil while it is the system's own. As keepAliveInterval. */
 ::attribute keepAliveCount get unguarded
   expose keepCount
+  signal on halt name halted
   use strict arg
   return keepCount
+halted:
+  raise propagate
 ::attribute keepAliveCount set unguarded
   expose keepCount
+  signal on halt name halted
   use strict arg value
   if \value~isA(.String) then signal bad
   if \value~dataType("W") then signal bad
@@ -1975,6 +2051,8 @@ bad:
   return
 bad:
   raise syntax 88.905 array("keepAliveCount", value)
+halted:
+  raise propagate
 
 /** .nil (the default): close returns at once, and the system goes on
     sending what was written; the program does not learn whether it
@@ -2002,26 +2080,40 @@ bad:
     set: every system has its limits, and Linux reports twice the size
     asked for. 0 on a closed socket. */
 ::attribute receiveBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute receiveBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   r = self~nBufferSize("R", checkBufferSize(value, "TCPSocket~receiveBufferSize="))
   if r[1] \== "OK" then self~optionFailed(r)
+  return
+halted:
+  raise propagate
 
 /** The size in bytes of the system's buffer for what is sent (SO_SNDBUF);
     as receiveBufferSize. */
 ::attribute sendBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute sendBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   r = self~nBufferSize("S", checkBufferSize(value, "TCPSocket~sendBufferSize="))
   if r[1] \== "OK" then self~optionFailed(r)
+  return
+halted:
+  raise propagate
 
 /* ---- TLS ---------------------------------------------------------------- */
 
@@ -2128,9 +2220,12 @@ halted:
     see the chapter.) */
 ::method acceptedIssuers unguarded
   expose tls
+  signal on halt name halted
   use strict arg
   if \tls then return .array~new
   return issuerNames(self~nAcceptedIssuers)
+halted:
+  raise propagate
 
 /** peerCertificate: the certificate the other end presented in the TLS
     handshake, a Certificate: the server's, for a client; the client's, for
@@ -2174,25 +2269,34 @@ halted:
     connection goes through no such proxy. peerCertificate is the host's.
     Still there once the socket is closed. */
 ::method proxyCertificate unguarded
+  signal on halt name halted
   use strict arg
   chain = self~proxyChain
   if chain~items == 0 then return .nil
   return chain[1]
+halted:
+  raise propagate
 
 /** proxyCertificates: an array of the certificates that the https:// proxy
     presented, its own first, as peerCertificates has the host's; empty if
     the connection goes through no such proxy. */
 ::method proxyCertificates unguarded
+  signal on halt name halted
   use strict arg
   return self~proxyChain~copy
+halted:
+  raise propagate
 
 -- The https:// proxy's certificates, as Certificates (made once).
 ::method proxyChain private unguarded
   expose proxyDers proxyChainKept
+  signal on halt name halted
   if var("proxyChainKept") then return proxyChainKept
   if \var("proxyDers") then return .array~new
   proxyChainKept = certificateChain(proxyDers)
   return proxyChainKept
+halted:
+  raise propagate
 
 /** stapledResponse: the OCSP response the server stapled for its
     certificate, an OCSPResponse, checked in the handshake (see
@@ -2536,6 +2640,7 @@ halted:
 -- (poll .true) leaves it for that read.
 ::method lateFailure private unguarded
   expose late
+  signal on halt name halted
   use arg poll
   if \var("late") then return .false
   if late == .nil then return .false
@@ -2543,6 +2648,8 @@ halted:
   if \poll then late = .nil
   self~failed(r)
   return .true
+halted:
+  raise propagate
 
 -- Reads what arrives into the buffer. "OK", "EOF", "TIMEOUT" or "ERROR";
 -- the state is set for the last three, but a poll (chars and lines, which
@@ -2731,6 +2838,7 @@ halted:
 -- The state after a send's result.
 ::method sent private unguarded
   expose st desc
+  signal on halt name halted
   use arg r
   if r[1] == "OK" then do
     self~ready
@@ -2742,6 +2850,8 @@ halted:
   end
   self~failed(r)
   return .false
+halted:
+  raise propagate
 
 ::method ready private unguarded
   expose st desc
@@ -2751,13 +2861,18 @@ halted:
 -- the socket closed by this program.
 ::method endOfStream private unguarded
   expose closed
+  signal on halt name halted
   if closed then self~stopped("closed")        -- whatever came before (Rony, 19/12/2026)
   else self~stopped("EOF")
+  return
+halted:
+  raise propagate
 
 -- The state after a read or a write that could not go on: why is "EOF",
 -- "TIMEOUT" or "closed" (by this program).
 ::method stopped private unguarded
   expose st desc
+  signal on halt name halted
   use arg why
   st = "NOTREADY"; desc = "NOTREADY:"why
   select case why
@@ -2765,12 +2880,19 @@ halted:
     when "TIMEOUT" then self~failedWith(.array~of("ERROR", "timed out", "ETIMEDOUT", 0, "", "SOCKET"))
     otherwise self~failedWith(.array~of("ERROR", "the socket is closed", "EBADF", 0, "", "SOCKET"))
   end
+  return
+halted:
+  raise propagate
 
 -- What failure answers from now on: r, a result of the native layer's.
 ::method failedWith private unguarded
   expose lastFailure
+  signal on halt name halted
   use arg r
   lastFailure = withMore(failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]), r)
+  return
+halted:
+  raise propagate
 
 -- After shutdownInput: what has arrived is taken in and dropped, without
 -- waiting, unless a read under way in another activity is doing it.
@@ -2795,15 +2917,20 @@ halted:
 -- that the peer's close_notify and TLS's own messages are taken in).
 ::method discardInput private unguarded
   expose buffer atEnd closed
+  signal on halt name halted
   buffer = ""; atEnd = .true
   if closed then return
   do 64
     r = self~nRecv(65536, 0)
     if r[1] \== "OK" then leave
   end
+  return
+halted:
+  raise propagate
 
 ::method failed private unguarded
   expose closed st desc
+  signal on halt name halted
   use arg r
   -- closed by this program, while this call waited in another activity
   if closed | r[3] == "EBADF" | r[3] == "ENOTSOCK" then do
@@ -2812,6 +2939,9 @@ halted:
   end
   st = "ERROR"; desc = errorDescription(r)
   self~failedWith(r)
+  return
+halted:
+  raise propagate
 
 -- A server's read, write or handshake that answers "REVOCATION" waits for
 -- the checks after its handshake (see "Checks after the handshake" in
@@ -2840,6 +2970,7 @@ halted:
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose linger readTimeout writeTimeout
+  signal on halt name halted
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("TCPSocket", name, set, readTimeout, "readTimeout")
@@ -2879,6 +3010,8 @@ halted:
   return .nil
 badLinger:
   raise syntax 88.917 array("value", "of SO_LINGER must be two numbers, on or off (1 or 0) and the seconds; found" value)
+halted:
+  raise propagate
 
 -- The attribute an option's name is (read on a closed socket, the name
 -- answers as the attribute); "" for the others.
@@ -2905,8 +3038,11 @@ badLinger:
 -- class (the stream's state is not
 -- touched: the connection is as good as it was).
 ::method optionFailed private unguarded
+  signal on halt name halted
   use arg r
   raise syntax (errorCode(self)) additional (failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 
 /*============================================================================*/
@@ -3225,6 +3361,7 @@ halted:
     the others .nil. As annotation and annotations: option is one, by its
     name; options is all. */
 ::method options unguarded
+  signal on halt name halted
   use strict arg
   self~optionsHere("options")
   closed = self~nOption("SO_TYPE", 0, 0)[1] \== "OK"
@@ -3242,12 +3379,15 @@ halted:
     all[n] = v
   end
   return all
+halted:
+  raise propagate
 
 /** option(name [, value]): the value of an option of the system's; with a
     value, sets it first. Read on a closed socket, a name that is an
     attribute is what the attribute is then; the others, 48.3 (48.4
     for a TLS class). */
 ::method option unguarded
+  signal on halt name halted
   use strict arg name, value = .nil
   self~optionsHere("option")
   set = arg(2, "E")
@@ -3289,6 +3429,8 @@ halted:
   end
 badValue:
   raise syntax 88.903 array("value", value)
+halted:
+  raise propagate
 
 -- Whether a name is not this object's at all (a UnixSocket: TCP's): .nil in
 -- options, and option raises.
@@ -3303,10 +3445,13 @@ badValue:
 -- 48.3 (48.4 for a TLS class): the system refuses the option, or has none of that name
 -- ("MISSING": the same condition, so that a program has one to catch).
 ::method optionRefused private unguarded
+  signal on halt name halted
   use arg name, r
   if r[1] == "MISSING" then
     raise syntax (errorCode(self)) additional (failureItems(name || ": not supported on this system" self~optionWhere, "ENOPROTOOPT", r[2], "", "SOCKET"))
   raise syntax (errorCode(self)) additional (failureItems(name || ":" r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 -- A closed socket's option whose name is an attribute (optionAttribute):
 -- what the attribute answers then, .true and .false as 1 and 0; .nil for
@@ -3477,8 +3622,11 @@ halted:
     newest found (Rony, 6/12/2026). On Windows TLS is Schannel's whatever
     this says, unless OOSOCKETS_TLS=openssl; OpenSSL is DTLS's. */
 ::method openSSLVersion class
+  signal on halt name halted
   use strict arg
   return self~nOpenSSLVersion
+halted:
+  raise propagate
 ::method nCheckIdentity private external "LIBRARY oosockets tls_check_identity"
 ::method nStoreProblem private external "LIBRARY oosockets tls_store_problem"
 ::method nClearRevocationCache class private external "LIBRARY oosockets tls_clear_revocation_cache"
@@ -3491,8 +3639,12 @@ halted:
     connection: a list and a response until their next update, an
     intermediate for a day. */
 ::method clearRevocationCache class
+  signal on halt name halted
   use strict arg
   self~nClearRevocationCache
+  return
+halted:
+  raise propagate
 
 ::method init
   expose trusts minVersion maxVersion clientCertificate pins identities protocols lists version lastLook ocspStapling -
@@ -4461,11 +4613,14 @@ plain:
 /** fingerprintOf(der) (class method): the SHA-256 of der, as 64
     hexadecimal digits. */
 ::method fingerprintOf class
+  signal on halt name halted
   use strict arg der
   r = self~nSha256(der~string)
   if r[1] \== "OK" then
     raise syntax 48.4 additional (failureItems(r[2], r[3], r[4], r[5], r[6]))
   return r[2]~c2x
+halted:
+  raise propagate
 
 /** new(data): the certificate in data, a string: its DER bytes, or PEM
     (the first certificate of it). What is not a certificate is a SYNTAX
@@ -4526,8 +4681,11 @@ halted:
     "hard", one that names no source of it is accepted. */
 ::method isShortLived
   expose der
+  signal on halt name halted
   use strict arg
   return self~nShortLived(der)
+halted:
+  raise propagate
 
 /** The certificate as PEM: base64 between BEGIN and END CERTIFICATE lines. */
 ::method pem
@@ -4643,8 +4801,11 @@ halted:
 -- issuer's among them do not verify its signature, or may not sign lists;
 -- "" if one verifies it, or none is its issuer's.
 ::method signerProblem package
+  signal on halt name halted
   use arg certs
   return self~nSigner(certs)
+halted:
+  raise propagate
 
 /** read(file) (class method): the first revocation list in file (DER, or
     PEM: "X509 CRL"). A file that cannot be read, or has no list, is a
@@ -4720,8 +4881,11 @@ halted:
 
 /** How many certificates it names. */
 ::method count
+  signal on halt name halted
   use strict arg
   return self~nCount
+halted:
+  raise propagate
 
 /** entry(serial): what the list says of the certificate with this serial
     number (hexadecimal, as Certificate's serial; colons and blanks between
@@ -4754,17 +4918,23 @@ halted:
 /** isRevoked(serial): .true if the list names the certificate as revoked
     (a delta list's removeFromCRL does not: it takes one off hold). */
 ::method isRevoked
+  signal on halt name halted
   use strict arg serial
   e = self~entry(serial)
   if e == .nil then return .false
   return e~reason \== "removeFromCRL"
+halted:
+  raise propagate
 
 -- Whether it has expired: its nextUpdate has gone.
 ::method expired package
   expose nextUpdate
+  signal on halt name halted
   numeric digits 20                          -- microseconds since the year 1
   if nextUpdate == .nil then return .false
   return nextUpdate~fullDate < .DateTime~new~toTimeZone(0)~fullDate
+halted:
+  raise propagate
 
 /** The list as PEM, between BEGIN and END X509 CRL lines. */
 ::method pem
@@ -5695,21 +5865,27 @@ halted:
     closes it. A handle that is no socket is a SYNTAX condition, 48.3; a
     socket of another kind, 88.917. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "TCPSERVER")
   call adoptFailed r, handle, "a TCP socket that listens"
   return self~new(r[2])
+halted:
+  raise propagate
 
 /** handle: the system's socket the server listens on, a whole number (a
     file descriptor; on Windows, a SOCKET); .nil once closed. On a name
     with several addresses, or on every address where that is two sockets
     (OpenBSD, DragonFly), the first one's: see handles. */
 ::method handle unguarded
+  signal on halt name halted
   use strict arg
   h = self~handles
   if h~items == 0 then return .nil
   return h[1]
+halted:
+  raise propagate
 
 /** handles: an Array of the system's sockets it listens on: one, or one
     for each address of a name (or two for every address on OpenBSD and
@@ -5813,8 +5989,11 @@ halted:                         -- closed all the same (nClose twice is harmless
 
 -- The TCPSocket for an accepted connection.
 ::method accepted private
+  signal on halt name halted
   use arg pointer
   return .TCPSocket~new(pointer)
+halted:
+  raise propagate
 
 /** readable([timeout]): .true when a client is waiting to be accepted,
     waiting for one up to timeout seconds (.nil, the default: as long as
@@ -5897,26 +6076,41 @@ halted:
     start with these sizes. Reading gives what the system says (see
     TCPSocket~receiveBufferSize); 0 on a closed server socket. */
 ::attribute receiveBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute receiveBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~bufferSize("R", checkBufferSize(value, "TCPServerSocket~receiveBufferSize="))
+  return
+halted:
+  raise propagate
 
 ::attribute sendBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute sendBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~bufferSize("S", checkBufferSize(value, "TCPServerSocket~sendBufferSize="))
+  return
+halted:
+  raise propagate
 
 /** options (class method): as TCPSocket's, with the values of a new
     TCPServerSocket made without an address. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("TCP", "IPv6")
   all["SO_ERROR"] = .nil
@@ -5927,6 +6121,8 @@ halted:
   all["SO_REUSEPORT"] = 0
   all["SO_TYPE"] = "STREAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
@@ -5934,6 +6130,7 @@ halted:
 -- sizes go through the attributes, which see to the sockets accepted.
 ::method optionOfMine private unguarded
   expose acceptTimeout
+  signal on halt name halted
   use arg name, set, value
   if self~isThrough then raise syntax 88.938 array("option", "a server socket behind a proxy", "the TCPSocket that accept returns")
   select case name
@@ -5953,6 +6150,8 @@ halted:
     otherwise nop
   end
   return .nil
+halted:
+  raise propagate
 
 ::method optionAttribute private unguarded
   use arg name
@@ -5966,6 +6165,7 @@ halted:
 
 ::method bufferSize private unguarded
   expose closed where
+  signal on halt name halted
   use arg which, bytes
   if self~isThrough then raise syntax 88.938 array("A buffer's size", "a server socket behind a proxy", "the TCPSocket that accept returns")
   if closed then
@@ -5973,6 +6173,9 @@ halted:
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
     raise syntax (errorCode(self)) additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
+  return
+halted:
+  raise propagate
 
 ::method string unguarded
   expose port
@@ -6160,11 +6363,14 @@ halted:
     stream socket that the program got from elsewhere (see TCPSocket~adopt):
     known by its peer's path, if it has one. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "UNIX")
   call adoptFailed r, handle, "a connected Unix domain stream socket"
   return self~new(r[2], r[3])
+halted:
+  raise propagate
 
 -- TCPSocket's: there is no proxy to a path
 ::method viaProxy class
@@ -6219,41 +6425,57 @@ halted:
     program (see handle). On Windows, which has no socketpair, made from a
     connection over a path in the temporary directory, removed at once. */
 ::method pair class
+  signal on halt name halted
   use strict arg
   r = self~nPair("STREAM")
   if r[1] \== "OK" then
     raise syntax 48.3 additional (failureItems(r[2] "(a pair of Unix domain sockets)", r[3], r[4], r[5], r[6]))
   return .array~of(self~new(r[2], ""), self~new(r[3], ""))
+halted:
+  raise propagate
 
 /** peerProcess: the id of the peer's process, a whole number, as it was
     when the connection was made. A system that does not tell it: a SYNTAX
     condition, 48.3. */
 ::method peerProcess unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("P")
+halted:
+  raise propagate
 
 /** peerUser: the name of the peer's user ("josep"; on Windows
     "DOMAIN\josep"), where the system has no name for its id: the id. */
 ::method peerUser unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("U")
+halted:
+  raise propagate
 
 /** peerUserId: the id of the peer's user: on Unix its uid, a whole
     number; on Windows its SID ("S-1-5-21-..."). */
 ::method peerUserId unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("I")
+halted:
+  raise propagate
 
 ::method peerCredential private unguarded
+  signal on halt name halted
   use arg what
   r = self~nPeer(what)                       -- a closed socket: "socket is closed"
   if r[1] \== "OK" then
     raise syntax 48.3 additional (failureItems(r[2] self~optionWhere, r[3], r[4], r[5], r[6]))
   return r[2]
+halted:
+  raise propagate
 
 /** The values of a new UnixSocket's options on this system (see
     TCPSocket~options): TCP's own are .nil. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("UNIX", "IPv4")
   call optionsWithout all, unixOutside()     -- not a UnixSocket's (optionOutside)
@@ -6265,6 +6487,8 @@ halted:
   all["SO_SNDTIMEO"] = 0
   all["SO_TYPE"] = "STREAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
@@ -6383,23 +6607,30 @@ halted:
 
 ::method accepted private
   expose path
+  signal on halt name halted
   use arg pointer
   return .UnixSocket~new(pointer, path)
+halted:
+  raise propagate
 
 /** adopt(handle) (class method): a UnixServerSocket of a Unix domain
     stream socket that listens, that the program got from elsewhere (see
     TCPServerSocket~adopt), known by its path. Its close leaves the path's
     file where it is: the UnixServerSocket did not make it. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "UNIXSERVER")
   call adoptFailed r, handle, "a Unix domain stream socket that listens"
   return self~new(r[2], r[3])
+halted:
+  raise propagate
 
 /** The values of a new UnixServerSocket's options on this system (see
     TCPSocket~options). */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("UNIX", "IPv4")
   call optionsWithout all, unixOutside()     -- not a UnixServerSocket's (optionOutside)
@@ -6411,6 +6642,8 @@ halted:
   all["SO_REUSEPORT"] = 0
   all["SO_TYPE"] = "STREAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
@@ -6679,6 +6912,7 @@ halted:
     received. Nothing to undo (not connected, or closed): nothing done. */
 ::method disconnect
   expose peer closed late
+  signal on halt name halted
   use strict arg
   if peer == .nil then return
   late = .nil                                  -- of the peer it had
@@ -6689,6 +6923,9 @@ halted:
   r = self~nDisconnect
   if r[1] \== "OK" then self~raiseError(r, "", "")
   peer = .nil
+  return
+halted:
+  raise propagate
 
 /** .true once connect has been made, until disconnect. */
 ::method connected unguarded
@@ -6716,11 +6953,14 @@ halted:                         -- closed all the same (nClose twice is harmless
     socket is. From then on it has it, and closes it. A handle that is no
     socket is a SYNTAX condition, 48.3; a socket of another kind, 88.917. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "UDP")
   call adoptFailed r, handle, "a UDP socket"
   return self~new(r[2])
+halted:
+  raise propagate
 
 /** handle: the system's socket, a whole number (a file descriptor; on
     Windows, a SOCKET); .nil once closed. Of a UDPSocket on a name with
@@ -6728,17 +6968,23 @@ halted:                         -- closed all the same (nClose twice is harmless
     FreeBSD, OpenBSD, DragonFly, Solaris, illumos), the first one's: see
     handles. */
 ::method handle unguarded
+  signal on halt name halted
   use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
+halted:
+  raise propagate
 
 /** handles: an Array of the system's sockets: one, or one for each address
     of a name (or two for every address on NetBSD, macOS, FreeBSD,
     OpenBSD, DragonFly, Solaris and illumos); empty once closed. */
 ::method handles unguarded
+  signal on halt name halted
   use strict arg
   return self~nHandles
+halted:
+  raise propagate
 
 /** detach: the handle, which the UDPSocket gives up without closing it: it
     is closed, the socket is not. Of one on several sockets (see handles), a
@@ -6786,24 +7032,34 @@ halted:
     none does (an empty datagram is 0 too). Never waits; while a receive
     waits in another activity, 0 (the datagram is that receive's). */
 ::method available unguarded
+  signal on halt name halted
   use strict arg
   if self~readBusy then return 0
   return self~nAvailable[2]
+halted:
+  raise propagate
 
 /** .true when datagrams may be sent to broadcast addresses
     (255.255.255.255, or a network's own); .false, the default. */
 ::attribute broadcast get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBroadcast(-1)
   if r[1] == "OK" then return r[2] == 1
   return .false
+halted:
+  raise propagate
 ::attribute broadcast set unguarded
+  signal on halt name halted
   use strict arg value
   if value \== .true & value \== .false then
     raise syntax 88.927 array("broadcast", value)
   self~checkOpen
   r = self~nBroadcast(value)
   if r[1] \== "OK" then self~raiseError(r, "", "")
+  return
+halted:
+  raise propagate
 
 /** The size in bytes of the system's buffer for the datagrams that arrive
     and are not received yet (SO_RCVBUF): when it is full, the system
@@ -6811,66 +7067,95 @@ halted:
     TCPSocket~receiveBufferSize); 0 on a closed socket. A new UDPSocket has
     room for at least 131072 bytes. */
 ::attribute receiveBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute receiveBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   bytes = checkBufferSize(value, "UDPSocket~receiveBufferSize=")
   self~checkOpen
   r = self~nBufferSize("R", bytes)
   if r[1] \== "OK" then self~raiseError(r, "", "")
+  return
+halted:
+  raise propagate
 
 /** The size in bytes of the system's buffer for what is sent (SO_SNDBUF).
     On some systems (macOS) a datagram cannot be bigger than it. */
 ::attribute sendBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute sendBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   bytes = checkBufferSize(value, "UDPSocket~sendBufferSize=")
   self~checkOpen
   r = self~nBufferSize("S", bytes)
   if r[1] \== "OK" then self~raiseError(r, "", "")
+  return
+halted:
+  raise propagate
 
 ::method localAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method localPort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** localAddresses: an Array of the addresses the socket is on,
     localAddress's first: one, unless the socket was made with a name that
     has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
 ::method localAddresses unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("A")
   if r[1] == "OK" then return r[2]
   return .array~new
+halted:
+  raise propagate
 
 /** The connected peer's address and port ("" and 0 if not connected). Through
     a proxy that looks the names up, a name's address is "" until an answer has
     brought it. */
 ::method remoteAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method remotePort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 ::method string unguarded
   expose port
@@ -6895,12 +7180,17 @@ halted:
 
 ::method checkOpen private unguarded
   expose closed port
+  signal on halt name halted
   if closed then
     raise syntax 48.3 additional (failureItems("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
+  return
+halted:
+  raise propagate
 
 /** options (class method): as TCPSocket's, with the values of a new
     UDPSocket made without an address (a MulticastSocket's own). */
 ::method options class
+  signal on halt name halted
   use strict arg
   shares = self == .MulticastSocket | self~isSubclassOf(.MulticastSocket)
   if shares then all = self~nOptions("MULTICAST", "IPv6")
@@ -6913,12 +7203,15 @@ halted:
   all["SO_REUSEPORT"] = shares + 0
   all["SO_TYPE"] = "DGRAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose receiveTimeout sendTimeout
+  signal on halt name halted
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("UDPSocket", name, set, receiveTimeout, "receiveTimeout")
@@ -6936,6 +7229,8 @@ halted:
     otherwise nop
   end
   return .nil
+halted:
+  raise propagate
 
 ::method optionAttribute private unguarded
   use arg name
@@ -6957,6 +7252,7 @@ halted:
 -- this socket's own port.
 ::method raiseError private unguarded
   expose closed port peer
+  signal on halt name halted
   use arg r, host, port2
   if closed then
     raise syntax 48.3 additional (failureItems("the UDP socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
@@ -6968,6 +7264,8 @@ halted:
   if r[1] == "TIMEOUT" then                 -- a name's lookup: Network~lookupTimeout
     raise syntax 48.3 additional (failureItems("timed out (" || where || ")", "ETIMEDOUT", 0, "", "SOCKET"))
   raise syntax 48.3 additional (failureItems(r[2] "(" || where || ")", r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 
 /*============================================================================*/
@@ -7043,11 +7341,14 @@ halted:
 /** pair (class method): an Array of two UnixDatagramSockets connected to
     each other, without a path (socketpair). */
 ::method pair class
+  signal on halt name halted
   use strict arg
   r = self~nPair("DGRAM")
   if r[1] \== "OK" then
     raise syntax 48.3 additional (failureItems(r[2] "(a pair of Unix domain datagram sockets)", r[3], r[4], r[5], r[6]))
   return .array~of(self~new(r[2], ""), self~new(r[3], ""))
+halted:
+  raise propagate
 
 ::method nPeer private unguarded external "LIBRARY oosockets unix_peer"
 
@@ -7056,17 +7357,27 @@ halted:
     connected to a path has a peer the systems do not tell (48.3); one not
     connected has none (88.938). Each datagram's sender: Datagram's. */
 ::method peerProcess unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("P", "peerProcess")
+halted:
+  raise propagate
 ::method peerUser unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("U", "peerUser")
+halted:
+  raise propagate
 ::method peerUserId unguarded
+  signal on halt name halted
   use strict arg
   return self~peerCredential("I", "peerUserId")
+halted:
+  raise propagate
 
 ::method peerCredential private unguarded
   expose peerPath
+  signal on halt name halted
   use arg what, name
   self~checkOpen
   if peerPath == .nil then
@@ -7074,16 +7385,21 @@ halted:
   r = self~nPeer(what)
   if r[1] \== "OK" then self~raiseError(r, "")
   return r[2]
+halted:
+  raise propagate
 
 /** adopt(handle) (class method): a UnixDatagramSocket of a Unix domain
     datagram socket that the program got from elsewhere (see
     UDPSocket~adopt). */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle
   handle = checkHandle(handle)
   r = self~nAdoptHandle(handle, "UNIXDGRAM")
   call adoptFailed r, handle, "a Unix domain datagram socket"
   return self~new(r[2], "")
+halted:
+  raise propagate
 
 /** send(data, path): data as one datagram to the socket on path. On a
     connected socket, send(data). Waits while the receiver's queue is
@@ -7141,17 +7457,22 @@ halted:
     datagrams are received. */
 ::method connect
   expose peerPath
+  signal on halt name halted
   use strict arg to
   to = checkPath(to)
   self~checkOpen
   r = self~nUnixConnect(unixName(to), unixAbstract(to))
   if r[1] \== "OK" then self~raiseError(r, to)
   peerPath = to
+  return
+halted:
+  raise propagate
 
 /** disconnect: undoes connect: send takes a path again, and datagrams from
     anywhere are received. Nothing to undo: nothing done. */
 ::method disconnect
   expose peerPath closed
+  signal on halt name halted
   use strict arg
   if peerPath == .nil then return
   if closed then do
@@ -7161,6 +7482,9 @@ halted:
   r = self~nUnixDisconnect
   if r[1] \== "OK" then self~raiseError(r, "")
   peerPath = .nil
+  return
+halted:
+  raise propagate
 
 ::method connected unguarded
   expose peerPath
@@ -7202,6 +7526,7 @@ halted:
 /** options (class method): as UDPSocket's, with the values of a new
     UnixDatagramSocket: IP's own are .nil. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("UNIXDGRAM", "IPv4")
   call optionsWithout all, unixOutside() datagramOutside()
@@ -7212,6 +7537,8 @@ halted:
   all["SO_REUSEPORT"] = 0
   all["SO_TYPE"] = "DGRAM"
   return all
+halted:
+  raise propagate
 
 -- IP's names (and TCP's) are not a UnixDatagramSocket's: .nil in options,
 -- 88.938 from option.
@@ -7240,12 +7567,17 @@ halted:
 
 ::method checkOpen private unguarded
   expose closed
+  signal on halt name halted
   if closed then
     raise syntax 48.3 additional (failureItems("the Unix datagram socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET"))
+  return
+halted:
+  raise propagate
 
 -- 48.3 for a failure: where is the path it was about, the connected peer's,
 -- or this socket's own.
 ::method raiseError private unguarded
+  signal on halt name halted
   use arg r, to = ""
   self~checkOpen
   if to \== "" then where = unixWhere(to)
@@ -7260,6 +7592,8 @@ halted:
     raise syntax 48.3 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "SOCKET"))
   end
   raise syntax 48.3 additional (failureItems(r[2] where, r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 -- "(path)" for messages; a socket without a path names itself.
 ::routine unixWhere
@@ -7320,6 +7654,7 @@ halted:
 
 ::method init
   expose protocol family peer closed
+  signal on halt name halted
   closed = .false; peer = .nil
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopt
     use strict arg pointer
@@ -7342,6 +7677,9 @@ halted:
   protocol = r[2]
   family = "IPv"r[3]
   if r[5] \== "" then peer = r[5]
+  return
+halted:
+  raise propagate
 
 /** The protocol's number (1: ICMP), and the family, "IPv4" or "IPv6". */
 ::attribute protocol get unguarded
@@ -7387,13 +7725,22 @@ halted:
 
 -- receive, peek and available are UDPSocket's, on these.
 ::method nReceive private unguarded
+  signal on halt name halted
   use arg timeout
   return self~nRawReceive(timeout, .false)
+halted:
+  raise propagate
 ::method nPeek private unguarded
+  signal on halt name halted
   use arg timeout
   return self~nRawReceive(timeout, .true)
+halted:
+  raise propagate
 ::method nAvailable private unguarded
+  signal on halt name halted
   return self~nRawAvailable
+halted:
+  raise propagate
 
 /** headerIncluded: .true, the data that send takes begins with the IP
     header, the program's own; .false, the default, the system writes it.
@@ -7403,15 +7750,22 @@ halted:
     48.3, that names what this system cannot send. What receive gives does
     not change. */
 ::attribute headerIncluded get unguarded
+  signal on halt name halted
   use strict arg
   return self~nRawInfo[4] == 1
+halted:
+  raise propagate
 ::attribute headerIncluded set unguarded
+  signal on halt name halted
   use strict arg value
   if value \== .true & value \== .false then
     raise syntax 88.927 array("headerIncluded", value)
   self~checkOpen
   r = self~nRawHeader(value)
   if r[1] \== "OK" then self~raiseError(r, "")
+  return
+halted:
+  raise propagate
 
 /** connect(host): from now on send(data) goes there, and only its packets
     are received. */
@@ -7436,6 +7790,7 @@ halted:
 /** disconnect: undoes connect. Nothing to undo: nothing done. */
 ::method disconnect
   expose peer closed
+  signal on halt name halted
   use strict arg
   if peer == .nil then return
   if \closed then do
@@ -7443,6 +7798,9 @@ halted:
     if r[1] \== "OK" then self~raiseError(r, "")
   end
   peer = .nil
+  return
+halted:
+  raise propagate
 
 ::method connected unguarded
   expose peer
@@ -7472,17 +7830,23 @@ halted:
     the program got from elsewhere (see UDPSocket~adopt), and its protocol,
     which not every system tells. */
 ::method adopt class
+  signal on halt name halted
   use strict arg handle, protocol
   number = checkProtocol(protocol)
   handle = checkHandle(handle)
   r = self~nRawAdoptHandle(handle, number)
   call adoptFailed r, handle, "a raw socket of" protocolShown(number)
   return self~new(r[2])
+halted:
+  raise propagate
 
 /** The connected peer's address, "" if there is none. */
 ::method remoteAddress unguarded
+  signal on halt name halted
   use strict arg
   return self~nRawInfo[5]
+halted:
+  raise propagate
 
 -- IP's own packets have no ports.
 ::method localPort unguarded
@@ -7511,11 +7875,16 @@ halted:
 
 ::method checkOpen private unguarded
   expose closed
+  signal on halt name halted
   if closed then
     raise syntax 48.3 additional (failureItems("the raw socket is closed" self~optionWhere, "EBADF", 0, "", "SOCKET"))
+  return
+halted:
+  raise propagate
 
 ::method raiseError private unguarded
   expose protocol
+  signal on halt name halted
   use arg r, host = ""
   self~checkOpen
   if host \== "" then where = "(" || host || "," protocolShown(protocol) || ")"
@@ -7523,6 +7892,8 @@ halted:
   if r[1] == "TIMEOUT" then
     raise syntax 48.3 additional (failureItems("timed out" where, "ETIMEDOUT", 0, "", "SOCKET"))
   raise syntax 48.3 additional (failureItems(r[2] where, r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 -- A protocol's number, from its name or number.
 ::routine checkProtocol
@@ -7588,12 +7959,16 @@ halted:
 
 ::method init
   expose timeToLive loopback networkInterface
+  signal on halt name halted
   forward class (super) continue
   timeToLive = 1; loopback = .true; networkInterface = ""
   if arg(1, "E"), arg(1)~isA(.Pointer) then do  -- adopted (P13): as a new one
     self~groupOption("TTL", 1)
     self~groupOption("LOOP", 1)
   end
+  return
+halted:
+  raise propagate
 
 /** joinGroup(group [, interface]): receives, from now on, what is sent to
     group (an IPv4 address from 224.0.0.0 to 239.255.255.255, or an IPv6
@@ -7622,6 +7997,7 @@ halted:
 ::attribute timeToLive get unguarded
 ::attribute timeToLive set unguarded
   expose timeToLive
+  signal on halt name halted
   use strict arg value
   if \isWhole(value) then
     raise syntax 88.903 array("timeToLive", value)
@@ -7629,6 +8005,9 @@ halted:
     raise syntax 88.907 array("timeToLive", 0, 255, value)
   self~groupOption("TTL", value + 0)
   timeToLive = value + 0
+  return
+halted:
+  raise propagate
 
 /** .true, the default: a datagram this socket sends to a group reaches the
     members on this same machine too. On Windows it is the receiving socket
@@ -7637,21 +8016,29 @@ halted:
 ::attribute loopback get unguarded
 ::attribute loopback set unguarded
   expose loopback
+  signal on halt name halted
   use strict arg value
   if value \== .true & value \== .false then
     raise syntax 88.927 array("loopback", value)
   self~groupOption("LOOP", value + 0)            -- 1 or 0
   loopback = value
+  return
+halted:
+  raise propagate
 
 /** The interface datagrams to a group leave from (its name, its index or
     one of its addresses); "", the default: the one the system chooses. */
 ::attribute networkInterface get unguarded
 ::attribute networkInterface set unguarded
   expose networkInterface
+  signal on halt name halted
   use strict arg value
   value = value~string
   self~groupOption("IF", value)
   networkInterface = value
+  return
+halted:
+  raise propagate
 
 ::method string unguarded
   use strict arg
@@ -7677,10 +8064,14 @@ halted:
   raise propagate
 
 ::method groupOption private unguarded
+  signal on halt name halted
   use arg name, value
   self~checkOpen
   r = self~nGroupOption(name, value)
   if r[1] \== "OK" then self~raiseError(r, "", "")
+  return
+halted:
+  raise propagate
 
 
 /*============================================================================*/
@@ -7893,15 +8284,21 @@ halted:
     accepted, its server's socket, which all its clients share. What is
     written to it directly goes past DTLS, in the clear. */
 ::method handle unguarded
+  signal on halt name halted
   use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
+halted:
+  raise propagate
 
 /** handles: an Array of the system's sockets (see handle). */
 ::method handles unguarded
+  signal on halt name halted
   use strict arg
   return self~nHandles
+halted:
+  raise propagate
 
 /** send(data): data as one datagram, encrypted, to the peer. On a client
     a DTLSServerSocket accepted, the first send (or receive) waits for its
@@ -8022,32 +8419,46 @@ halted:                         -- closed all the same (nClose twice is harmless
     shares its DTLSServerSocket's socket, and its sizes are set there (a
     SYNTAX condition, 88.938, says so). 0 on a closed DTLSSocket. */
 ::attribute receiveBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   self~optionsHere("receiveBufferSize")
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute receiveBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~optionsHere("receiveBufferSize=")
   bytes = checkBufferSize(value, "DTLSSocket~receiveBufferSize=")
   self~checkOpen
   r = self~nBufferSize("R", bytes)
   if r[1] \== "OK" then self~raiseError(r)
+  return
+halted:
+  raise propagate
 
 ::attribute sendBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   self~optionsHere("sendBufferSize")
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute sendBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~optionsHere("sendBufferSize=")
   bytes = checkBufferSize(value, "DTLSSocket~sendBufferSize=")
   self~checkOpen
   r = self~nBufferSize("S", bytes)
   if r[1] \== "OK" then self~raiseError(r)
+  return
+halted:
+  raise propagate
 
 /** .true: a DTLSSocket is always secure. */
 ::method secure unguarded
@@ -8102,8 +8513,11 @@ halted:
     Certificate's subject; as a TCPSocket's. Empty on a client a
     DTLSServerSocket accepted. */
 ::method acceptedIssuers unguarded
+  signal on halt name halted
   use strict arg
   return issuerNames(self~nAcceptedIssuers)
+halted:
+  raise propagate
 
 /** peerCertificate: the certificate the other end presented in the
     handshake, a Certificate: the server's, for a client; the client's, for
@@ -8225,6 +8639,7 @@ halted:
 
 ::method keepPeer private unguarded
   expose peerDers stapledDers stapledIssuers closed
+  signal on halt name halted
   if closed | peerDers \== .nil then return
   r = self~nPeerCertificates
   if r[1] == "OK" then do
@@ -8233,31 +8648,46 @@ halted:
     stapledDers = st[2]
     stapledIssuers = st[3]
   end
+  return
+halted:
+  raise propagate
 
 ::method localAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method localPort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** The peer's address and port. */
 ::method remoteAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method remotePort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("R")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** host:port, as given or as accepted ("[::1]:4433" for IPv6). */
 ::method string unguarded
@@ -8282,17 +8712,24 @@ halted:
 
 ::method checkOpen private unguarded
   expose closed host port
+  signal on halt name halted
   if closed then
     raise syntax 48.4 additional (failureItems("the DTLS socket is closed (" || host || ", port" port")", "EBADF", 0, "", "SOCKET"))
+  return
+halted:
+  raise propagate
 
 -- 48.4 for a failure: "TLS error:", also when the socket failed (Rony,
 -- 29/10/2026); additional[5] says which, "SOCKET" or "TLS".
 ::method raiseError private unguarded
   expose host port
+  signal on halt name halted
   use arg r
   self~checkOpen
   where = "(" || host || ", port" port")"
   raise syntax 48.4 additional (withMore(failureItems(r[2] where, r[3], r[4], r[5], r[6]), r))
+halted:
+  raise propagate
 
 -- An accepted DTLSSocket has no options of its own (Rony's R10).
 ::method optionsHere private unguarded
@@ -8304,6 +8741,7 @@ halted:
 /** options (class method): as TCPSocket's, with the values of a new
     DTLSSocket made with new. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("UDP", "IPv4")
   call optionsWithout all, datagramOutside()
@@ -8314,12 +8752,15 @@ halted:
   all["SO_REUSEPORT"] = 0
   all["SO_TYPE"] = "DGRAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose receiveTimeout sendTimeout
+  signal on halt name halted
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("DTLSSocket", name, set, receiveTimeout, "receiveTimeout")
@@ -8337,6 +8778,8 @@ halted:
     otherwise nop
   end
   return .nil
+halted:
+  raise propagate
 
 ::method optionAttribute private unguarded
   use arg name
@@ -8452,15 +8895,21 @@ halted:
     on NetBSD, macOS, FreeBSD, DragonFly, Solaris and illumos, the first
     one's: see handles. */
 ::method handle unguarded
+  signal on halt name halted
   use strict arg
   h = self~nHandles
   if h~items == 0 then return .nil
   return h[1]
+halted:
+  raise propagate
 
 /** handles: an Array of the system's sockets the server receives on. */
 ::method handles unguarded
+  signal on halt name halted
   use strict arg
   return self~nHandles
+halted:
+  raise propagate
 
 /** accept: waits for a client (one that has sent the cookie back) and
     returns its .DTLSSocket; its handshake ends on its first receive or
@@ -8548,25 +8997,34 @@ halted:
   return closed
 
 ::method localAddress unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[2]
   return ""
+halted:
+  raise propagate
 
 ::method localPort unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("L")
   if r[1] == "OK" then return r[3]
   return 0
+halted:
+  raise propagate
 
 /** localAddresses: an Array of the addresses the server receives on,
     localAddress's first: one, unless the server was made with a name that
     has several ("localhost": ::1 and 127.0.0.1). Empty once closed. */
 ::method localAddresses unguarded
+  signal on halt name halted
   use strict arg
   r = self~nAddress("A")
   if r[1] == "OK" then return r[2]
   return .array~new
+halted:
+  raise propagate
 
 /** Seconds accept may wait; .nil, the default: as long as it takes. */
 ::attribute acceptTimeout get unguarded
@@ -8582,35 +9040,54 @@ halted:
     receiving buffer is what decides how many datagrams can wait before the
     system drops what comes. 0 on a closed server. */
 ::attribute receiveBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("R", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute receiveBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~bufferSize("R", checkBufferSize(value, "DTLSServerSocket~receiveBufferSize="))
+  return
+halted:
+  raise propagate
 
 ::attribute sendBufferSize get unguarded
+  signal on halt name halted
   use strict arg
   r = self~nBufferSize("S", -1)
   if r[1] == "OK" then return r[2]
   return 0
+halted:
+  raise propagate
 ::attribute sendBufferSize set unguarded
+  signal on halt name halted
   use strict arg value
   self~bufferSize("S", checkBufferSize(value, "DTLSServerSocket~sendBufferSize="))
+  return
+halted:
+  raise propagate
 
 ::method bufferSize private unguarded
   expose port closed
+  signal on halt name halted
   use arg which, bytes
   if closed then
     raise syntax 48.4 additional (failureItems("the DTLS server socket is closed (port" port")", "EBADF", 0, "", "SOCKET"))
   r = self~nBufferSize(which, bytes)
   if r[1] \== "OK" then
     raise syntax 48.4 additional (failureItems(r[2] "(port" port")", r[3], r[4], r[5], r[6]))
+  return
+halted:
+  raise propagate
 
 /** options (class method): as TCPSocket's, with the values of a new
     DTLSServerSocket made without an address. */
 ::method options class
+  signal on halt name halted
   use strict arg
   all = self~nOptions("UDP", "IPv6")
   call optionsWithout all, datagramOutside()
@@ -8621,12 +9098,15 @@ halted:
   all["SO_REUSEPORT"] = 0
   all["SO_TYPE"] = "DGRAM"
   return all
+halted:
+  raise propagate
 
 ::method nOptions class private external "LIBRARY oosockets socket_options"
 
 -- option's names that are this class's attributes (OptionsByName).
 ::method optionOfMine private unguarded
   expose acceptTimeout
+  signal on halt name halted
   use arg name, set, value
   select case name
     when "SO_RCVTIMEO" then return optionMilliseconds("DTLSServerSocket", name, set, acceptTimeout, "acceptTimeout")
@@ -8644,6 +9124,8 @@ halted:
     otherwise nop
   end
   return .nil
+halted:
+  raise propagate
 
 ::method optionAttribute private unguarded
   use arg name
@@ -9036,36 +9518,50 @@ halted:
     that needs the name itself. A name that has no such form: 88.917,
     which says why. */
 ::method toASCII class unguarded
+  signal on halt name halted
   use strict arg name
   name = name~string
   if name == "" then raise syntax 88.908 array("name")
   r = self~nToASCII(name)
   if r[1] == "OK" then return r[2]
   raise syntax 88.917 array("name", "must be a host name:" r[2]"; found" shownBytes(name))
+halted:
+  raise propagate
 
 /** toUnicode(name) (R3): a host name to show to people: its "xn--" labels
     as the characters they stand for, in UTF-8. A name that has none, or
     that has one that is not valid, is returned as it is. */
 ::method toUnicode class unguarded
+  signal on halt name halted
   use strict arg name
   return self~nToUnicode(name~string)
+halted:
+  raise propagate
 
 /** localHostName (P11): this machine's name, as the system has it
     (gethostname). */
 ::method localHostName class unguarded
+  signal on halt name halted
   use strict arg
   r = self~nLocalHostName
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, "this machine's name")
+  return
+halted:
+  raise propagate
 
 /** localAddresses (P11): an Array of the addresses of this machine's
     interfaces that are up, IPv4 and IPv6, those of loopback interfaces
     last; an IPv6 link-local address with its zone ("fe80::1%eth0"). */
 ::method localAddresses class unguarded
+  signal on halt name halted
   use strict arg
   r = self~nLocalAddresses
   if r[1] == "OK" then return r[2]
   self~raiseLookup(r, "this machine's addresses")
+  return
+halted:
+  raise propagate
 
 /** proxyBasic (class attribute): .true (the default), viaProxy may give an
     http:// proxy that asks for it the password as Basic, in clear, when it
@@ -9256,6 +9752,7 @@ halted:
 /** interfaces (P11): an Array of this machine's network interfaces, in
     the system's order, each a .NetworkInterface. */
 ::method interfaces class unguarded
+  signal on halt name halted
   use strict arg
   r = self~nInterfaces
   if r[1] \== "OK" then self~raiseLookup(r, "this machine's interfaces")
@@ -9264,13 +9761,18 @@ halted:
     list~append(.NetworkInterface~new(i[1], i[2], i[6], i[3], i[4], i[5]))
   end
   return list
+halted:
+  raise propagate
 
 -- A lookup's error, as resolve raises it; "TIMEOUT": its timeout ran out.
 ::method raiseLookup class private unguarded
+  signal on halt name halted
   use arg r, what
   if r[1] == "TIMEOUT" then
     raise syntax 48.3 additional (failureItems("timed out ("what")", "ETIMEDOUT", 0, "", "SOCKET"))
   raise syntax 48.3 additional (failureItems(r[2] "("what")", r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 ::method nPoll class private unguarded external "LIBRARY oosockets sockets_poll"
 
@@ -9486,23 +9988,33 @@ halted:
     datagram's sender (macOS, OpenBSD): a SYNTAX condition, 48.3. A datagram
     of IP, or one a program made: 88.938. */
 ::method peerProcess unguarded
+  signal on halt name halted
   use strict arg
   return self~senderValue("P", "peerProcess")
+halted:
+  raise propagate
 
 /** peerUser: the name of its sender's user (where the system has no name
     for its id: the id). */
 ::method peerUser unguarded
+  signal on halt name halted
   use strict arg
   return self~senderValue("U", "peerUser")
+halted:
+  raise propagate
 
 /** peerUserId: the id of its sender's user, a whole number: the real user
     id on every system (a connection's peer: the effective one). */
 ::method peerUserId unguarded
+  signal on halt name halted
   use strict arg
   return self~senderValue("I", "peerUserId")
+halted:
+  raise propagate
 
 ::method senderValue private unguarded
   expose sender
+  signal on halt name halted
   use arg what, name
   if sender == .nil then
     raise syntax 88.938 array(name, "a Datagram that no UnixDatagramSocket received", "a Datagram a UnixDatagramSocket received")
@@ -9517,6 +10029,8 @@ halted:
   end
   if what == "U" then return .Datagram~nUserName(value)
   return value
+halted:
+  raise propagate
 
 ::method makeString
   expose data
@@ -9729,8 +10243,11 @@ halted:
 -- The seconds left; .nil, no limit.
 ::method timeLeft
   expose timeout started
+  signal on halt name halted
   if timeout == .nil then return .nil
   return timeout - (.DateTime~new - started)~totalSeconds
+halted:
+  raise propagate
 
 -- Why a proxy cannot be used with Network~proxyProtection's protection, and
 -- whether that is what a condition says.
@@ -9950,10 +10467,14 @@ halted:
 
 -- viaProxy's proxyOptions: .nil or a TLSOptions that a client can use.
 ::routine checkProxyOptions
+  signal on halt name halted
   use arg options
   if options == .nil then return
   if \options~isA(.TLSOptions) then raise syntax 88.914 array("proxyOptions", "TLSOptions")
   call clientStaples options, "(proxyOptions)"
+  return
+halted:
+  raise propagate
 
 -- A Proxy-Authenticate header's challenges (RFC 9110, 11.6.1; several may
 -- be in one header, between commas): an Array of Arrays, the scheme and a
@@ -10151,9 +10672,12 @@ halted:
 
 -- A proxy's URL as proxyFor gives it: a URL; "", .nil.
 ::routine proxyMade
+  signal on halt name halted
   use arg text
   if text == "" then return .nil
   return .URL~new(text)
+halted:
+  raise propagate
 
 -- What the system's settings say (sysproxy.h: an Array) for a URL of this kind
 -- ("http", "https", or "ftp", which without a proxy of its own has https's): an
@@ -10162,6 +10686,7 @@ halted:
 -- compatibility"); so is Windows' "socks=" (Chromium's proxy_config.cc);
 -- macOS's own SOCKS proxy is SOCKS5 (Chromium's proxy_chain_util_apple.cc).
 ::routine systemProxiesFrom
+  signal on halt name halted
   use arg says, kind, host, port
   list = .array~new
   select case says[1]
@@ -10232,6 +10757,8 @@ halted:
     otherwise nop
   end
   return list
+halted:
+  raise propagate
 
 -- A desktop's proxy, "[SCHEME://][USER@]HOST[:PORT]" or with a blank before the
 -- port (KDE), as a URL, a string: only checked later. scheme is the one it has
@@ -10266,6 +10793,7 @@ halted:
 -- GLib too, and KDE's "<local>", any name without a dot. A URL counts as its
 -- host.
 ::routine desktopLeftOut
+  signal on halt name halted
   use arg list, host, port
   items = .array~new
   do item over list~translate("  ", "," || "09"x)~space(1)~makeArray(" ")
@@ -10278,6 +10806,8 @@ halted:
     items~append(item)
   end
   return proxyLeftOut(items~makeString("L", ","), host, port)
+halted:
+  raise propagate
 
 -- Whether Windows' list of what goes without a proxy has the host: items
 -- between ";" or blanks: "[scheme://]host[:port]", where "*" is any
@@ -10330,6 +10860,7 @@ halted:
 -- it, "example.com", ".example.com" or "*.example.com"; an address, or a
 -- network, "10.0.0.0/8"; and after any, ":port", for that port alone.
 ::routine proxyLeftOut
+  signal on halt name halted
   use arg list, host, port
   b = addressBytes(host)
   host = host~strip("T", ".")
@@ -10357,6 +10888,8 @@ halted:
     if name \== "", host == name | host~endsWith("."name) then return .true
   end
   return .false
+halted:
+  raise propagate
 
 
 /*============================================================================*/
@@ -10400,12 +10933,16 @@ halted:
 
 /** new(url) */
 ::method init
+  signal on halt name halted
   use strict arg url
   url = url~string
   r = urlParts(url)
   if r[1] \== "OK" then
     raise syntax 88.917 array("url", "must be a URL:" r[2]"; found" urlShown(url))
   self~setParts(r)
+  return
+halted:
+  raise propagate
 
 -- What urlParts returned.
 ::method setParts private
@@ -10449,12 +10986,16 @@ halted:
 ::attribute host get
 ::method "host="
   expose host
+  signal on halt name halted
   use strict arg value
   value = value~string
   r = urlHost(value)
   if r[1] \== "OK" then
     raise syntax 88.917 array("host", "must be a host name or an address: it" r[2]"; found" urlVisible(value))
   host = r[2]
+  return
+halted:
+  raise propagate
 
 /** The port; the scheme's own if the URL gives none, .nil if the scheme
     has none here. Setting .nil goes back to the scheme's. */
@@ -10511,6 +11052,7 @@ halted:
     redirection of this URL, stands for: a new URL (RFC 3986, 5.2). */
 ::method resolve
   expose scheme user password host port query
+  signal on halt name halted
   use strict arg reference
   reference = reference~string
   first = reference~verify(":/?#", "M")
@@ -10540,6 +11082,8 @@ halted:
   new = self~copy
   new~setParts(r)
   return new
+halted:
+  raise propagate
 
 /** The URL, its password too, so that new makes the same one of it; the
     port only if it is not the scheme's own. */
@@ -10584,6 +11128,7 @@ halted:
 -- and fragment (.nil for what it does not have), or "ERROR" and what is
 -- wrong with it, which never shows the password.
 ::routine urlParts
+  signal on halt name halted
   use arg url
   if url == "" then return .array~of("ERROR", "it is empty")
   p = url~pos(":")
@@ -10646,6 +11191,8 @@ halted:
   if port[1] \== "OK" then return .array~of("ERROR", "its port" port[2])
   if tail[1] \== "OK" then return tail
   return .array~of("OK", scheme~lower, user, password, h[2], port[2], tail[2], tail[3], tail[4])
+halted:
+  raise propagate
 
 -- path[?query][#fragment]: "OK" and the three, or "ERROR" and why not.
 ::routine urlTail
@@ -10699,6 +11246,7 @@ halted:
 -- A host, an IPv6 address without its brackets: "OK" and how the sockets
 -- take it, or "ERROR" and what is wrong with it.
 ::routine urlHost
+  signal on halt name halted
   use arg host
   if host == "" then return .array~of("ERROR", "is empty")
   if host~verify(xrange("00"x, "1F"x) || "7F"x, "M") > 0 then return .array~of("ERROR", "has a control character")
@@ -10735,6 +11283,8 @@ halted:
       return .array~of("ERROR", "ends in a number and is not an IPv4 address: four numbers from 0 to 255, without leading zeros")
   end
   return .array~of("OK", host)
+halted:
+  raise propagate
 
 -- A part as a URL writes it: "OK" and the part, what is not ASCII in it
 -- encoded, or "ERROR" and what it has that cannot be there.
@@ -11535,6 +12085,7 @@ halted:
 -- "*." and a name for any one label before it; in its ASCII form (R3),
 -- lowercase, without a dot at the end.
 ::routine sniNames
+  signal on halt name halted
   use arg value, what
   if value~isA(.Array) then items = value~allItems
   else items = .array~of(value)
@@ -11559,6 +12110,8 @@ halted:
   if names~items == 0 then
     raise syntax 88.917 array(what, "must have at least one name")
   return names
+halted:
+  raise propagate
 
 -- What a server's options, a TLSOptions that must have its certificate,
 -- say (TLSOptions~settings). A server cannot pin: said, not ignored.
@@ -11876,6 +12429,7 @@ halted:
 -- The responses r (a result of nStapled: DER, "" for none) as an Array of
 -- count items, OCSPResponse objects or .nil.
 ::routine stapledList
+  signal on halt name halted
   use arg r, chain
   out = .array~new
   do i = 1 to chain~items
@@ -11897,6 +12451,8 @@ halted:
     end
   end
   return out
+halted:
+  raise propagate
 
 -- A response to staple, as problems names it.
 ::routine stapleName
@@ -11918,6 +12474,7 @@ halted:
 -- Else from the error's name and, for a certificate, also our own text
 -- (a pin has no name, a server's handshake always the name "TLS").
 ::routine failureItems
+  signal on halt name halted
   use arg text, name, number, system, layer
   if text~pos("it is not in UTF-8") > 0 then text = shownBytes(text)
   if "X509_V_ERR_HOSTNAME_MISMATCH ERRSECHOSTNAMEMISMATCH CERT_E_CN_NO_MATCH"~wordPos(name~string~upper) > 0 then
@@ -11930,6 +12487,8 @@ halted:
   end
   else kind = failureKind(text~string, name~string~upper, layer)
   return .array~of(text, name, number, system, layer, kind)
+halted:
+  raise propagate
 
 -- The alert about this end's certificate that an error of TLS's stands for
 -- (Rony, 18/12/2026), or "". OpenSSL's number is 1000 and the alert's;
@@ -11962,6 +12521,7 @@ halted:
 -- with the form that was compared, "(möller.example = xn--mller-jua.example,
 -- port 443)".
 ::routine withASCII
+  signal on halt name halted
   use arg text
   at = text~lastPos(", port ")
   if at == 0 then return text
@@ -11972,6 +12532,8 @@ halted:
   if r[1] \== "OK" then return text
   if r[2] == host then return text
   return text~left(at - 1) "=" r[2] || text~substr(at)
+halted:
+  raise propagate
 
 -- A text with the bytes that are not UTF-8 as Rexx writes them: m'FC'xller.
 ::routine shownBytes
@@ -12069,10 +12631,13 @@ halted:
   raise propagate
 
 ::routine clientStaples
+  signal on halt name halted
   use arg options, where
   if options == .nil then return
   if \options~staples then return
   raise syntax 48.4 additional (failureItems("a client cannot staple an OCSP response: OpenSSL and Schannel send none for a client's certificate" where, "", 0, "", "TLS"))
+halted:
+  raise propagate
 
 -- OOSOCKETS_TEST_STAPLE_REFRESH: the seconds until a response to staple is
 -- fetched again (the tests); .nil if not set, and in a build without the
@@ -12104,6 +12669,7 @@ halted:
 -- as Certificates, in the order of the chain: each followed by the one
 -- that issued it, as far as they go; what is left, as it came.
 ::routine certificateChain
+  signal on halt name halted
   use arg ders
   chain = .array~new
   rest = .array~new
@@ -12125,6 +12691,8 @@ halted:
     chain~append(c)
   end
   return chain
+halted:
+  raise propagate
 
 /*============================================================================*/
 /* Online checking and missing intermediates: the fetching                    */
@@ -12146,9 +12714,13 @@ halted:
 
 ::method init
   expose limit started
+  signal on halt name halted
   use arg limit                              -- seconds, or .nil
   numeric digits 20
   started = .DateTime~new~fullDate
+  return
+halted:
+  raise propagate
 
 /* round(jobs, left): fetches jobs (each an Array: kind, URL, OCSP request,
    key) with left seconds of the handshake's (-1, none). An Array: the
@@ -12507,10 +13079,14 @@ halted:
 -- The name a server's certificate must have, where nothing is looked up
 -- (startTLS, adopt): one that is no host name is refused as a lookup would.
 ::routine checkServerName
+  signal on halt name halted
   use arg host, where
   r = .Network~nToASCII(host)
   if r[1] \== "OK" then
     raise syntax 48.4 additional (failureItems("not a host name:" r[2] where, "EAI_NONAME", 0, "", "TLS"))
+  return
+halted:
+  raise propagate
 
 -- A client's own end (P7): "" for .nil, 0 for .nil.
 ::routine checkLocalAddress
@@ -12672,11 +13248,14 @@ halted:
 
 -- What adopt's native answered: "OK"; else the SYNTAX condition.
 ::routine adoptFailed
+  signal on halt name halted
   use arg r, handle, wanted
   if r[1] == "OK" then return
   if r[1] == "WRONG" then
     raise syntax 88.917 array("handle", "must be" wanted"; found" r[2] "(handle" handle")")
   raise syntax 48.3 additional (failureItems(r[2] "(handle" handle")", r[3], r[4], r[5], r[6]))
+halted:
+  raise propagate
 
 ::routine errorCode
   use arg o
