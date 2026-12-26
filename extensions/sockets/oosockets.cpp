@@ -24256,7 +24256,8 @@ static RexxArrayObject unixNoFile(RexxMethodContext *context)
 // nUnixSend(data, path, abstract, timeout): one datagram to path (to the
 // connected peer if path is ""): "OK"; "AGAIN" and the seconds left, while
 // the receiver's queue is full (called again then, for HALT); "TIMEOUT"; or
-// an error. timeout < 0: as long as it takes.
+// an error; "NOMEMORY" and the seconds left (0: no more), Linux, as AGAIN.
+// timeout < 0: as long as it takes.
 RexxMethod5(RexxArrayObject, unix_dgram_send, CSELF, cself, RexxStringObject, data, CSTRING, path,
             logical_t, abstract, double, timeout)
 {
@@ -24286,13 +24287,31 @@ RexxMethod5(RexxArrayObject, unix_dgram_send, CSELF, cself, RexxStringObject, da
     bool widened = false;
     for (;;)
     {
-        long n = to ? (long)sendto(s->fd, p, (int)size, SEND_FLAGS, (struct sockaddr *)&a, len)
-                    : (long)send(s->fd, p, (int)size, SEND_FLAGS);
+        long n = -1;
+        int e = 0;
+#ifdef OOSOCKETS_TEST_SWITCHES
+        // OOSOCKETS_TEST_NO_MEMORY: how many tries find no memory (Linux)
+        static std::atomic<int> tried{0};
+        int without = testMs("OOSOCKETS_TEST_NO_MEMORY");
+        if (without <= 0)
+        {
+            tried = 0;
+        }
+        else if (tried++ < without)
+        {
+            e = ENOBUFS;
+        }
+        if (e == 0)
+#endif
+        {
+            n = to ? (long)sendto(s->fd, p, (int)size, SEND_FLAGS, (struct sockaddr *)&a, len)
+                   : (long)send(s->fd, p, (int)size, SEND_FLAGS);
+            e = n >= 0 ? 0 : lastError();
+        }
         if (n >= 0)
         {
             return statusResult(context, "OK");
         }
-        int e = lastError();
         if (interrupted(e))
         {
             continue;
@@ -24308,13 +24327,30 @@ RexxMethod5(RexxArrayObject, unix_dgram_send, CSELF, cself, RexxStringObject, da
             }
         }
   #ifdef __linux__
-        // Linux's full queue is EAGAIN; its ENOBUFS is a datagram larger
-        // than the system can take in one piece (above 4,263,616 bytes on
-        // x86_64, measured; more on 64-bit ARM), which waiting does not
-        // change.
+        // Linux's full queue is EAGAIN; ENOBUFS, that it has no memory now
+        // for all but 69,632 bytes of the datagram in one piece. It may
+        // have it later; never above some size: 4,263,616 bytes on x86_64
+        // (measured), more on 64-bit ARM.
         if (e == ENOBUFS)
         {
-            return errorResult(context, EMSGSIZE);
+    #ifdef __x86_64__
+            if (size > 4263616)
+            {
+                return errorResult(context, EMSGSIZE);
+            }
+    #endif
+            if (s->closing)
+            {
+                return closedResult(context);
+            }
+            bool over = hasDeadline && Clock::now() >= deadline;
+            if (over || Clock::now() >= sliceEnd)
+            {
+                return statusResult(context, "NOMEMORY", over ? context->WholeNumber(0)
+                                                              : context->DoubleToObject(secondsLeft(hasDeadline, deadline)));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
         }
   #endif
 #endif
