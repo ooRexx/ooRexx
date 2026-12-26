@@ -496,22 +496,31 @@ void StreamInfo::checkStreamType()
  *
  * This raises a NOTREADY condition if any errors occur on the
  * close.
+ *
+ * @param errorString
+ *               The result of a failed close is the string ERROR:n, not
+ *               the default result.
  */
-void StreamInfo::close()
+void StreamInfo::close(bool errorString)
 {
     // do the stream close
     bool closed = fileInfo.close();
     // free our data buffer
     freeBuffer();
+    // no longer open for business, even if there was an error
+    isopen = false;
+    state = StreamUnknown;
     // and raise a NOTREADY condition if anything went amiss
     if (!closed)
     {
-        defaultResult = context->WholeNumberToObject(HOST_ERRNO(fileInfo.errorInfo()));
+        if (errorString)
+        {
+            char work[30];
+            snprintf(work, sizeof(work), "ERROR:%d", HOST_ERRNO(fileInfo.errorInfo()));
+            defaultResult = context->NewStringFromAsciiz(work);
+        }
         notreadyError();
     }
-    // no longer open for business
-    isopen = false;
-    state = StreamUnknown;
 }
 
 /**
@@ -2180,7 +2189,7 @@ const char *StreamInfo::streamClose()
         return "";                        /* return empty string               */
     }
 
-    close();                            /* go close the stream               */
+    close(true);                        /* go close the stream               */
     return "READY:";                    /* return the success indicator      */
 }
 
@@ -2313,7 +2322,7 @@ const char *StreamInfo::streamOpen(const char *options)
     // if already open, make sure we close this
     if (isopen)
     {
-        close();
+        close(true);
     }
 
     // we sorted out the characteristics of this during the init.  Make

@@ -95,7 +95,7 @@ public:
     void  eof();
     void  checkEof();
     void  checkStreamType();
-    void  close();
+    void  close(bool errorString = false);
     const char *openStd(const char *options);
     const char *handleOpen(const char *options);
     void  resetFields();

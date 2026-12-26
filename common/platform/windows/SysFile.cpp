@@ -268,10 +268,12 @@ bool SysFile::close()
         return true;
     }
 
-    // if we're buffering, make sure the buffers are flushed
-    if (buffered)
+    // if we're buffering, make sure the buffers are flushed.  We close the
+    // file even if that fails, but the caller needs to know about lost data
+    int flushError = 0;
+    if (buffered && !flush())
     {
-        flush();
+        flushError = errInfo;
     }
     // free out storage areas first
     if (filename != NULL)
@@ -284,6 +286,11 @@ bool SysFile::close()
         free(buffer);
         buffer = NULL;
     }
+    // the buffer is gone, with any data that could not be written: a flush()
+    // when the file is opened again must not look for it
+    bufferPosition = 0;
+    bufferedInput = 0;
+    writeBuffered = false;
     errInfo = 0;
     // if we opened this handle, we need to close it too.
     if (openedHandle)
@@ -300,6 +307,12 @@ bool SysFile::close()
     // always clear this on a close
     fileHandle = -1;
 
+    // the data still in the buffer is lost
+    if (flushError != 0)
+    {
+        errInfo = flushError;
+        return false;
+    }
     return true;
 }
 
@@ -316,11 +329,17 @@ bool SysFile::flush()
         if (writeBuffered && bufferPosition > 0)
         {
             // write this out...but if it fails, we need to bail
-            ssize_t written = writeData(buffer, bufferPosition);
+            size_t partial;
+            ssize_t written = writeData(buffer, bufferPosition, &partial);
             // did we have an error?
             if (written <= 0)
             {
                 errInfo = errno;
+                // keep the data that did not get written, and only that, so
+                // that a later flush can write it
+                memmove(buffer, buffer + partial, bufferPosition - partial);
+                bufferPosition -= partial;
+                filePointer += partial;
                 return false;
             }
             // update the real output position
@@ -377,7 +396,10 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
         // do we have pending output in the buffer?
         if (writeBuffered)
         {
-            flush();
+            if (!flush())
+            {
+                return false;
+            }
             writeBuffered = false;
             bufferPosition = 0;
             bufferedInput = 0;
@@ -485,10 +507,12 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
  *
  * @param data   The data to write.
  * @param length The data length.
+ * @param partial
+ *               If given, the number of bytes written before any error.
  *
  * @return The number of bytes written, or -1 on error
  */
-ssize_t SysFile::writeData(const char *data, size_t length)
+ssize_t SysFile::writeData(const char *data, size_t length, size_t *partial)
 {
     // anytime we write data to the stream, we invalidate our cached
     // file size because it's likely no longer valid
@@ -510,11 +534,19 @@ ssize_t SysFile::writeData(const char *data, size_t length)
         // write error?  bail out
         if (justWritten <= 0)
         {
+            if (partial != NULL)
+            {
+                *partial = bytesWritten;
+            }
             return -1;
         }
         length -= justWritten;
         bytesWritten += justWritten;
         data += justWritten;
+    }
+    if (partial != NULL)
+    {
+        *partial = bytesWritten;
     }
     return bytesWritten;
 }
@@ -532,6 +564,9 @@ ssize_t SysFile::writeData(const char *data, size_t length)
  */
 bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
 {
+    // nothing written yet, in case we have an error
+    bytesWritten = 0;
+
     // writing zero bytes is a NOP
     if (len == 0)
     {
@@ -569,7 +604,10 @@ bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
         if (len > bufferSize)
         {
             // flush an existing data from the buffer
-            flush();
+            if (!flush())
+            {
+                return false;
+            }
             // write this out directly
             ssize_t written = writeData(data, len);
             // oh, oh...got a problem
@@ -585,7 +623,6 @@ bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
             return true;
         }
 
-        bytesWritten = len;
         // ok, we have can fit in the buffer, but we might need to do this
         // in chunks
         while (len > 0)
@@ -593,8 +630,17 @@ bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
             // is the buffer full?
             if (bufferPosition == bufferSize)
             {
-                // flush the buffer now
-                flush();
+                // flush the buffer now.  If that fails there is no room for
+                // the rest of the data
+                if (!flush())
+                {
+                    // take back what we have added, so that the program can
+                    // write the data again
+                    size_t added = bytesWritten < bufferPosition ? bytesWritten : bufferPosition;
+                    bufferPosition -= added;
+                    bytesWritten -= added;
+                    return false;
+                }
             }
 
             // append to the buffer
@@ -604,6 +650,7 @@ bool SysFile::write(const char *data, size_t len, size_t &bytesWritten)
             bufferPosition += blocksize;
             data += blocksize;
             len -= blocksize;
+            bytesWritten += blocksize;
         }
         return true;
     }
@@ -695,6 +742,11 @@ bool SysFile::putLine(const char *buffer, size_t len, size_t &bytesWritten)
     {
         bytesWritten += termlen;
         return true;
+    }
+    // no line end: take back the line too, if it is still in the buffer
+    if (buffered && writeBuffered)
+    {
+        bufferPosition -= len < bufferPosition ? len : bufferPosition;
     }
     return false;
 }
@@ -881,7 +933,10 @@ bool SysFile::nextLine(size_t &bytesRead)
 bool SysFile::seekForwardLines(int64_t startPosition, int64_t &lineCount, int64_t &endPosition)
 {
     // make sure we flush any output data
-    flush();
+    if (!flush())
+    {
+        return false;
+    }
 
     // get a buffer for searching
     char *buffer = (char *)malloc(LINE_POSITIONING_BUFFER);
@@ -963,7 +1018,10 @@ bool SysFile::setPosition(int64_t location, int64_t &position)
     if (writeBuffered)
     {
         // flush any pending data
-        flush();
+        if (!flush())
+        {
+            return false;
+        }
         // reset all buffer pointers
         writeBuffered = false;
         bufferPosition = 0;

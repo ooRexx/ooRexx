@@ -143,7 +143,7 @@ public:
 
 protected:
     void   getStreamTypeInfo();
-    ssize_t writeData(const char *data, size_t length);
+    ssize_t writeData(const char *data, size_t length, size_t *partial = NULL);
 
     int    fileHandle;      // separate file handle
     int    errInfo;         // last error info
