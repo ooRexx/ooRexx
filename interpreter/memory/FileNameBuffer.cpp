@@ -35,6 +35,7 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
+#include <new>
 #include "RexxCore.h"
 #include "FileNameBuffer.hpp"
 #include "ActivityManager.hpp"
@@ -76,7 +77,7 @@ void FileNameBuffer::init(size_t initial)
     }
 
     bufferSize = initial;
-    buffer = new char[bufferSize];
+    buffer = new (std::nothrow) char[bufferSize];
 
     // if we can't allocate, then raise the error
     if (buffer == NULL)
@@ -100,7 +101,7 @@ void FileNameBuffer::ensureCapacity(size_t c)
 
     if (bufferSize < newSize)
     {
-        char *newBuffer = new char[newSize];
+        char *newBuffer = new (std::nothrow) char[newSize];
 
         // if we can't allocate, then raise the error
         if (newBuffer == NULL)
@@ -119,10 +120,18 @@ void FileNameBuffer::ensureCapacity(size_t c)
 
 
 /**
- * Handle a memory error. Base implementation is for just raising a normal exception.
- * This can only be used within internal code when the kernel lock is held.
+ * Handle a memory error.  Base implementation is for just raising a normal exception.
+ * This can only be done when this thread holds the kernel lock.  Native methods and
+ * routines run without it, and they get here too: directly, or because a virtual
+ * call made in a constructor does not reach the subclasses.  There we throw what new
+ * would have thrown, and NativeActivation turns it into the same error.
  */
 void FileNameBuffer::handleMemoryError()
 {
+    Activity *activity = ActivityManager::currentActivity;
+    if (activity == OREF_NULL || !activity->isThread(SysActivity::queryThreadID()))
+    {
+        throw std::bad_alloc();
+    }
     reportException(Error_System_resources);
 }

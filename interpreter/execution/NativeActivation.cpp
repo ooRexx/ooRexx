@@ -41,6 +41,7 @@
 /* Primitive Native Activation Class                                          */
 /*                                                                            */
 /******************************************************************************/
+#include <new>
 #include "RexxCore.h"
 #include "StringClass.hpp"
 #include "ArrayClass.hpp"
@@ -1300,6 +1301,7 @@ void NativeActivation::run(MethodClass *_method, NativeMethod *_code, RexxObject
     PNATIVEMETHOD methp = _code->getEntry();
 
     size_t activityLevel = activity->getActivationLevel();
+    bool outOfMemory = false;                // the native code has run out of C++ storage
     trapErrors = true;                       // we trap errors from here
     try
     {
@@ -1317,6 +1319,16 @@ void NativeActivation::run(MethodClass *_method, NativeMethod *_code, RexxObject
     }
     catch (NativeActivation *)
     {
+    }
+    // new has failed in the native code.  Any other frame above this one has not been
+    // unwound, and then there is no way to go on.
+    catch (std::bad_alloc &)
+    {
+        if (activity->getTopStackFrame() != this)
+        {
+            throw;
+        }
+        outOfMemory = true;
     }
     // there is a subtle interaction between native and rexx activations when
     // native calls make calls to APIs that in turn invoke Rexx code.  When conditions
@@ -1354,6 +1366,10 @@ void NativeActivation::run(MethodClass *_method, NativeMethod *_code, RexxObject
     receiver = OREF_NULL;
 
     checkConditions();                   // see if we have conditions to raise now
+    if (outOfMemory)
+    {
+        reportException(Error_System_resources);
+    }
 
     // set the return value and get outta here
     resultObj = result;
@@ -1415,6 +1431,7 @@ void NativeActivation::callNativeRoutine(RoutineClass *_routine, NativeRoutine *
     PNATIVEROUTINE methp = _code->getEntry();
 
     size_t activityLevel = activity->getActivationLevel();
+    bool outOfMemory = false;                // the native code has run out of C++ storage
     trapErrors = true;                       // we trap error conditions now
     try
     {
@@ -1434,6 +1451,16 @@ void NativeActivation::callNativeRoutine(RoutineClass *_routine, NativeRoutine *
     catch (NativeActivation *)
     {
     }
+    // new has failed in the native code.  Any other frame above this one has not been
+    // unwound, and then there is no way to go on.
+    catch (std::bad_alloc &)
+    {
+        if (activity->getTopStackFrame() != this)
+        {
+            throw;
+        }
+        outOfMemory = true;
+    }
 
     // if we're not the current kernel holder when things return, make sure we
     // get the lock before we continue
@@ -1451,6 +1478,10 @@ void NativeActivation::callNativeRoutine(RoutineClass *_routine, NativeRoutine *
     receiver = OREF_NULL;
 
     checkConditions();                   // see if we have conditions to raise now
+    if (outOfMemory)
+    {
+        reportException(Error_System_resources);
+    }
 
     // set the return value and get outta here.
     resultObj = result;

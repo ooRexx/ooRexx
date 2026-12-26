@@ -222,7 +222,14 @@ char *StreamInfo::allocateBuffer(size_t length)
         {
             return bufferAddress; /* return the existing one           */
         }
-        bufferAddress = (char *)realloc(bufferAddress, length);
+        // if this fails, the old buffer is still ours, with its old length
+        char *newBuffer = (char *)realloc(bufferAddress, length);
+        if (newBuffer == NULL)
+        {
+            raiseException(Rexx_Error_System_service_service,
+                context->String("Stream buffer allocation failure"));
+        }
+        bufferAddress = newBuffer;
     }
     else
     {
@@ -233,13 +240,13 @@ char *StreamInfo::allocateBuffer(size_t length)
         }
 
         bufferAddress = (char *)malloc(length);
+        if (bufferAddress == NULL)
+        {
+            raiseException(Rexx_Error_System_service_service,
+                context->String("Stream buffer allocation failure"));
+        }
     }
     bufferLength = length;
-    if (bufferAddress == NULL)
-    {
-        raiseException(Rexx_Error_System_service_service,
-            context->String("Stream buffer allocation failure"));
-    }
     // and return the new buffer address
     return bufferAddress;
 }
