@@ -3250,6 +3250,50 @@ Use arg dt, opt = ''
    end /* select */
 
 
+::method nthWeekdayOfMonth
+-- returns a datetime instance with timestamp set to the nth weekday of the month
+-- n is negative date returned is nth weekday before end of month
+use arg n = 1, weekday = 0, offset = 0, timeOption = '?'
+
+  if \weekday~datatype('w')
+  then do
+     dayNames = .array~of('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')
+     do number = 1 to 7
+        if dayNames[number]~caselessAbbrev(weekday,3) then weekday = number
+     end
+  end /* DO */
+
+  if \weekday~datatype('w')                                              --=>.
+  then RAISE syntax 88.917 array ('weekday','Weekday must be integer 1..7 or  dayname from [MONday, TUEsday, WEDnesday, Thursday, FRIday, SATurday, SUNday] found ['weekday']')
+
+  select
+     when n > 0
+        then do
+           if timeoption = '?' then timeOption = 'Start'
+           dt = self~startof('Month',offset,timeoption)
+           origMonth = dt~month
+           diff = weekday - dt~weekday
+           if diff < 0 then diff += 7
+           dt = dt~addDays(diff + ((n - 1) * 7))
+        end /* DO */
+     when n < 0
+        then do
+           if timeoption = '?' then timeOption = 'End'
+           dt = self~Endof('Month',offset,timeoption)
+           origMonth = dt~month
+           diff = weekday - dt~weekday
+           if diff > 0 then diff -= 7
+           dt = dt~addDays(diff - ((n + 1) * 7))
+        end /* DO */
+     otherwise  RAISE syntax 88.917 array ('n', 'May not be 0')          --=>.
+  end /* select */
+
+  if dt~month \= origMonth
+  then RAISE syntax 88.917 array ('n','Result out of scope of month')    --=>.
+
+RETURN self~timeOption(dt,timeOption)
+
+
 -- Returns a string form for this date time.  The string value
 -- is the ISO date.
 ::METHOD string      -- return a formatted string value
