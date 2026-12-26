@@ -70,6 +70,23 @@ __attribute__((weak)) void orx_wasi_initial_directory(void)
 }
 __attribute__((constructor)) static void orx_wasi_start_directory(void) { orx_wasi_initial_directory(); }
 
+/* wasi-libc resolves here every name it is given (the linker's --wrap,
+   CMakeLists.txt).  It takes an empty name as the current directory: rmdir("")
+   removed it.  POSIX says that it is no file at all.  A host that resolves the
+   names itself defines its own. */
+int __real___wasilibc_find_relpath_alloc(const char *path, const char **abs_prefix, char **relative_buf,
+                                         size_t *relative_buf_len, int can_realloc);
+__attribute__((weak)) int __wrap___wasilibc_find_relpath_alloc(const char *path, const char **abs_prefix,
+                                         char **relative_buf, size_t *relative_buf_len, int can_realloc)
+{
+    if (*path == '\0')
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    return __real___wasilibc_find_relpath_alloc(path, abs_prefix, relative_buf, relative_buf_len, can_realloc);
+}
+
 /* no parent process that WASI knows of */
 __attribute__((weak)) pid_t getppid(void) { return 1; }
 

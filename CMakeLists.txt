@@ -1308,6 +1308,8 @@ if (EMSCRIPTEN)
 elseif (ORX_WASI)
   # what WASI preview 1 lacks (SysWasiCompat.h), in librexx
   target_sources(rexx PRIVATE ${build_common_dir}/platform/wasi/SysWasiCompat.cpp)
+  # an empty file name is not the current directory (SysWasiCompat.cpp)
+  target_link_options(rexx INTERFACE -Wl,--wrap=__wasilibc_find_relpath_alloc)
   if (ORX_WASM_HOST STREQUAL "java")
     # the JVM host (wasm-wasi.cmake): its functions, in librexx
     set (java_host_sources
