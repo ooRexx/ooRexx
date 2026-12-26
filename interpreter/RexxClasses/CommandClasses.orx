@@ -126,6 +126,9 @@ end
   use strict arg cself, environment
   pending = .nil; input = .nil; output = .nil; error = .nil
 
+-- unguarded on purpose: a guarded method can run code of the user (CALLER["a.x"]
+-- sends STRING to the object in X).  ISVALID, which other threads may ask, would
+-- have to wait for it, or deadlock; the others raise 98.954 there at once
 ::method isRedirected unguarded external 'LIBRARY REXX cmdcontext_isRedirected'
 ::method isValid unguarded external 'LIBRARY REXX cmdcontext_isValid'
 ::method !check private unguarded external 'LIBRARY REXX cmdcontext_check'
