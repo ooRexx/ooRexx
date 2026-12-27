@@ -319,92 +319,13 @@ Helpful SourceForge resources:
 
 ------------
 
-This section could better be moved to the Book oorexxbuild.pdf: StillToBeDone.
-
-This is a short summary of the Jenkins jobs (2026-04-17):
-
-1 Documentation job:
-ooRexx-docs-build
-
-1 Source-Package job:
-ooRexx-source-package-build
-
-1 upload job:
-ooRexx-sourceforge-upload
-
-1 zip-installer upload job:
-ooRexx-sourceforge-zip-installer-upload
-
-33 Build jobs to process:
-
-10 Windows build jobs to process:
-ooRexx-windows32-build		(Win11)
-ooRexx-windows64-build		(Win11)
-ooRexx-windows7_32-build
-ooRexx-windows7_64-build
-ooRexx-windows8_32-build    (Windows 8.1)
-ooRexx-windows8_64-build    (Windows 8.1)
-ooRexx-windows10_32-build
-ooRexx-windows10_64-build
-ooRexx-windows11_32-build
-ooRexx-windows11_64-build
-
-3 macOS build jobs to process:
-ooRexx-macOS10-X86_64-build	(High Sierra)
-ooRexx-macOS15-X86_64-build	(Sequoia)
-ooRexx-macOS26-M4-build         (Tahoe)
-
-21 *nix build jobs to process:
-
-DEB
-ooRexx-Debian12-build
-ooRexx-Ubuntu24-build
-ooRexx-Ubuntu22-build
-ooRexx-LinuxMint22-build
-
-RPM
-ooRexx-CentOS10-build
-ooRexx-Fedora43-build
-ooRexx-OpenSuse15-build
-
-BSD
-ooRexx-FreeBSD14-build
-ooRexx-OpenBSD7-build
-ooRexx-NetBSD10-build
-
-ARCH
-ooRexx-Manjaro-build
-ooRexx-ArchLinux-build
-
-UNIX
-ooRexx-OpenIndiana-build
-ooRexx-Solaris11-build
-
-Raspberry PI
-ooRexx-RaspberryPiOS32-build    (Raspbian GNU/Linux 11 (bullseye))
-ooRexx-RaspberryPiOS64-build    (Debian GNU/Linux 11 (bullseye))
-ooRexx-linux-aarch64-build
-
-Developer
-oorexx-ubuntu16-build
-oorexx-ubuntu16debug-build
-ooRexx-Controller-Ubuntu-build  (Ubuntu 24)
-ooRexx-OpenBSD7-debug-build
-
-Maintenance
--configuration_best_practises-
-Jenkins-Environment-Variables-List
-ooRexx-docs-buildutils-check
-Throttling a group of jobs
-
-10 Windows test jobs
-
-3 macOS test jobs
-
-20 *nix test jobs (both ubuntu16 builds use the same test job)
+Summary of Steps performed on Jenkins build system during a Release
+(for details see "Necessary steps to perform when making a new release for ooRexx.txt" in ooRexxSVN-Code-0/build-utilities/trunk/common/release/)
 
 The following changes are made by the script Modifybuildjobs.rex located in /build-utilities/trunk/common/release/
 The script when run modify the xml files defining each job in /var/lib/jenkins/jobs/* It is also possible (safer) to copy the entire /var/lib/jenkins/jobs branch to a local workingplace and run the script on that path and thereafte copying back the entire branch again, overwriting the existing branch. During the copying Jenkins should be shut down.
+
+For all Build jobs
 
 Change Build Repository URL from trunk
 https://svn.code.sf.net/p/oorexx/code-0/main/trunk
@@ -418,46 +339,29 @@ https://svn.code.sf.net/p/oorexx/code-0/test/trunk
 to Release Candidate
 https://svn.code.sf.net/p/oorexx/code-0/test/branches/5.3.0/trunk
 
-in ooRexx-docs-build
+For ooRexx-docs-build
 
 change the Documentation Repository URL from trunk
 https://svn.code.sf.net/p/oorexx/code-0/docs/trunk
 to the release candidate
 https://svn.code.sf.net/p/oorexx/code-0/docs/branches/5.3.0/trunk
 
-Currently the upload of all docs go to the same folder /oorexx-docs/
-The PDF docs are uploaded as-is whereas the html documentation is zipped (extension .zip)
-
-oorexx-docs/5.3.0_Release_Candidate
-
-ooRexx-{sourceforge-upload}
-Currently the upload of  artifacts go to
+Change sourceforge-upload}
 sourceforgeFiles = "/home/frs/project/oorexx/oorexx/5.3.0beta"
-sourceforgeFiles = "/home/frs/project/oorexx/oorexx/5.3.0_Release_Candidate"
-
-This change will influence jenkinsArtifactUpload.rex in /var/lib/jenkins/workspace/ooRexx-{sourceforge-upload}
+sourceforgeFiles = "/home/frs/project/oorexx/oorexx/5.3.0"
+(can be renamed to 5.3.0_Release_Candidate manually)
 
 Before any new release go through the tools used for documentation build to make sure they are still up to date;
 make any changes BEFORE a specific version is frozen to avoid double copying to release and trunk
 
-Same for all platforms that we are currently building, work through all build and test "Projects" on Jenkins and
-note any build that fail (and the reason therefor) and any tests that are excluded (with a hint to a bug report if available)
-There is a section at the top of the Jenkins main schreen where these notes should be kept easily visible to all
+Same for all platforms that we are currently building, work through all build and test "Projects" on Jenkins and note any build that fail (and the reason therefor) and any tests that are excluded (with a hint to a bug report if available)
+There is a section at the top of the Jenkins main screen where these notes should be kept easily visible to all.
 
-In order to get the correct documentation added to Windows and macOS installers it is imperative to build the documentation BEFORE the final build of code is triggered. The documentation need around one hour to complete when all documents are built so within that time no build of code should be triggered. The current setup should take care of this automatically since all code build jobs are blocked until the documentation is ready but after a rebuild of the documentation has been triggered it is safest to wait until it is done before launcing the remaining jobs.
-
-On several *nix platforms the installer build is tested after build
-
-sudo rpm --upgrade ooRexx-5.3.0-*.rpm || true
-rpm --query --info "ooRexx-5.3.0-*"
-sudo rpm --erase "ooRexx-5.3.0-*"
-sudo rpm --install ooRexx-5.3.0-*.rpm
+In order to get the correct documentation added to Windows and macOS installers it is imperative to build the documentation BEFORE the final build of code is triggered. With the blocking job this is taken care of automatically as of 5.3.0 Beta (early 2026). The build of the entire documentation need around one hour to complete.
 
 TODO List for ooRexx 5 after a release is done
 
 Remove oorexx-docs/5.3.0beta documentation on Sourceforge
-
-Remove oorexx/5.3.0beta on Sourceforge
 
 After release Jenkins shold go back to trunk, this is done with the same script Modifybuildjobs.rex
 
@@ -484,7 +388,3 @@ oorexx-buildutils is also not automatically updated. Further only Windows tools 
 
 Temporary solution: use SFTP to upload the latest tools
 Long term solution: a "Project" in Jenkins + Further tools for macOS and Linux/Unix
-
-Problem 3:
-In oorexx-docs/5.X.0 folders on SF the Readme.txt is missing
-Solution: create a Readme.txt and try to set date to release date
