@@ -63,6 +63,8 @@
 /* 20261121         Common Public License 1.0, and copyright also of the Rexx */
 /*                  Language Association, as the rest of ooRexx (RFE #878)    */
 /* 20261123         No TABLE.FIELD.NAME: no table constructors                */
+/* 20261227         The signs of the comments, alone in the text, are shown   */
+/*                  as operators                                              */
 /*                                                                            */
 /******************************************************************************/
 
@@ -836,6 +838,15 @@ Return Table.
   Sym.["]"]   = .EL.RIGHT_BRACKET
   Sym.["{"]   = .EL.LEFT_CURLY_BRACKET
   Sym.["}"]   = .EL.RIGHT_CURLY_BRACKET
+
+  -- The signs of the comments, alone, in a text about the signs themselves:
+  -- "`--`{.rexx} (two dashes) starts a line comment". They take the colour of
+  -- an operator; with a text, "-- note" or "/* note */", they are a comment, as
+  -- the parser says. They have no category of their own, and any operator's
+  -- would do: that of their first operator character.
+  Sym.["--"]  = .EL.OP.MINUS
+  Sym.["/*"]  = .EL.OP.DIVISION
+  Sym.["*/"]  = .EL.OP.MULTIPLICATION
 
 Return Sym.
 
