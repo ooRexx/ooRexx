@@ -53,10 +53,14 @@
     end
 
     say 'type "X" to exit'
+/*  the end of the input also ends the program  */
+    signal on notready name done
     do forever
         call charout , 'Send To Server: '
         parse pull message
         if message~upper() = 'X' then leave
+    /*  an empty line sends nothing, so there would be no answer  */
+        if message == '' then iterate
     /*  send message to server  */
         if socksend(socket, message) < 0 then do
             say 'SockSend failed:' errno
@@ -74,6 +78,7 @@
         say 'Server responded:' data
     end
 
+done:
 /*  close the socket connection  */
     if sockclose(socket) < 0 then
         say 'SockClose failed:' errno
