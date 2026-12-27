@@ -3253,7 +3253,12 @@ Use arg dt, opt = ''
 ::method nthWeekdayOfMonth
 -- returns a datetime instance with timestamp set to the nth weekday of the month
 -- n is negative date returned is nth weekday before end of month
-use arg n = 1, weekday = 0, offset = 0, timeOption = '?'
+use arg n = 1, weekday = 0, shift = 0
+
+  ordNo = "1st 2nd 3rd 4th 5th"~caselessWordPos(n~space(0)~strip('l','-'))
+  if ordNo > 0 then n = ordNo * (-1 * (n~pos('-') \= 0))
+  if \n~datatype('w')
+  then RAISE syntax 88.903 array ('1st (n)',n)
 
   if \weekday~datatype('w')
   then do
@@ -3269,8 +3274,7 @@ use arg n = 1, weekday = 0, offset = 0, timeOption = '?'
   select
      when n > 0
         then do
-           if timeoption = '?' then timeOption = 'Start'
-           dt = self~startof('Month',offset,timeoption)
+           dt = self~startof('Month',shift,'Respect')
            origMonth = dt~month
            diff = weekday - dt~weekday
            if diff < 0 then diff += 7
@@ -3278,8 +3282,7 @@ use arg n = 1, weekday = 0, offset = 0, timeOption = '?'
         end /* DO */
      when n < 0
         then do
-           if timeoption = '?' then timeOption = 'End'
-           dt = self~Endof('Month',offset,timeoption)
+           dt = self~Endof('Month',shift,'Respect')
            origMonth = dt~month
            diff = weekday - dt~weekday
            if diff > 0 then diff -= 7
@@ -3291,7 +3294,7 @@ use arg n = 1, weekday = 0, offset = 0, timeOption = '?'
   if dt~month \= origMonth
   then RAISE syntax 88.917 array ('n','Result out of scope of month')    --=>.
 
-RETURN self~timeOption(dt,timeOption)
+RETURN dt
 
 
 -- Returns a string form for this date time.  The string value
