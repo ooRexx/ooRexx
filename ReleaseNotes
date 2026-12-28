@@ -3,7 +3,7 @@
                               Release Notes
                               Version 5.3.0
 
-  Copyright 2005-2025 Rexx Language Association.  All rights reserved.
+  Copyright 2005-2026 Rexx Language Association.  All rights reserved.
 
 Note
 ====
@@ -130,6 +130,93 @@ To search for a single ticket number, in any of the trackers, enter
 ticket_num:Number in the search field of the tracker.  For instance, to
 search for ticket number 200, enter: ticket_num:200
 
+Changes that can affect existing programs:
+------------------------------------------
+
+  CATCH, FINALLY and THROW are new keywords (feature request 31).  A clause
+  that starts with one of them, not followed by an equal sign or a colon, is
+  no longer a command or a call.  Write such a command as one expression
+  ("catch x"), or use ADDRESS.
+
+  Condition objects have a new entry, THROWN.  Code that goes through all the
+  entries of a condition object sees one more.
+
+  BEEP, DIRECTORY and FILESPEC are now built-in functions, as documented
+  (feature request 890).  A ::ROUTINE of the same name no longer replaces
+  them; an internal label still does.
+
+  Wrong arguments of a built-in function now raise the errors of the function
+  (40.nnn) where many raised the errors of the method behind it (93.nnn), bug
+  #2136.  For instance, LEFT("abc",-1) raises 40.13 (was 93.923).  The methods
+  raise the same errors as before.
+
+  CALL ON handlers pending at the end of a clause run in the order of the ANSI
+  standard: HALT, FAILURE, ERROR, NOTREADY, then the others.  A SIGNAL ON trap
+  of the same clause goes first, and EXIT in a handler ends the program (bug
+  #2212).
+
+  An END right after THEN or ELSE, with no instruction between them, is always
+  an error (10.5, 10.6).  After ELSE it was accepted (bug #2024).
+
+  Program names that start with "./" or "../" (".\" or "..\" on Windows) are
+  now searched for in every directory of the search order, not only in the
+  current directory (bug #1865).
+
+  On Unix, a file name that ends in a slash is no longer taken for the name
+  without it: SysFileExists("file/") returns 0 when "file" is not a directory
+  (bug #1940).
+
+  PARSE: after a <n pattern, the rest of the string is parsed from the
+  position before the pattern, as documented and as before 5.0.0.  Releases
+  5.0.0 to 5.2.0 went on from the start of the piece (bug #2271).
+
+  caselessCompareTo, the caseless comparators and SysStemSort with type "I"
+  sort the characters above '7F'x after the ASCII ones, as the comparisons
+  with case do; on x86 they came first (bug #2267).
+
+  TRANSLATE with a null input table that is given, not omitted, returns the
+  string unchanged, however the null string was obtained; this includes the
+  method of MutableBuffer (bug #2266).
+
+  Socket (socket.cls): select returns Socket instances, as documented (it
+  returned socket numbers), and empty arrays when the time limit expires.
+  StreamSocket (streamsocket.cls): lineIn ends a line at LF, with or without
+  a CR before it; a failed write raises NOTREADY; charIn returns what has
+  arrived, and raises NOTREADY, when the connection ends early.
+
+  StreamSocket (streamsocket.cls): charOut and lineOut return the number of
+  characters written, as in every release since 4.1.0; the RxSock book said
+  otherwise, and has been corrected.  Those of the Stream class return
+  something else: the count of characters remaining (charOut), and 0 or 1
+  (lineOut).  A program that has to work with both should not use the returned
+  value: it can call open first, and trap NOTREADY, which is raised when a
+  write fails.
+
+  EXECIO (hostemu): DISKW returns 100 plus the error number when it cannot
+  write the data, for instance because the disk is full; it returned 0 (bug
+  #2329).
+
+  Streams: when the disk is full, a write reports the error, where the program
+  could hang; and a CLOSE that cannot write the last data answers ERROR:nn,
+  not READY: (bug #2326).
+
+  rxftp.cls: an argument with a carriage return or a line feed raises error
+  88.940.  Files are exchanged only with the host given to FtpSetUser: in
+  passive mode, the address in the answer of the server is not used, only the
+  port, and in active mode, connections from other hosts are closed (bug
+  #2339).
+
+  yaml.cls: toYaml writes a mapping inside a sequence with another
+  indentation; what it wrote before was not valid YAML (bug #2337).
+
+Compiled programs:
+------------------
+
+  Programs compiled with rexxc by ooRexx 5.0.0 to 5.2.0 run unchanged.  A
+  program compiled by 5.3.0 runs on older 5.x releases unless it uses a
+  feature that they do not have (bug #2156); CATCH, FINALLY, THROW, BEEP,
+  DIRECTORY, FILESPEC and the second argument of ERRORTEXT need 5.3.0.
+
 Changes in error numbers:
 -------------------------
 
@@ -141,8 +228,23 @@ Changes in error numbers:
   ADDITIONAL ("JSON" or "YAML", description, line, column, context line);
   the column is 0 when it is not known.
 
+Changes in ooRexx 5.3.0 for Unix Only:
+--------------------------------------
+
+  SysWait returns -1 when there is no child process to wait for; it returned
+  a random number.  It no longer waits for rxapi, when the program itself had
+  to start it (bug #2277).
+
 Changes in ooRexx 5.3.0 for Windows Only:
 -----------------------------------------
+
+  LINES and CHARS of a named pipe opened by its name wait until there is a
+  character to read, or the other end closes the pipe, as on Unix.  They
+  always returned 0, without waiting (bug #2295).
+
+  EXECIO (hostemu): DISKW replaces the contents of an existing file, as on
+  Unix.  It wrote over them, and the end of a longer file stayed there.  DISKR
+  no longer creates a file that does not exist (bug #2335).
 
   WindowsClipboard (winsystm.cls), bug #2203: COPY and PASTE with the
   "UNICODE" code page and an argument that must be omitted raise 88.942
