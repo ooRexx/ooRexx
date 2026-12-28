@@ -1,13 +1,13 @@
                              Open Object Rexx
 
                               Release Notes
-                              Version 5.3.0
+                              Version 5.4.0
 
-  Copyright 2005-2025 Rexx Language Association.  All rights reserved.
+  Copyright 2005-2026 Rexx Language Association.  All rights reserved.
 
 Note
 ====
-ooRexx 5.3.0 is both an enhancement-release and a bug fixes-release.
+ooRexx 5.4.0 is both an enhancement-release and a bug fixes-release.
 
 Fixed bugs and implemented feature requests opened through the SourceForge
 Tracker for the ooRexx project are listed in the CHANGES document.
@@ -17,10 +17,10 @@ File List
 Linux rpm and deb package names contain the distribution name, version of
 the system they were built on, and the hardware platform of the interpreter.
 
-For instance, ooRexx-5.3.0-12250.raspbian94.armv7l.deb was built on
+For instance, ooRexx-5.4.0-12250.raspbian94.armv7l.deb was built on
 Raspbian Linux 9.4 for the armv7l processor and is a 32-bit interpreter.
 
-The ooRexx-5.3.0-12250.centos8.x86_64.rpm installer package was built on
+The ooRexx-5.4.0-12250.centos8.x86_64.rpm installer package was built on
 CentOS 8 for an x86_64 processor and is a 64-bit interpreter.
 
 Pick the package closest to the system you intend to install on.  If the
@@ -44,14 +44,14 @@ ReadMe.txt
 A copy of this file because SourceForge will display the contents of a
 readme file in the file download section.
 
-ooRexx-5.3.0.*
+ooRexx-5.4.0.*
 The installation packages for various operating systems.
 
-ooRexx-5.3.0-source.tar.gz
+ooRexx-5.4.0-source.tar.gz
 The source code for this version of ooRexx, suitable for building on an
 unix-like system.  Includes the configure script.
 
-ooRexx-5.3.0-source.zip
+ooRexx-5.4.0-source.zip
 The source code for this version of ooRexx, suitable for building and
 packaging on a Windows system.  Includes the PDF documentation files which
 are required for the packaging step.
@@ -105,10 +105,10 @@ shebang can be overridden by using the CMake options -DCMAKE_INSTALL_PREFIX
 resp. -DORX_SHEBANG.
 
 
-Changes in ooRexx 5.3.0
+Changes in ooRexx 5.4.0
 =======================
 
-For the ooRexx 5.3.0 release, changes have been relatively well documented
+For the ooRexx 5.4.0 release, changes have been relatively well documented
 through the Tracker feature of the ooRexx project on SourceForge.  The
 ticket number and the ticket title of each change is recorded in the CHANGES
 document.  If more information is desired, look up the tracker item on
@@ -130,31 +130,7 @@ To search for a single ticket number, in any of the trackers, enter
 ticket_num:Number in the search field of the tracker.  For instance, to
 search for ticket number 200, enter: ticket_num:200
 
-Changes in error numbers:
--------------------------
-
-  Bug #2203: what ships with ooRexx no longer raises the user-defined
-  subcodes (nn.900); each error has a message of its own.  A program that
-  checks for one of those codes, or reads its text from ADDITIONAL, has to
-  change.  For instance, a JSON or YAML parse error (json.cls, yaml.cls)
-  was 93.900 and is now 88.941, "Invalid JSON data: ..." (or YAML), with
-  ADDITIONAL ("JSON" or "YAML", description, line, column, context line);
-  the column is 0 when it is not known.
-
-Changes in ooRexx 5.3.0 for Windows Only:
+Changes in ooRexx 5.4.0 for Windows Only:
 -----------------------------------------
 
-  WindowsClipboard (winsystm.cls), bug #2203: COPY and PASTE with the
-  "UNICODE" code page and an argument that must be omitted raise 88.942
-  (was 88.900); an error of SysToUnicode or SysFromUnicode in COPY, PASTE
-  or LOCALE raises 48.1 (was 93.900), with the same text.
-
-  WindowsEventLog (rxwinsys), bug #2203: READRECORDS with a start or a
-  count out of range raises 88.907 (was 93.900); a record too large for
-  the read buffer raises 48.1 (was 98.900); running out of memory raises
-  5.0 (was 48.900); an EVENTS object variable that is not an Array raises
-  93.987, new (was 98.900).
-
-  OLEObject (orexxole), bug #2203: an argument for a VT_BOOL parameter
-  that is not .true, .false, 0 or 1 raises 34.901, "Logical value must be
-  exactly "0" or "1"" (was 92.900).
+  none

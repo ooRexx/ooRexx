@@ -105,7 +105,7 @@ endforeach ()
 # The version of ooRexx to make
 set (ORX_API_LEVEL 4)
 set (ORX_MAJOR 5)
-set (ORX_MINOR 3)
+set (ORX_MINOR 4)
 set (ORX_MOD_LVL 0)
 set (ORX_VERSION ${ORX_MAJOR}.${ORX_MINOR}.${ORX_MOD_LVL})
 set (ORX_NODOT_VERSION ${ORX_MAJOR}${ORX_MINOR}${ORX_MOD_LVL})
