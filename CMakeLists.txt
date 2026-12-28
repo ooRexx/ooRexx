@@ -610,7 +610,6 @@ set (build_extensions_rxmath_dir ${build_extensions_dir}/rxmath)
 set (build_extensions_rxregexp_dir ${build_extensions_dir}/rxregexp)
 set (build_extensions_checksum_dir ${build_extensions_dir}/checksum)
 set (build_extensions_rxsock_dir ${build_extensions_dir}/rxsock)
-set (build_extensions_sockets_dir ${build_extensions_dir}/sockets)
 set (build_extensions_orxncurses_dir ${build_extensions_dir}/orxncurses)
 set (build_extensions_hostemu_dir ${build_extensions_dir}/hostemu)
 set (build_extensions_hostemu_platform_dir ${build_extensions_hostemu_dir}/${ORX_PLATFORM_DIR})
@@ -1553,9 +1552,8 @@ set_target_properties(rxmath PROPERTIES SOVERSION ${ORX_API_LEVEL})
 create_install_symlink(rxmath)
 
 #################### librxsock.so ################
-# WASM embeds RxSock into librexx (Emscripten) or has no sockets (WASI),
-# and has no ooSockets (liboosockets.so, below); native platforms keep the
-# shared packages.
+# WASM embeds RxSock into librexx (Emscripten) or has no sockets (WASI);
+# native platforms keep the shared package.
 if (NOT ORX_WASM)
 # additional source files required by specific platforms
 if (WIN32)
@@ -1572,32 +1570,6 @@ install(TARGETS rxsock RUNTIME COMPONENT Core DESTINATION ${INSTALL_LIB_DIR}
                        LIBRARY DESTINATION ${INSTALL_LIB_DIR} COMPONENT Core)
 set_target_properties(rxsock PROPERTIES SOVERSION ${ORX_API_LEVEL})
 create_install_symlink(rxsock)
-
-
-#################### liboosockets.so ################
-# The native library of oosockets.cls: TCP, TLS, UDP, multicast and DTLS
-# sockets, IPv4 and IPv6 (RFE #889). OpenSSL is neither linked nor needed
-# to build: the library has its own declarations of what it calls
-# (ossl_decl.h) and loads OpenSSL 3 the first time TLS is used (ossl.h);
-# on Windows, TLS is Schannel's.
-if (WIN32)
-   set (platform_oosockets_sources ${build_platform_dir}/verinfo.rc)
-   set (platform_oosockets_libs ws2_32 iphlpapi crypt32 secur32 ncrypt bcrypt)
-elseif (APPLE)
-   # macOS decides whether a certificate is trusted
-   set (platform_oosockets_libs "-framework Security" "-framework CoreFoundation")
-endif ()
-
-# Sources for liboosockets.so
-add_library(oosockets SHARED ${build_extensions_sockets_dir}/oosockets.cpp
-             ${platform_oosockets_sources})
-set_property(TARGET oosockets APPEND PROPERTY COMPILE_DEFINITIONS OOSOCKETS_VERSION="${ORX_VERSION}")
-# Extra link library definitions
-target_link_libraries(oosockets rexx rexxapi ${platform_oosockets_libs} ${CMAKE_REQUIRED_LIBRARIES})
-install(TARGETS oosockets RUNTIME COMPONENT Core DESTINATION ${INSTALL_LIB_DIR}
-                          LIBRARY DESTINATION ${INSTALL_LIB_DIR} COMPONENT Core)
-set_target_properties(oosockets PROPERTIES SOVERSION ${ORX_API_LEVEL})
-create_install_symlink(oosockets)
 endif ()
 
 #################### librxregexp.so ################
@@ -2046,7 +2018,6 @@ endforeach ()
 copy_build_file(dateparser.cls   ${build_extensions_dateparser_dir})
 copy_build_file(socket.cls       ${build_extensions_rxsock_dir})
 copy_build_file(streamsocket.cls ${build_extensions_rxsock_dir})
-copy_build_file(oosockets.cls      ${build_extensions_sockets_dir})
 copy_build_file(mime.cls         ${build_extensions_rxsock_dir})
 copy_build_file(smtp.cls         ${build_extensions_rxsock_dir})
 copy_samples_file(cmdhandlers.cls   ${build_samples_dir})
@@ -2115,7 +2086,6 @@ add_custom_target(class_files ALL DEPENDS
     ${parser_build_files}
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/socket.cls
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/streamsocket.cls
-    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/oosockets.cls
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/mime.cls
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/smtp.cls
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/dateparser.cls
@@ -2150,7 +2120,6 @@ install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/dateparser.cls COMPONENT Core DE
 
 install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/socket.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
 install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/streamsocket.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
-install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/oosockets.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
 install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/mime.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
 install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/smtp.cls COMPONENT Core DESTINATION ${INSTALL_CLS_DIR})
 # technically a sample, but this is so useful we add it to the binary dir
