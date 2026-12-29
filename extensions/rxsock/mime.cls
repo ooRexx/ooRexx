@@ -100,7 +100,6 @@ return
 ::method addContent
 expose content
 use strict arg c
-if c == '.' then c = '..'  -- we need this for smtp messages
 content = content || c || self~crlf
 return
 

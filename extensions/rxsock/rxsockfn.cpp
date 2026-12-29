@@ -71,6 +71,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
+#include <fcntl.h>
 #include <unistd.h>
 #if defined(__EMSCRIPTEN__)
 // Emscripten's sockets: blocking semantics restored and the host's name
@@ -141,6 +142,24 @@ RexxRoutine1(CSTRING, SockPSock_Errno, OPTIONAL_CSTRING, type)
 /*-\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/-*/
 
 /*------------------------------------------------------------------------------
+ * A socket is not inherited by the commands that the program runs. Call this
+ * after setErrno(): it may change the error number.
+ *----------------------------------------------------------------------------*/
+static void dontInherit(int sock)
+{
+    if (sock < 0)
+    {
+        return;
+    }
+#ifdef WIN32
+    SetHandleInformation((HANDLE)(SOCKET)sock, HANDLE_FLAG_INHERIT, 0);
+#else
+    fcntl(sock, F_SETFD, FD_CLOEXEC);
+#endif
+}
+
+
+/*------------------------------------------------------------------------------
  * accept()
  *
  * @remarks  The sockAddrToStem() function calls both htons() and inet_ntoa().
@@ -169,6 +188,7 @@ RexxRoutine2(int, SockAccept, int, sock, OPTIONAL_RexxObjectPtr, stemSource)
 
     // set the errno variables
     setErrno(context, rc >= 0);
+    dontInherit(rc);
 
     /*---------------------------------------------------------------
      * set addr, if asked for
@@ -1497,6 +1517,7 @@ RexxRoutine3(int, SockSocket, CSTRING, domainArg, CSTRING, typeArg, CSTRING, pro
     int rc = (int)socket(domain, type, protocol);
     // set the errno information
     setErrno(context, rc >= 0);
+    dontInherit(rc);
 
     /*---------------------------------------------------------------
      * set return code

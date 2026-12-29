@@ -958,8 +958,11 @@ return
 ::method sendcmd private
 use arg cmd
 
-if substr(cmd, 1, 4) = 'PASS' then self~debugsay('sendcmd invoked, cmd = PASS XXXX')
-else self~debugsay('sendcmd invoked, cmd =' cmd)
+/* what is shown or logged: never the password or the account */
+shown = cmd
+verb = cmd~word(1)~upper
+if verb = 'PASS' | verb = 'ACCT' then shown = verb 'XXXX'
+self~debugsay('sendcmd invoked, cmd =' shown)
 
 /* socket open check */
 if self~csock = 0 then do
@@ -967,16 +970,10 @@ if self~csock = 0 then do
    end
 
 /* place cmd in trace file */
-if self~tracelog <> .nil then do
-   if cmd~substr(1, 4) = 'PASS' then self~traceline('PASS XXXX')
-   else self~traceline(cmd)
-   end
+if self~tracelog <> .nil then self~traceline(shown)
 
 /* display cmd if tracing */
-if self~traceflg = 1 then do
-   if cmd~substr(1, 4) = 'PASS' then say 'PASS XXXX'
-   else say cmd
-   end
+if self~traceflg = 1 then say shown
 
 /* send the command */
 self~cmdresponse[self~cmdresponse~items + 1] = cmd
