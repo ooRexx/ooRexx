@@ -2871,30 +2871,8 @@ size_t ArrayClass::find(BaseSortComparator &comparator, RexxInternalObject *val,
  */
 ArrayClass *ArrayClass::stableSortRexx()
 {
-    size_t count = items();
-    if (count == 0)         // if the count is zero, sorting is easy!
-    {
-        return this;
-    }
-
-    // make sure this is a non-sparse array.  Checking up front means we don't
-    // need to check on each compare operation.
-    for (size_t i = 1; i <= count; i++)
-    {
-        if (get(i) == OREF_NULL)
-        {
-            reportException(Error_Execution_sparse_array, i);
-        }
-    }
-
-    // the merge sort requires a temporary scratch area for the sort.
-    Protected<ArrayClass> working = new_array(count);
-
     BaseSortComparator comparator;
-
-    // go do the quick sort
-    mergeSort(comparator, working, 1, count);
-    return this;
+    return stableSort(comparator);
 }
 
 
@@ -2908,29 +2886,63 @@ ArrayClass *ArrayClass::stableSortWithRexx(RexxObject *comparator)
 {
     requiredArgument(comparator, ARG_ONE);
 
-    size_t count = items();
-    if (count <= 1)         // if the count is zero, sorting is easy!
+    // there is nothing to compare
+    if (items() <= 1)
     {
         return this;
     }
+
+    WithSortComparator c(comparator);
+    return stableSort(c);
+}
+
+
+/**
+ * Sort elements of the array in place, using a stable merge
+ * sort.
+ *
+ * The comparisons run Rexx code, which can do anything to this array: remove
+ * items, empty it, or make it grow. So a private copy is sorted, and the items
+ * that the array had when the sort began are stored, sorted, once there are no
+ * more comparisons to do. If a comparison raises an error, the array is not
+ * touched.
+ *
+ * @param comparator The comparator object used for the compares.
+ *
+ * @return Returns the same array, with the elements sorted.
+ */
+ArrayClass *ArrayClass::stableSort(BaseSortComparator &comparator)
+{
+    size_t count = items();
+    if (count == 0)         // if the count is zero, sorting is easy!
+    {
+        return this;
+    }
+
+    Protected<ArrayClass> sorted = new_array(count);
 
     // make sure this is a non-sparse array.  Checking up front means we don't
     // need to check on each compare operation.
     for (size_t i = 1; i <= count; i++)
     {
-        if (get(i) == OREF_NULL)
+        RexxInternalObject *item = get(i);
+        if (item == OREF_NULL)
         {
             reportException(Error_Execution_sparse_array, i);
         }
+        sorted->put(item, i);
     }
 
     // the merge sort requires a temporary scratch area for the sort.
     Protected<ArrayClass> working = new_array(count);
 
-    WithSortComparator c(comparator);
+    // go do the merge sort
+    sorted->mergeSort(comparator, working, 1, count);
 
-    // go do the quick sort
-    mergeSort(c, working, 1, count);
+    for (size_t i = 1; i <= count; i++)
+    {
+        put(sorted->get(i), i);
+    }
     return this;
 }
 

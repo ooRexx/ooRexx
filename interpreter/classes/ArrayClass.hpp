@@ -330,6 +330,7 @@ class ArrayClass : public RexxObject
 
  protected:
 
+    ArrayClass  *stableSort(BaseSortComparator &comparator);
     void         mergeSort(BaseSortComparator &comparator, ArrayClass *working, size_t left, size_t right);
     void         merge(BaseSortComparator &comparator, ArrayClass *working, size_t left, size_t mid, size_t right);
     static void  arraycopy(ArrayClass *source, size_t start, ArrayClass *target, size_t index, size_t count);
