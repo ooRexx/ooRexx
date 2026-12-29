@@ -57,7 +57,7 @@
 
 
 #define MAX_LIBRARY_NAME_LENGTH 250
-#define LIBARY_NAME_BUFFER_LENGTH (1 + MAX_LIBRARY_NAME_LENGTH + sizeof("/usr/lib/lib") + sizeof(ORX_SHARED_LIBRARY_EXT))
+#define LIBARY_NAME_BUFFER_LENGTH (1 + MAX_LIBRARY_NAME_LENGTH + sizeof("/usr/local/lib/lib") + sizeof(ORX_SHARED_LIBRARY_EXT))
 
 SysLibrary::SysLibrary()
 {
@@ -106,6 +106,15 @@ bool SysLibrary::load(
     snprintf(nameBuffer, LIBARY_NAME_BUFFER_LENGTH, "lib%s%s", name, ORX_SHARED_LIBRARY_EXT);
     // try loading directly
     libraryHandle = dlopen(nameBuffer, RTLD_LAZY);
+#ifdef __APPLE__
+    // if not found, then try from /usr/local/lib: macOS itself searches it only
+    // for programs that were built with the SDK of an older macOS
+    if (libraryHandle == NULL)
+    {
+        snprintf(nameBuffer, LIBARY_NAME_BUFFER_LENGTH, "/usr/local/lib/lib%s%s", name, ORX_SHARED_LIBRARY_EXT);
+        libraryHandle = dlopen(nameBuffer, RTLD_LAZY);
+    }
+#endif
     // if not found, then try from /usr/lib
     if (libraryHandle == NULL)
     {
