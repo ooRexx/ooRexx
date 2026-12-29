@@ -206,6 +206,24 @@ Changes that can affect existing programs:
   port, and in active mode, connections from other hosts are closed (bug
   #2339).
 
+  rxftp.cls: the trace, in the log and on the screen, shows ACCT XXXX instead
+  of the account, as it already did with the password (bug #2350).
+
+  smtp.cls and mime.cls: a carriage return or a line feed in an address or in
+  the subject raises error 88.940, and nothing is sent.  The text is sent with
+  CRLF line ends, and a period at the start of a line is doubled, as SMTP asks;
+  the server removes it.  A program that doubled these periods itself must no
+  longer do it.  addContent of MimePart no longer changes "." into ".." (bug
+  #2350).
+
+  Sockets (rxsock, socket.cls, streamsocket.cls) are no longer inherited by
+  the commands that a program runs (bug #2350).
+
+  sort, stableSort, sortWith and stableSortWith of the Array class sort a
+  private copy, and store it at the end.  A comparison that looks at the array
+  sees it unsorted, and if it raises an error, the array is left as it was
+  (bug #2349).
+
   yaml.cls: toYaml writes a mapping inside a sequence with another
   indentation; what it wrote before was not valid YAML (bug #2337).
 
@@ -230,6 +248,12 @@ Changes in error numbers:
 
 Changes in ooRexx 5.3.0 for Unix Only:
 --------------------------------------
+
+  setWritable of the File class gives write permission to the owner only.  It
+  gave it to the group and to everybody too (bug #2350).
+
+  SysFileCopy, and SysFileMove to another file system, do not keep the
+  set-user-id and set-group-id bits of the file (bug #2350).
 
   SysWait returns -1 when there is no child process to wait for; it returned
   a random number.  It no longer waits for rxapi, when the program itself had
