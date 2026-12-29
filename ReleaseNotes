@@ -17,11 +17,11 @@ File List
 Linux rpm and deb package names contain the distribution name, version of
 the system they were built on, and the hardware platform of the interpreter.
 
-For instance, ooRexx-5.4.0-12250.raspbian94.armv7l.deb was built on
-Raspbian Linux 9.4 for the armv7l processor and is a 32-bit interpreter.
+For instance, oorexx-5.4.0-14436.raspberrypios32.armv7l.deb was built on
+Raspbian GNU/Linux 13.6 (Trixie) for the armv7l processor and is a 32-bit interpreter.
 
-The ooRexx-5.4.0-12250.centos8.x86_64.rpm installer package was built on
-CentOS 8 for an x86_64 processor and is a 64-bit interpreter.
+The oorexx-5.4.0-14436.centos10.x86_64.rpm installer package was built on
+CentOS 10 for an x86_64 processor and is a 64-bit interpreter.
 
 Pick the package closest to the system you intend to install on.  If the
 package is not an exact match and will not install, or the interpreter will
