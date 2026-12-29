@@ -1322,7 +1322,7 @@ bool SysFileSystem::setFileReadOnly(const char *name)
 
 
 /**
- * Set the write attribute on a file or directory.
+ * Set the write attribute on a file or directory (for its owner).
  *
  * @param name   The target name.
  *
@@ -1336,8 +1336,10 @@ bool SysFileSystem::setFileWritable(const char *name)
         return false;
     }
     mode_t mode = buffer.st_mode;
-    // this really turns on the write permissions
-    mode = mode | (S_IWUSR | S_IWGRP | S_IWOTH);
+    // only the owner gets write permission: opening the file to its group or to
+    // everybody is never what clearing the read-only attribute asks for (and
+    // the name may be a symbolic link that somebody else has made)
+    mode = mode | S_IWUSR;
 
     return chmod(name, mode) == 0;
 }
@@ -1649,7 +1651,9 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
     {
         return EEXIST;
     }
-    AutoClose toHandle = open64(toFile, O_WRONLY | O_CREAT | O_TRUNC, 0666); // default access mode for the moment (like fopen)
+    // a new file never has more permissions than the original, not even while
+    // it is being copied
+    AutoClose toHandle = open64(toFile, O_WRONLY | O_CREAT | O_TRUNC, fromStat.st_mode & 0777);
     if (toHandle == -1)
     {
         return errno;
@@ -1694,10 +1698,12 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
     }
 
     // if we created this file or preserveMode was specified,
-    // set the mode to the same as the from file.
+    // set the mode to the same as the from file, without the set-user-id and
+    // set-group-id bits: the copy belongs to whoever makes it, and would be a
+    // program that runs as that user.
     if (toFileCreated || preserveMode)
     {
-        chmod(toFile, fromStat.st_mode);
+        chmod(toFile, fromStat.st_mode & ~(S_ISUID | S_ISGID));
     }
     return 0;
 }

@@ -219,6 +219,36 @@ return 0
 
 
 /*----------------------------------------------------------------------------*/
+/* Method: chkline                                                            */
+/* Description: refuse a value with a line break, which would end the header  */
+/*              or the smtp command and begin another one                     */
+/*----------------------------------------------------------------------------*/
+
+::method chkline private
+use strict arg name, value
+where = value~string~verify('0D0A'x, 'Match')
+if where > 0 then
+   raise syntax 88.940 array (name, 'a carriage return or a line feed', -
+                              "'"value~string~substr(where, 1)~c2x"'X")
+return
+
+
+/*----------------------------------------------------------------------------*/
+/* Method: stuff                                                              */
+/* Description: prepare the content for the DATA command: every line ends     */
+/*              with CRLF, and a period that begins a line is doubled (the    */
+/*              server removes it), so that no line of the content can end    */
+/*              the message (RFC 5321, 4.5.2)                                 */
+/*----------------------------------------------------------------------------*/
+
+::method stuff private
+use strict arg text
+lf = '0A'x
+text = text~string~changestr('0D0A'x, lf)~changestr('0D'x, lf)
+return (lf || text)~changestr(lf'.', lf'..')~substr(2)~changestr(lf, '0D0A'x)
+
+
+/*----------------------------------------------------------------------------*/
 /* Method: debugsay                                                           */
 /* Description: say the message if debug = .true                              */
 /*----------------------------------------------------------------------------*/
@@ -370,6 +400,12 @@ expose response rhost strmsock cmdresponse
 use strict arg msg
 use arg msg
 if \msg~isA(.smtpmsg) then raise syntax 93.948 array (1, 'SMTPMsg')
+/* nothing is sent if an address or the subject has a line break */
+self~chkline('from', msg~From)
+do rec over msg~recipients
+   self~chkline('recipient', rec)
+   end
+self~chkline('subject', msg~Subject)
 response = .array~new()
 /* send the 'To:' header */
 retc = self~strmtransact('MAIL FROM:'msg~From, '2')
@@ -400,7 +436,7 @@ do i = 1 to msg~Recipients~items
    end
 retc = self~strmsock~lineout('Subject:' msg~Subject)
 -- retc = self~strmsock~lineout('')
-retc = self~strmsock~lineout(msg~content)
+retc = self~strmsock~lineout(self~stuff(msg~content))
 retc = self~strmsock~lineout('.') -- this is the message terminator for the smtp protocol
 /* get and check the response */
 cmdresponse[cmdresponse~items + 1] = strmsock~linein()
