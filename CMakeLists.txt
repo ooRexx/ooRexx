@@ -326,7 +326,8 @@ else ()
        # using $ORIGIN/.. instead of ${CMAKE_INSTALL_PREFIX} allows the package
        # to be relocated during installation, but this comes at a cost: we can't
        # be sure that all platforms we intend to run on really support $ORIGIN
-       SET (CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+       # "lib" is where support/portable/createPortable.rex puts the libraries
+       SET (CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR};$ORIGIN/../lib")
    endif ()
 
    # add the automatically determined parts of the RPATH
