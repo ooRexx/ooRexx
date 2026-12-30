@@ -340,8 +340,6 @@ public:
 
 protected:
 
-    bool          ownCode;                   // see isOwnCode()
-
     LanguageLevel requiredLanguageLevel; // the language version required to run this program
     ProgramSource *source;               // the reader for the program source...different flavors of this
     RexxString *programName;             // name of the source program        */
@@ -383,6 +381,8 @@ protected:
 
     PackageSetting initialPackageSettings;// the settings determined after compile() in LanguageParser::generateProgram()
     bool savedInitialPackageSettings;     // true, if initial packageSettings got saved in initialPackageSettings
+    bool ownCode;                         // see isOwnCode().  Here it uses padding: a new field must not move
+                                          // the others, which programs compiled by RexxC contain as they are
 
     // cf. documentation for Package's class method "defaultOptions"
     static wholenumber_t overrideCount;   // overrideCount: 0=no override, each non-0 override reduces it by 1
