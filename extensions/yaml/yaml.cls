@@ -230,6 +230,13 @@
  */
 ::attribute value get
 
+/* Sets the wrapped value, and returns the wrapper: a node that contains
+   itself needs its wrapper before its value has been read or built */
+::method setValue package
+  expose value
+  use strict arg value
+  return self
+
 /** Returns the string representation of the wrapped value, so that
  *  <code>YamlTagged</code> can be used transparently in string contexts.
  *
@@ -502,7 +509,9 @@
 /*  PUBLIC SERIALISATION (class methods)                                      */
 /*============================================================================*/
 
-/** Serialises an ooRexx object tree to a YAML string.
+/** Serialises an ooRexx object tree to a YAML string.  A collection that
+ *  contains itself is written once, with an anchor (a1, a2...), and an alias
+ *  where it contains itself.
  *
  *  @param obj             the ooRexx object tree to serialise
  *  @param indentSize      optional number of spaces per indentation level
@@ -722,7 +731,7 @@
  *  @param input a .String or .Array of lines to parse
  */
 ::method loadInput private
-  expose lines pos anchors anchorMap mergeSourceMap curLine lineOffset
+  expose lines pos anchors anchorMap mergeSourceMap curLine lineOffset newAnchors openNodes
   use strict arg input
   select
     when input~isA(.array) then lines = input~copy
@@ -739,6 +748,8 @@
   anchors        = .table~new
   anchorMap      = .identityTable~new
   mergeSourceMap = .identityTable~new
+  newAnchors     = .array~new           /* anchors waiting for their node   */
+  openNodes      = .identityTable~new   /* anchored nodes not finished yet  */
 
 /** Reads the contents of a file into an .Array of lines.
  *
@@ -1027,7 +1038,7 @@
  *  @return the parsed node (.Table, .Array, scalar, or .nil)
  */
 ::method blockNode private
-  expose lines pos anchors anchorMap flowMinIndent curLine
+  expose lines pos anchors anchorMap flowMinIndent curLine newAnchors
   use strict arg minIndent, scalarParentIndent = (.nil)
 
   self~skipBlanks
@@ -1068,6 +1079,11 @@
       if minIndent < 0 then minIndent = 0
     end
     anchors[aName] = .nil              /* pre-register for forward refs */
+    /* An alias inside a collection may refer to the collection itself.
+       In "&a key: value" the anchor is not that of the mapping. */
+    inline = rest~strip
+    if inline == "" | inline~left(1) == "#" then newAnchors~append(aName)
+    else if self~findMapColon(inline) = 0 then newAnchors~append(aName)
     node = self~blockNode(minIndent, scalarParentIndent)
     /* Reject double anchor: if the recursive call already anchored
        this same scalar node, two anchors target it (§6.9.2).
@@ -1075,8 +1091,7 @@
     if node \== .nil, anchorMap~hasIndex(node), -
        \node~isA(.table), \node~isA(.array) then
       self~raiseError("Only one anchor is allowed per node")
-    anchors[aName] = node              /* update with actual value      */
-    if node \== .nil then anchorMap[node] = aName
+    self~registerAnchor(aName, node)   /* update with actual value      */
     return node
   end
 
@@ -1102,6 +1117,14 @@
   /* Tag prefix — strip and ignore (core schema only) */
   tagStr = ""
   if content~left(1) == "!" then do
+    parse var content rawTag rest
+    rest = rest~strip
+    /* "!tag &name node" is the same as "&name !tag node" */
+    if rest~left(1) == "&", self~findMapColon(rest) = 0 then do
+      parse var rest aTag rest
+      lines[pos] = copies(" ", indent) || aTag rawTag rest~strip
+      return self~blockNode(minIndent, scalarParentIndent)
+    end
     stripped = self~stripTag(content)
     if stripped~isA(.array) then do
       tagStr  = stripped[1]
@@ -1109,12 +1132,13 @@
     end
     else
       content = stripped
+    if tagStr \== "" then tagged = self~newTagged(tagStr)
     lines[pos] = copies(" ", indent) || content
     if content == "" then do
       pos = pos + 1
       self~skipBlanks
       if pos > lines~items then do
-        if tagStr \== "" then return .YamlTagged~new(tagStr, .nil)
+        if tagStr \== "" then return tagged~setValue(.nil)
         return .nil
       end
       /* We moved past the original line; the doc-start-line restriction
@@ -1125,8 +1149,20 @@
          next line if it is lower than minIndent (but still valid).
          Example (M5C3): tag at indent 3, block scalar at indent 2. */
       nextIndent = self~indentOf(lines[pos])
+      /* An anchor on the next line is that of the tagged node */
+      aName = ""
+      if tagStr \== "" then do
+        parse value lines[pos]~strip with aTag rest
+        if aTag~left(1) == "&", self~findMapColon(rest) = 0 then do
+          aName = aTag~substr(2)
+          lines[pos] = copies(" ", nextIndent) || rest~strip
+          newAnchors~append(aName)
+          self~claimAnchors(tagged)
+        end
+      end
       node = self~blockNode(min(minIndent, nextIndent), scalarParentIndent)
-      if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+      if aName \== "" then self~registerAnchor(aName, tagged)
+      if tagStr \== "" then return tagged~setValue(node)
       return node
     end
   end
@@ -1137,7 +1173,7 @@
     if minIndent < 0 then
       self~raiseError("Block mapping is not allowed on the document-start line")
     node = self~blockMap(indent)
-    if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+    if tagStr \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1154,7 +1190,7 @@
     if minIndent < 0 then
       self~raiseError("Block sequence is not allowed on the document-start line")
     node = self~blockSeq(indent)
-    if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+    if tagStr \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1168,7 +1204,7 @@
         /* Flow collection used as block mapping key: [...]: value */
         if residual~left(1) == ":" then do
           node = self~blockMap(indent)
-          if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+          if tagStr \== "" then return tagged~setValue(node)
           return node
         end
         /* '#' is only a comment if preceded by whitespace */
@@ -1187,7 +1223,7 @@
       pos = pos + 1
       fval = self~flowSeq(content)
     end
-    if tagStr \== "" then return .YamlTagged~new(tagStr, fval)
+    if tagStr \== "" then return tagged~setValue(fval)
     return fval
   end
   if content~left(1) == "{" then do
@@ -1200,7 +1236,7 @@
         /* Flow collection used as block mapping key: {...}: value */
         if residual~left(1) == ":" then do
           node = self~blockMap(indent)
-          if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+          if tagStr \== "" then return tagged~setValue(node)
           return node
         end
         if residual~left(1) == "#" then do
@@ -1218,7 +1254,7 @@
       pos = pos + 1
       fval = self~flowMap(content)
     end
-    if tagStr \== "" then return .YamlTagged~new(tagStr, fval)
+    if tagStr \== "" then return tagged~setValue(fval)
     return fval
   end
 
@@ -1227,7 +1263,7 @@
     if minIndent < 0 then
       self~raiseError("Block mapping is not allowed on the document-start line")
     node = self~blockMap(indent)
-    if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+    if tagStr \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1239,7 +1275,7 @@
     node = self~blockScalarOrPlain(scalarParentIndent)
   else
     node = self~blockScalarOrPlain(indent)
-  if tagStr \== "" then return .YamlTagged~new(tagStr, node)
+  if tagStr \== "" then return tagged~setValue(node)
   return node
 
 /*============================================================================*/
@@ -1260,6 +1296,7 @@
   use strict arg blockIndent
 
   map    = .table~new
+  self~claimAnchors(map)
   merges = .array~new
 
   do while pos <= lines~items
@@ -1428,6 +1465,8 @@
 
     /* Merge key */
     if key == "<<" then do
+      if self~containsOpenNode(value) then
+        self~raiseError("A mapping cannot be merged into itself:" valPart)
       if value~isA(.array) then do item over value
         if item~isA(.table) then merges~append(item)
       end
@@ -1468,7 +1507,7 @@
  *  @return the parsed value node
  */
 ::method mapValue private
-  expose lines pos anchors anchorMap preserveTags flowMinIndent curLine
+  expose lines pos anchors anchorMap preserveTags flowMinIndent curLine newAnchors
   use strict arg valPart, parentIndent, allowInlineSeq = .false, isMapValue = .true
 
   /* Tag prefix — strip and resolve */
@@ -1481,11 +1520,12 @@
     end
     else
       valPart = stripped
+    if valTag \== "" then tagged = self~newTagged(valTag)
   end
 
   if self~isBlockIndicator(valPart) then do
     node = self~parseBlockScalar(valPart, parentIndent)
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
   /* Starts with | or > but isBlockIndicator returned false → malformed */
@@ -1495,7 +1535,7 @@
   if valPart == "" then do
     self~skipBlanks
     if pos > lines~items then do
-      if valTag \== "" then return .YamlTagged~new(valTag, .nil)
+      if valTag \== "" then return tagged~setValue(.nil)
       return .nil
     end
     ni = self~indentOf(lines[pos])
@@ -1517,7 +1557,7 @@
           pos = pos + 1
           self~skipBlanks
           if pos > lines~items then do
-            if valTag \== "" then return .YamlTagged~new(valTag, .nil)
+            if valTag \== "" then return tagged~setValue(.nil)
             return .nil
           end
           ni = self~indentOf(lines[pos])
@@ -1525,15 +1565,17 @@
       end
     end
     if ni > parentIndent then do
+      if valAnchor \== "" then newAnchors~append(valAnchor)
+      if valTag \== "" then self~claimAnchors(tagged)
       node = self~blockNode(ni, parentIndent)
       if valAnchor \== "" then do
         if node \== .nil, anchorMap~hasIndex(node), -
            \node~isA(.table), \node~isA(.array) then
           self~raiseError("Only one anchor is allowed per node")
-        anchors[valAnchor] = node
-        if node \== .nil then anchorMap[node] = valAnchor
+        if valTag \== "" then self~registerAnchor(valAnchor, tagged)
+        else self~registerAnchor(valAnchor, node)
       end
-      if valTag \== "" then return .YamlTagged~new(valTag, node)
+      if valTag \== "" then return tagged~setValue(node)
       return node
     end
     /* Compact block sequence at same indentation as mapping key:
@@ -1545,16 +1587,18 @@
     if ni == parentIndent then do
       nextContent = lines[pos]~strip
       if nextContent~left(2) == "- " | nextContent == "-" then do
+        if valAnchor \== "" then newAnchors~append(valAnchor)
+        if valTag \== "" then self~claimAnchors(tagged)
         node = self~blockSeq(ni)
         if valAnchor \== "" then do
-          anchors[valAnchor] = node
-          if node \== .nil then anchorMap[node] = valAnchor
+          if valTag \== "" then self~registerAnchor(valAnchor, tagged)
+          else self~registerAnchor(valAnchor, node)
         end
-        if valTag \== "" then return .YamlTagged~new(valTag, node)
+        if valTag \== "" then return tagged~setValue(node)
         return node
       end
     end
-    if valTag \== "" then return .YamlTagged~new(valTag, .nil)
+    if valTag \== "" then return tagged~setValue(.nil)
     return .nil
   end
 
@@ -1572,7 +1616,7 @@
     end
     flowMinIndent = parentIndent + 1
     node = self~flowSeq(valPart~left(ep))
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
   if valPart~left(1) == "{" then do
@@ -1589,7 +1633,7 @@
     end
     flowMinIndent = parentIndent + 1
     node = self~flowMap(valPart~left(ep))
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1612,6 +1656,8 @@
       end
       ni = self~indentOf(lines[pos])
       if ni > parentIndent then do
+        newAnchors~append(aName)
+        if valTag \== "" then self~claimAnchors(tagged)
         val = self~blockNode(ni, parentIndent)
         /* Reject double anchor: if blockNode already anchored this
            node (e.g. &a\n  &b scalar), it's two anchors on the
@@ -1619,19 +1665,19 @@
         if val \== .nil, anchorMap~hasIndex(val), -
            \val~isA(.table), \val~isA(.array) then
           self~raiseError("Only one anchor is allowed per node")
-        if valTag \== "" then val = .YamlTagged~new(valTag, val)
-        anchors[aName] = val
-        if val \== .nil then anchorMap[val] = aName
+        if valTag \== "" then val = tagged~setValue(val)
+        self~registerAnchor(aName, val)
         return val
       end
       /* A sequence at the same indent as the mapping key, as below */
       nextContent = lines[pos]~strip
       if ni == parentIndent, isMapValue, -
          nextContent~left(2) == "- " | nextContent == "-" then do
+        newAnchors~append(aName)
+        if valTag \== "" then self~claimAnchors(tagged)
         val = self~blockSeq(ni)
-        if valTag \== "" then val = .YamlTagged~new(valTag, val)
-        anchors[aName] = val
-        anchorMap[val] = aName
+        if valTag \== "" then val = tagged~setValue(val)
+        self~registerAnchor(aName, val)
         return val
       end
       anchors[aName] = .nil
@@ -1644,10 +1690,11 @@
       self~raiseError("Multiple anchors on same node:" valPart)
     /* Whatever a value can be without an anchor: a flow collection, a tagged
        node, a quoted, block or plain scalar of one or more lines */
+    newAnchors~append(aName)
+    if valTag \== "" then self~claimAnchors(tagged)
     val = self~mapValue(rest, parentIndent)
-    if valTag \== "" then val = .YamlTagged~new(valTag, val)
-    anchors[aName] = val
-    if val \== .nil then anchorMap[val] = aName
+    if valTag \== "" then val = tagged~setValue(val)
+    self~registerAnchor(aName, val)
     return val
   end
 
@@ -1660,7 +1707,7 @@
     lines[pos - 1] = copies(" ", virtualIndent) || valPart
     pos = pos - 1
     node = self~blockSeq(virtualIndent)
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1679,7 +1726,7 @@
       else
         self~raiseError("Invalid trailing content after quoted scalar:" rest)
     end
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
 
@@ -1692,11 +1739,11 @@
      immediately — no continuation lines are consumed (YAML §7.3.3). */
   if stripped \== valPart then do
     node = self~resolve(stripped)
-    if valTag \== "" then return .YamlTagged~new(valTag, node)
+    if valTag \== "" then return tagged~setValue(node)
     return node
   end
   node = self~plainContinuation(parts, parentIndent + 1)
-  if valTag \== "" then return .YamlTagged~new(valTag, node)
+  if valTag \== "" then return tagged~setValue(node)
   return node
 
 /*============================================================================*/
@@ -1713,10 +1760,11 @@
  *  @return an .Array of sequence items
  */
 ::method blockSeq private
-  expose lines pos anchors anchorMap flowMinIndent curLine
+  expose lines pos anchors anchorMap flowMinIndent curLine newAnchors
   use strict arg blockIndent
 
   arr = .array~new
+  self~claimAnchors(arr)
 
   do while pos <= lines~items
     self~skipBlanks
@@ -1755,6 +1803,7 @@
     /* Tag prefix — strip and resolve */
     seqTag = ""
     if afterDash \== "", afterDash~left(1) == "!" then do
+      parse var afterDash rawTag .
       stripped = self~stripTag(afterDash)
       if stripped~isA(.array) then do
         seqTag    = stripped[1]
@@ -1763,6 +1812,7 @@
       else
         afterDash = stripped
     end
+    if seqTag \== "" then tagged = self~newTagged(seqTag)
     /* Comment after tag: treat as standalone tag (value on next lines) */
     if afterDash \== "", afterDash~left(1) == "#" then afterDash = ""
 
@@ -1775,23 +1825,23 @@
           ni = self~indentOf(lines[pos])
           if ni > blockIndent then do
             node = self~blockNode(ni)
-            if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+            if seqTag \== "" then arr~append(tagged~setValue(node))
             else                  arr~append(node)
           end
           else do
-            if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, .nil))
+            if seqTag \== "" then arr~append(tagged~setValue(.nil))
             else                  arr~append(.nil)
           end
         end
         else do
-          if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, .nil))
+          if seqTag \== "" then arr~append(tagged~setValue(.nil))
           else                  arr~append(.nil)
         end
       end
 
       when self~isBlockIndicator(afterDash) then do
         node = self~parseBlockScalar(afterDash, indent)
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
 
@@ -1809,7 +1859,7 @@
         end
         flowMinIndent = blockIndent + 1
         node = self~flowSeq(afterDash~left(ep))
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
 
@@ -1827,13 +1877,13 @@
         end
         flowMinIndent = blockIndent + 1
         node = self~flowMap(afterDash~left(ep))
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
 
       when afterDash~left(2) \== "- ", self~findMapColon(afterDash) > 0 then do
         node = self~compactMap(afterDash, indent + 2)
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
 
@@ -1841,15 +1891,17 @@
         parse var afterDash aTag rest
         aName = aTag~substr(2)
         rest = rest~strip
+        if seqTag \== "", rest~left(1) == "#" then rest = ""
         if rest == "" then do
           self~skipBlanks
           if pos <= lines~items then do
             ni = self~indentOf(lines[pos])
             if ni > blockIndent then do
+              newAnchors~append(aName)
+              if seqTag \== "" then self~claimAnchors(tagged)
               val = self~blockNode(ni)
-              if seqTag \== "" then val = .YamlTagged~new(seqTag, val)
-              anchors[aName] = val
-              if val \== .nil then anchorMap[val] = aName
+              if seqTag \== "" then val = tagged~setValue(val)
+              self~registerAnchor(aName, val)
               arr~append(val)
             end
             else do; anchors[aName] = .nil; arr~append(.nil); end
@@ -1857,14 +1909,9 @@
           else do; anchors[aName] = .nil; arr~append(.nil); end
         end
         else do
-          val = self~mapValue(afterDash, blockIndent, .false, .false)
-          if seqTag \== "" then do
-            if val \== .nil then anchorMap~remove(val)
-            val = .YamlTagged~new(seqTag, val)
-            anchors[aName] = val
-            anchorMap[val] = aName
-          end
-          arr~append(val)
+          /* "!tag &name node" is the same as "&name !tag node" */
+          if seqTag \== "" then afterDash = aTag rawTag rest
+          arr~append(self~mapValue(afterDash, blockIndent, .false, .false))
         end
       end
 
@@ -1880,7 +1927,7 @@
         lines[pos - 1] = copies(" ", virtualIndent) || afterDash
         pos = pos - 1
         node = self~blockSeq(virtualIndent)
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
 
@@ -1909,7 +1956,7 @@
           else
             node = self~plainContinuation(parts, indent + 1, indent)
         end
-        if seqTag \== "" then arr~append(.YamlTagged~new(seqTag, node))
+        if seqTag \== "" then arr~append(tagged~setValue(node))
         else                  arr~append(node)
       end
     end
@@ -1930,6 +1977,7 @@
   use strict arg firstLine, virtualIndent
 
   map = .table~new
+  self~claimAnchors(map)
 
   colonPos = self~findMapColon(firstLine)
   key     = self~unquoteIfNeeded(firstLine~left(colonPos - 1)~strip)
@@ -2360,6 +2408,7 @@
     self~raiseError("Invalid leading comma in flow sequence")
 
   arr = .array~new
+  self~claimAnchors(arr)
   do while inner \== ""
     pair = self~nextFlowVal(inner)
     arr~append(pair[1])
@@ -2398,7 +2447,7 @@
  *  @return a .Table of key-value pairs
  */
 ::method flowMap private
-  expose lines pos flowMinIndent curLine
+  expose lines pos flowMinIndent curLine newAnchors
   use strict arg text
 
   startLine = curLine           /* where the collection opens */
@@ -2440,6 +2489,7 @@
   if inner == "" then return .table~new
 
   map = .table~new
+  self~claimAnchors(map)
   do while inner \== ""
     /* Anchor prefix on key: &anchor key: value */
     keyAnchor = ""
@@ -2451,6 +2501,7 @@
     fc = inner~left(1)
     /* Flow collection as key: [...]  or {...} */
     if fc == "[" | fc == "{" then do
+      if keyAnchor \== "" then newAnchors~append(keyAnchor)
       if fc == "[" then do
         kep = self~matchBracket(inner, "[", "]")
         key = self~flowSeq(inner~left(kep))
@@ -2524,6 +2575,7 @@
  *  @return a two-element .Array: [value, remainingText]
  */
 ::method nextFlowVal private
+  expose newAnchors
   use strict arg text
   text = self~flowStrip(text)
   fc = text~left(1)
@@ -2538,6 +2590,7 @@
     end
     else
       text = stripped
+    if flowTag \== "" then tagged = self~newTagged(flowTag)
     text = self~flowStrip(text)
     fc = text~left(1)
   end
@@ -2547,6 +2600,8 @@
   if fc == "&" then do
     parse var text faTag text
     flowAnchor = faTag~substr(2)
+    newAnchors~append(flowAnchor)
+    if flowTag \== "" then self~claimAnchors(tagged)
     text = self~flowStrip(text)
     fc = text~left(1)
   end
@@ -2554,20 +2609,20 @@
   if fc == "[" then do
     ep = self~matchBracket(text, "[", "]")
     node = self~flowSeq(text~left(ep))
-    if flowTag \== "" then node = .YamlTagged~new(flowTag, node)
+    if flowTag \== "" then node = tagged~setValue(node)
     if flowAnchor \== "" then self~registerAnchor(flowAnchor, node)
     return .array~of(node, text~substr(ep + 1))
   end
   if fc == "{" then do
     ep = self~matchBracket(text, "{", "}")
     node = self~flowMap(text~left(ep))
-    if flowTag \== "" then node = .YamlTagged~new(flowTag, node)
+    if flowTag \== "" then node = tagged~setValue(node)
     if flowAnchor \== "" then self~registerAnchor(flowAnchor, node)
     return .array~of(node, text~substr(ep + 1))
   end
   if fc == '"' | fc == "'" then do
     parse value self~extractQuoted(text) with val "01"x rest
-    if flowTag \== "" then val = .YamlTagged~new(flowTag, val)
+    if flowTag \== "" then val = tagged~setValue(val)
     if flowAnchor \== "" then self~registerAnchor(flowAnchor, val)
     return .array~of(val, rest)
   end
@@ -2604,7 +2659,7 @@
       self~raiseError("Missing comma between flow entries (comment interrupts plain scalar)")
   end
   node = self~resolve(self~flowClean(tok~strip))
-  if flowTag \== "" then node = .YamlTagged~new(flowTag, node)
+  if flowTag \== "" then node = tagged~setValue(node)
   if flowAnchor \== "" then self~registerAnchor(flowAnchor, node)
   return .array~of(node, rest)
 
@@ -3467,10 +3522,55 @@
  *  @param node the node object to associate
  */
 ::method registerAnchor private
-  expose anchors anchorMap
+  expose anchors anchorMap newAnchors openNodes
   use strict arg name, node
   anchors[name] = node
-  if node \== .nil then anchorMap[node] = name
+  newAnchors~empty
+  if node == .nil then return
+  anchorMap[node] = name
+  openNodes~remove(node)
+
+/** Gives a collection, or the wrapper of a tagged node, that has just been
+ *  created and is still empty to the anchors that are waiting for their node.
+ *  An alias in its contents can then refer to it.
+ *
+ *  @param node the new node
+ */
+::method claimAnchors private
+  expose anchors newAnchors openNodes
+  use strict arg node
+  if newAnchors~isEmpty then return
+  do name over newAnchors
+    anchors[name] = node
+  end
+  newAnchors~empty
+  openNodes[node] = .true
+
+/** Creates the wrapper of a tagged node, before its value is read.
+ *
+ *  @param tag the tag
+ *  @return the YamlTagged, whose value is set later with setValue
+ */
+::method newTagged private
+  use strict arg tag
+  node = .YamlTagged~new(tag, .nil)
+  self~claimAnchors(node)
+  return node
+
+/** Tests whether the value of a merge key is, or has in it, a node that is
+ *  still being read: the mapping that contains the merge key.
+ *
+ *  @param value the value of the merge key
+ *  @return .true if it does, .false otherwise
+ */
+::method containsOpenNode private
+  expose openNodes
+  use strict arg value
+  if openNodes~isEmpty then return .false
+  if value~isA(.array) then do item over value
+    if openNodes~hasIndex(item) then return .true
+  end
+  return openNodes~hasIndex(value)
 
 /** Raises a YAML parse error with context information.
  *  Constructs a YamlError with the message, current line number,
@@ -3518,6 +3618,13 @@
  */
 ::routine yaml.deepEqual public
   use arg expected, actual
+  return yamlDeepEqual(expected, actual, .identityTable~new)
+
+/* Does the work of yaml.deepEqual.  "comparing" has the collections that are
+   being compared, each with those it is compared with: a pair that is met
+   again inside itself is equal if the rest is. */
+::routine yamlDeepEqual private
+  use arg expected, actual, comparing
   /* Both .nil */
   if expected == .nil, actual == .nil then return .true
   if expected == .nil | actual == .nil then return .false
@@ -3525,50 +3632,77 @@
   if expected~isA(.YamlTagged) then do
     if \actual~isA(.YamlTagged) then return .false
     if expected~tag \== actual~tag then return .false
-    return yaml.deepEqual(expected~value, actual~value)
+    if isComparing(expected, actual, comparing) then return .true
+    equal = yamlDeepEqual(expected~value, actual~value, comparing)
+    comparing[expected]~remove(actual)
+    return equal
   end
   if actual~isA(.YamlTagged) then return .false
   /* Table: same keys, same values */
   if expected~isA(.table) then do
     if \actual~isA(.table) then return .false
     if expected~items \= actual~items then return .false
-    sup = expected~supplier
-    do while sup~available
-      k = sup~index
-      /* String keys: direct lookup */
-      if k~isA(.string) then do
-        if \actual~hasIndex(k) then return .false
-        if \yaml.deepEqual(sup~item, actual[k]) then return .false
-      end
-      /* Non-string keys: find matching key in actual by deep comparison */
-      else do
-        found = .false
-        bSup = actual~supplier
-        do while bSup~available
-          if yaml.deepEqual(k, bSup~index) then do
-            if \yaml.deepEqual(sup~item, bSup~item) then return .false
-            found = .true
-            leave
-          end
-          bSup~next
-        end
-        if \found then return .false
-      end
-      sup~next
-    end
-    return .true
+    if isComparing(expected, actual, comparing) then return .true
+    equal = equalTables(expected, actual, comparing)
+    comparing[expected]~remove(actual)
+    return equal
   end
   /* Array: same length, same elements in order */
   if expected~isA(.array) then do
     if \actual~isA(.array) then return .false
     if expected~items \= actual~items then return .false
-    do i = 1 to expected~items
-      if \yaml.deepEqual(expected[i], actual[i]) then return .false
+    if isComparing(expected, actual, comparing) then return .true
+    equal = .true
+    do i = 1 to expected~items while equal
+      equal = yamlDeepEqual(expected[i], actual[i], comparing)
     end
-    return .true
+    comparing[expected]~remove(actual)
+    return equal
   end
   /* Scalar comparison */
   return expected == actual
+
+/* Compares the keys and the values of two tables with the same number of items */
+::routine equalTables private
+  use arg expected, actual, comparing
+  sup = expected~supplier
+  do while sup~available
+    k = sup~index
+    /* String keys: direct lookup */
+    if k~isA(.string) then do
+      if \actual~hasIndex(k) then return .false
+      if \yamlDeepEqual(sup~item, actual[k], comparing) then return .false
+    end
+    /* Non-string keys: find matching key in actual by deep comparison */
+    else do
+      found = .false
+      bSup = actual~supplier
+      do while bSup~available
+        if yamlDeepEqual(k, bSup~index, comparing) then do
+          if \yamlDeepEqual(sup~item, bSup~item, comparing) then return .false
+          found = .true
+          leave
+        end
+        bSup~next
+      end
+      if \found then return .false
+    end
+    sup~next
+  end
+  return .true
+
+/* Returns .true if the two collections are already being compared; if not,
+   notes that they are */
+::routine isComparing private
+  use arg expected, actual, comparing
+  with = comparing[expected]
+  if with == .nil then do
+    with = .identityTable~new
+    comparing[expected] = with
+  end
+  if with~hasIndex(actual) then return .true
+  with[actual] = .true
+  return .false
 
 /*============================================================================*/
 /*  YamlEmitter                                                               */
@@ -3600,13 +3734,14 @@
  *                         if <code>.nil</code>, an empty table is used
  */
 ::method init
-  expose indent anchorMap emitted mergeSourceMap directivesMap
+  expose indent anchorMap emitted mergeSourceMap directivesMap writing
   use strict arg indentSize = 2, anchorMap = .nil, mergeSourceMap = .nil, directivesMap = .nil
   indent = indentSize
   if anchorMap == .nil then anchorMap = .identityTable~new
   if mergeSourceMap == .nil then mergeSourceMap = .identityTable~new
   if directivesMap == .nil then directivesMap = .identityTable~new
   emitted = .identityTable~new
+  writing = .identityTable~new   /* the collections being written */
 
 /** Emits the given ooRexx object tree as a YAML string.
  *
@@ -3615,9 +3750,11 @@
  *  @return a YAML-formatted string terminated by a single newline
  */
 ::method emit
-  expose indent directivesMap emitted
+  expose indent directivesMap emitted writing usedNames
   use strict arg obj
   emitted~empty              /* each document has its own anchors */
+  writing~empty
+  usedNames = .nil
   mb = .mutableBuffer~new
   /* Emit directives if present for this root object */
   directives = directivesMap~at(obj)
@@ -3655,14 +3792,61 @@
  *  @return the YAML string fragment for this node
  */
 ::method emitNode private
-  expose indent anchorMap emitted mergeSourceMap
+  expose anchorMap emitted writing
   use strict arg obj, level
+
+  if obj == .nil then return "null"
+
+  /* An object that has an anchor in this document: an alias */
+  anchorName = emitted~at(obj)
+  if anchorName \== .nil then return "*" || anchorName
+
+  isCollection = obj~isA(.MapCollection) | obj~isA(.OrderedCollection) | -
+                 obj~isA(.YamlTagged)
+
+  /* A collection that contains itself: this is an alias too, and whoever
+     is writing the collection puts the anchor when it is finished */
+  if isCollection, writing~hasIndex(obj) then do
+    anchorName = self~newAnchorName
+    emitted[obj] = anchorName
+    return "*" || anchorName
+  end
+
+  anchorName = anchorMap~at(obj)
+  if anchorName \== .nil then emitted[obj] = anchorName
+
+  if \isCollection then return self~emitContent(obj, level, anchorName)
+
+  writing[obj] = .true
+  text = self~emitContent(obj, level, anchorName)
+  writing~remove(obj)
+  /* The anchor of a tagged node goes before the tag */
+  if obj~isA(.YamlTagged) then
+    text = self~anchorPrefix(obj)~strip("L") || copies(" ", emitted~hasIndex(obj)) || text
+  return text
+
+/** Serialises the contents of a node: an object that is not an alias.
+ *
+ *  @param obj the object to emit
+ *  @param level the current indentation level (in spaces)
+ *  @param anchorName the anchor of the object, or .nil
+ *  @return the YAML string fragment.  The anchor of a scalar, and of a
+ *          collection in flow style, is in it; that of a collection in
+ *          block style is written by the caller.
+ */
+::method emitContent private
+  expose indent anchorMap emitted mergeSourceMap
+  use strict arg obj, level, anchorName
 
   /* YamlTagged wrapper — emit tag prefix, then the inner value */
   if obj~isA(.YamlTagged) then do
     tag = obj~tag
     inner = obj~value
-    child = self~emitNode(inner, level)
+    /* The value and the tag are one node, whose anchor is that of the
+       YamlTagged.  The value is another node where it has no tag: here it has
+       no anchor of its own, and it is written even if it already was. */
+    if inner == .nil then child = "null"
+    else child = self~emitContent(inner, level, .nil)
     /* Inline child (no newlines) — tag + space + child */
     if child~pos("0A"x) = 0 then return tag || " " || child
     /* Block scalar child (| or >) — tag on the same line as the header,
@@ -3670,17 +3854,7 @@
     if self~isBlockChild(child) then
       return tag || " " || child
     /* Block collection child — tag on its own, child on next lines */
-    return tag || self~anchorPrefix(inner) || "0A"x || child
-  end
-
-  if obj == .nil then return "null"
-
-  /* Check for alias (already emitted anchored object) */
-  anchorName = anchorMap~at(obj)
-  if anchorName \== .nil then do
-    if emitted~at(obj) \== .nil then
-      return "*" || anchorName
-    emitted[obj] = anchorName
+    return tag || "0A"x || child
   end
 
   /* Anchor prefix for this node (empty string if none) */
@@ -3841,6 +4015,26 @@
 
   /* Scalar */
   return aPrefix || self~emitScalar(obj, level)
+
+/** Returns a name for the anchor of a collection that contains itself:
+ *  "a1", "a2"..., but none of the names in anchorMap.
+ *
+ *  @return the name
+ */
+::method newAnchorName private
+  expose anchorMap usedNames lastName
+  if usedNames == .nil then do
+    usedNames = .set~new
+    do name over anchorMap~allItems
+      usedNames~put(name)
+    end
+    lastName = 0
+  end
+  do until \usedNames~hasIndex(name)
+    lastName = lastName + 1
+    name = "a" || lastName
+  end
+  return name
 
 /* Returns the anchor prefix " &name " for an object, if it was just registered
    as anchored (i.e., it's in emitted). Returns "" otherwise. */
@@ -4356,7 +4550,7 @@
  *                         arrays of merge sources
  */
 ::method init
-  expose schema anchorMap emitted directivesMap mergeSourceMap
+  expose schema anchorMap emitted directivesMap mergeSourceMap writing
   use strict arg schema = "xsd", anchorMap = .nil, directivesMap = .nil, mergeSourceMap = .nil
   schema = schema~lower
   if schema \== "xsd" & schema \== "dtd" then
@@ -4365,6 +4559,7 @@
   if directivesMap == .nil then directivesMap = .identityTable~new
   if mergeSourceMap == .nil then mergeSourceMap = .identityTable~new
   emitted = .identityTable~new
+  writing = .identityTable~new   /* the collections being written */
 
 /** Emits the given ooRexx object tree as an XML string.
  *
@@ -4372,9 +4567,11 @@
  *  @return a well-formed XML string
  */
 ::method emit
-  expose schema directivesMap emitted
+  expose schema directivesMap emitted writing usedNames
   use strict arg obj
   emitted~empty              /* each document has its own anchors */
+  writing~empty
+  usedNames = .nil
   mb = .mutableBuffer~new
   mb~append('<?xml version="1.0" encoding="UTF-8"?>', "0A"x)
   if schema == "xsd" then
@@ -4418,40 +4615,107 @@
  *  @param level the current indentation level (in spaces)
  */
 ::method emitNode private
-  expose schema anchorMap emitted mergeSourceMap
-  use strict arg mb, obj, level, tagAttr = ""
+  expose anchorMap emitted writing
+  use strict arg mb, obj, level
 
   pad = copies(" ", level)
 
-  /* YamlTagged wrapper — unwrap tag and pass it down */
-  if obj~isA(.YamlTagged) then do
-    tAttr = ' tag="' || self~xmlEscape(obj~tag) || '"'
-    self~emitNode(mb, obj~value, level, tAttr)
-    return
-  end
-
   /* Null */
   if obj == .nil then do
-    mb~append(pad, '<scalar type="null"', tagAttr, '/>', "0A"x)
+    mb~append(pad, '<scalar type="null"/>', "0A"x)
     return
   end
 
-  /* Check for alias (already emitted anchored object) */
-  anchorName = anchorMap~at(obj)
-  if anchorName \== .nil then do
-    if emitted~at(obj) \== .nil then do
-      mb~append(pad, '<alias anchor="', self~xmlEscape(anchorName), '"/>', "0A"x)
-      return
-    end
+  isCollection = obj~isA(.MapCollection) | obj~isA(.OrderedCollection) | -
+                 obj~isA(.YamlTagged)
+
+  /* An object that has an anchor in this document, or a collection that
+     contains itself: an alias.  The second gets its anchor below, when it
+     is finished. */
+  anchorName = emitted~at(obj)
+  if anchorName == .nil, isCollection, writing~hasIndex(obj) then do
+    anchorName = self~newAnchorName
     emitted[obj] = anchorName
   end
+  if anchorName \== .nil then do
+    mb~append(pad, '<alias anchor="', self~xmlEscape(anchorName), '"/>', "0A"x)
+    return
+  end
 
-  /* Build anchor attribute fragment */
-  anchorAttr = ""
-  if anchorName \== .nil then
-    anchorAttr = ' anchor="' || self~xmlEscape(anchorName) || '"'
-  /* Append tag attribute (from YamlTagged wrapper, if any) */
-  anchorAttr = anchorAttr || tagAttr
+  anchorName = anchorMap~at(obj)
+  if anchorName \== .nil then emitted[obj] = anchorName
+
+  if \isCollection then do
+    self~emitContent(mb, obj, level, self~anchorAttribute(anchorName))
+    return
+  end
+
+  start = mb~length + 1
+  writing[obj] = .true
+  self~emitContent(mb, obj, level, self~anchorAttribute(anchorName))
+  writing~remove(obj)
+  if anchorName == .nil, emitted~hasIndex(obj) then do
+    /* after "<mapping", "<sequence" */
+    p = mb~verify("abcdefghijklmnopqrstuvwxyz", "N", start + level + 1)
+    mb~insert(self~anchorAttribute(emitted[obj]), p - 1)
+  end
+
+/** Returns the anchor attribute of an element.
+ *
+ *  @param anchorName the name of the anchor, or .nil
+ *  @return ' anchor="name"', or "" if there is no anchor
+ */
+::method anchorAttribute private
+  use strict arg anchorName
+  if anchorName == .nil then return ""
+  return ' anchor="' || self~xmlEscape(anchorName) || '"'
+
+/** Returns a name for the anchor of a collection that contains itself:
+ *  "a1", "a2"..., but none of the names in anchorMap.
+ *
+ *  @return the name
+ */
+::method newAnchorName private
+  expose anchorMap usedNames lastName
+  if usedNames == .nil then do
+    usedNames = .set~new
+    do name over anchorMap~allItems
+      usedNames~put(name)
+    end
+    lastName = 0
+  end
+  do until \usedNames~hasIndex(name)
+    lastName = lastName + 1
+    name = "a" || lastName
+  end
+  return name
+
+/** Serialises the contents of a node: an object that is not an alias.
+ *
+ *  @param mb the .MutableBuffer to append XML to
+ *  @param obj the object to emit
+ *  @param level the current indentation level (in spaces)
+ *  @param anchorAttr the anchor and tag attributes of the element
+ */
+::method emitContent private
+  expose schema anchorMap emitted mergeSourceMap
+  use strict arg mb, obj, level, anchorAttr
+
+  pad = copies(" ", level)
+
+  /* Null, with a tag */
+  if obj == .nil then do
+    mb~append(pad, '<scalar type="null"', anchorAttr, '/>', "0A"x)
+    return
+  end
+
+  /* YamlTagged wrapper: the element of its value, with the tag.  They are
+     one node, whose anchor is that of the YamlTagged: the value is written
+     even if it already was, without a tag, and has no anchor of its own. */
+  if obj~isA(.YamlTagged) then do
+    self~emitContent(mb, obj~value, level, anchorAttr || ' tag="' || self~xmlEscape(obj~tag) || '"')
+    return
+  end
 
   /* Mapping */
   if obj~isA(.MapCollection) then do
@@ -4640,12 +4904,13 @@
  *  @return the ooRexx object tree
  */
 ::method parse
-  expose text pos len xmlAnchors directivesMap mergeSourceMap pendingMerges
+  expose text pos len xmlAnchors directivesMap mergeSourceMap pendingMerges openNodes
   use strict arg input
   text = input
   len  = text~length
   pos  = 1
   xmlAnchors = .table~new
+  openNodes = .identityTable~new   /* anchored nodes not finished yet */
   directivesMap = .identityTable~new
   mergeSourceMap = .identityTable~new
   pendingMerges = .array~new
@@ -4898,25 +5163,26 @@
  *  @return the parsed ooRexx object
  */
 ::method readNode private
-  expose text pos len xmlAnchors
+  expose text pos len xmlAnchors openNodes
   self~skipWS
   if pos > len then return .nil
   tag = self~readTag
   select case tag["name"]
-    when "mapping"  then do
-      node = self~readMapping(tag)
+    when "mapping", "sequence" then do
+      if tag["name"] == "mapping" then content = .table~new
+      else content = .array~new
+      node = content
       yamlTag = tag["attrs"]~at("tag")
       if yamlTag \== .nil then node = .YamlTagged~new(self~xmlUnescape(yamlTag), node)
+      /* Before its contents are read: an alias in them can refer to it */
       anchorName = tag["attrs"]~at("anchor")
-      if anchorName \== .nil then xmlAnchors[anchorName] = node
-      return node
-    end
-    when "sequence" then do
-      node = self~readSequence(tag)
-      yamlTag = tag["attrs"]~at("tag")
-      if yamlTag \== .nil then node = .YamlTagged~new(self~xmlUnescape(yamlTag), node)
-      anchorName = tag["attrs"]~at("anchor")
-      if anchorName \== .nil then xmlAnchors[anchorName] = node
+      if anchorName \== .nil then do
+        xmlAnchors[anchorName] = node
+        openNodes[node] = .true
+      end
+      if tag["name"] == "mapping" then self~readMapping(tag, content)
+      else self~readSequence(tag, content)
+      openNodes~remove(node)
       return node
     end
     when "scalar"   then do
@@ -4945,13 +5211,12 @@
  *  merge anchors are deferred to resolvePendingMerges.
  *
  *  @param tag the already-parsed opening <mapping> tag
- *  @return a .Table representing the mapping
+ *  @param map the .Table to fill
  */
 ::method readMapping private
-  expose text pos len xmlAnchors mergeSourceMap pendingMerges
-  use strict arg tag
-  map = .table~new
-  if tag["selfClose"] then return map
+  expose text pos len xmlAnchors mergeSourceMap pendingMerges openNodes
+  use strict arg tag, map
+  if tag["selfClose"] then return
   merges = .array~new
   pendingNames = .array~new
   do forever
@@ -4965,7 +5230,7 @@
       mergeAnchor = mergeTag["attrs"]~at("anchor")
       if mergeAnchor \== .nil then do
         srcObj = xmlAnchors~at(mergeAnchor)
-        if srcObj \== .nil, srcObj~isA(.table) then do
+        if srcObj \== .nil, srcObj~isA(.table), \openNodes~hasIndex(srcObj) then do
           merges~append(srcObj)
           /* Apply merged keys (low priority — don't overwrite existing) */
           srcSup = srcObj~supplier
@@ -4976,7 +5241,7 @@
           end
         end
         else do
-          /* Forward reference — anchor not yet parsed; defer resolution */
+          /* Anchor not yet parsed, or not yet complete; defer resolution */
           pendingNames~append(mergeAnchor)
         end
       end
@@ -5020,18 +5285,16 @@
   /* Record pending forward-reference merges for deferred resolution */
   if pendingNames~items > 0 then
     pendingMerges~append(.array~of(map, pendingNames, merges))
-  return map
 
 /** Reads a <sequence> element and its <item> children.
  *
  *  @param tag the already-parsed opening <sequence> tag
- *  @return an .Array of items
+ *  @param arr the .Array to fill
  */
 ::method readSequence private
   expose text pos len
-  use strict arg tag
-  arr = .array~new
-  if tag["selfClose"] then return arr
+  use strict arg tag, arr
+  if tag["selfClose"] then return
   do forever
     self~skipWS
     if pos > len then leave
@@ -5047,7 +5310,6 @@
     arr~append(val)
   end
   self~expectCloseTag("sequence")
-  return arr
 
 /** Reads a <scalar> element and resolves its typed value.
  *  Uses the type attribute (null, bool, int, float, str) to
