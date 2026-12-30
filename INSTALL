@@ -30,8 +30,8 @@ installation is likely to produce unpredictable results.
 Windows
 -------
 
-ooRexx has been tested and is supported on Windows 7, 8, 8.1, 10 and 11.
-Windows Vista and any version prior to that might work, but is not supported. 
+ooRexx has been tested and is supported on Windows 10 and 11.  It does not run
+on Windows 7 or any version prior to that.
 
 The Windows installer is a .exe file, a NSIS (Nullsoft Scriptable Install
 System) installer.  NSIS has a similar look and feel to the Windows .msi

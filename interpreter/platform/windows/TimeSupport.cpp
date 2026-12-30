@@ -63,8 +63,9 @@ void SystemInterpreter::getCurrentTime(RexxDateTime *Date )
     FILETIME localFileTime;
     uint64_t sysTimeStamp = 0;
     uint64_t localTimeStamp = 0;
-    // this retrieves the time as UTC, in a form we can do arithmetic with
-    GetSystemTimeAsFileTime(&systemFileTime);
+    // this retrieves the time as UTC, in a form we can do arithmetic with and
+    // with a precision of 100 nanoseconds (needs Windows 8 or later)
+    GetSystemTimePreciseAsFileTime(&systemFileTime);
     // this converts the time to the local time zone
     FileTimeToLocalFileTime(&systemFileTime, &localFileTime);
 
@@ -108,7 +109,9 @@ void SystemInterpreter::getCurrentTime(RexxDateTime *Date )
     Date->hours = localTime.wHour;
     Date->minutes = localTime.wMinute;
     Date->seconds = localTime.wSecond;
-    Date->microseconds = localTime.wMilliseconds * 1000;
+    // SYSTEMTIME only has milliseconds: take the microseconds from the same
+    // local time in its 64-bit form
+    Date->microseconds = (int32_t)(localTimeStamp % 1000000);
     Date->day = localTime.wDay;
     Date->month = localTime.wMonth;
     Date->year = localTime.wYear;
