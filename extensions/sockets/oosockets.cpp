@@ -2528,6 +2528,45 @@ static RexxArrayObject opensslMissing(RexxMethodContext *context)
     return errorArray(context, why, "OPENSSL", 0);
 }
 
+// TLS and DTLS need Windows 10 or Windows Server 2016: on an older Windows
+// every way into them says so, as it does on a system without OpenSSL, and
+// all the rest works (Rony, 30/12/2026; Schannel's errors there point
+// elsewhere, such as "wrong password for the PKCS#12 file"). NULLOBJECT on
+// any other system. RtlGetVersion, since GetVersionEx says 6.2 to a program
+// whose manifest does not name the later ones.
+// OOSOCKETS_TEST_WINDOWS_VERSION: for the tests only, on every system, the
+// version times ten (63 is 6.3, Windows 8.1).
+static RexxArrayObject windowsTooOld(RexxMethodContext *context)
+{
+    unsigned long major = 10, minor = 0;
+#ifdef _WIN32
+    typedef LONG (WINAPI *GetVersionFunction)(OSVERSIONINFOW *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    GetVersionFunction getVersion =
+        ntdll == nullptr ? nullptr : (GetVersionFunction)(void *)GetProcAddress(ntdll, "RtlGetVersion");
+    OSVERSIONINFOW v;
+    memset(&v, 0, sizeof(v));
+    v.dwOSVersionInfoSize = sizeof(v);
+    if (getVersion != nullptr && getVersion(&v) == 0)
+    {
+        major = v.dwMajorVersion;
+        minor = v.dwMinorVersion;
+    }
+#endif
+    int test = testMs("OOSOCKETS_TEST_WINDOWS_VERSION");
+    if (test > 0)
+    {
+        major = (unsigned long)(test / 10);
+        minor = (unsigned long)(test % 10);
+    }
+    if (major >= 10)
+    {
+        return NULLOBJECT;
+    }
+    return errorArray(context, "TLS and DTLS need Windows 10, Windows Server 2016 or later (this is Windows version " +
+                      std::to_string(major) + "." + std::to_string(minor) + ")", "WINDOWS", 0);
+}
+
 // OpenSSL's reason for an error, without its library prefix.
 static std::string sslReason(unsigned long e)
 {
@@ -7723,6 +7762,11 @@ static bool useSchannel();
 // file itself (OpenSSL is not needed for it there).
 RexxMethod2(RexxArrayObject, tls_load_certificates, CSTRING, file, OPTIONAL_CSTRING, password)
 {
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
 #ifdef _WIN32
     {
         std::string data, why;
@@ -11061,6 +11105,11 @@ RexxMethod4(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxA
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
 #ifdef _WIN32
     if (useSchannel())
     {
@@ -11828,6 +11877,11 @@ static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &wh
 // and its key; else "ERROR", why. On Windows with Schannel, read by Windows.
 RexxMethod3(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, password, RexxStringObject, bytes)
 {
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
     TlsIdentity one;
     one.file = file;
     one.password = password;
@@ -12093,6 +12147,11 @@ RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObje
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
     std::string why;
 #ifdef _WIN32
     if (useSchannel())
@@ -12143,6 +12202,11 @@ RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings
     if (s == nullptr || (s->fd == BAD_SOCKET && !s->through))
     {
         return closedResult(context);
+    }
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
     }
     std::string why;
 #ifdef _WIN32
@@ -23956,6 +24020,11 @@ RexxMethod9(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         sock_t &fd;
         ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
     } adoptedGuard{adopted};
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
 #ifdef _WIN32
@@ -24319,6 +24388,11 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         sock_t &fd;
         ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
     } adoptedGuard{adopted};
+    RexxArrayObject tooOld = windowsTooOld(context);
+    if (tooOld != NULLOBJECT)
+    {
+        return tooOld;
+    }
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
     if (!opensslHere())
@@ -28437,46 +28511,8 @@ RexxRoutine0(logical_t, oosockets_test_staple_unchecked)
 #endif
 }
 
-// oldWindows (oosockets.cls, when it is loaded): the version of a Windows
-// before Windows 10 and Windows Server 2016, "6.3" for instance (Windows
-// 8.1), which ooSockets does not support (the user, 29/12/2026); the null
-// string on any other system. RtlGetVersion, since GetVersionEx says 6.2 to
-// a program whose manifest does not name the later ones.
-// OOSOCKETS_TEST_WINDOWS_VERSION: for the tests only, on every system, the
-// version times ten (63 is 6.3).
-RexxRoutine0(RexxStringObject, oosockets_old_windows)
-{
-    unsigned long major = 10, minor = 0;
-#ifdef _WIN32
-    typedef LONG (WINAPI *GetVersionFunction)(OSVERSIONINFOW *);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    GetVersionFunction getVersion =
-        ntdll == nullptr ? nullptr : (GetVersionFunction)(void *)GetProcAddress(ntdll, "RtlGetVersion");
-    OSVERSIONINFOW v;
-    memset(&v, 0, sizeof(v));
-    v.dwOSVersionInfoSize = sizeof(v);
-    if (getVersion != nullptr && getVersion(&v) == 0)
-    {
-        major = v.dwMajorVersion;
-        minor = v.dwMinorVersion;
-    }
-#endif
-    int test = testMs("OOSOCKETS_TEST_WINDOWS_VERSION");
-    if (test > 0)
-    {
-        major = (unsigned long)(test / 10);
-        minor = (unsigned long)(test % 10);
-    }
-    if (major >= 10)
-    {
-        return context->NullString();
-    }
-    return context->String((std::to_string(major) + "." + std::to_string(minor)).c_str());
-}
-
 static RexxRoutineEntry oosockets_routines[] =
 {
-    REXX_TYPED_ROUTINE(oosockets_old_windows, oosockets_old_windows),
     REXX_TYPED_ROUTINE(oosockets_test_staple_unchecked, oosockets_test_staple_unchecked),
     REXX_TYPED_ROUTINE(oosockets_test_switches, oosockets_test_switches),
     REXX_TYPED_ROUTINE(oosockets_test_staple_refresh, oosockets_test_staple_refresh),

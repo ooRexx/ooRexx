@@ -71,14 +71,7 @@
 
    Strings are bytes, and so is the network: nothing is converted.      */
 
-/* Windows before Windows 10 is not supported: the package does not load. */
-if oldWindows() \== "" then
-  raise syntax 48.3 array("oosockets.cls needs Windows 10, Windows Server 2016 or later" -
-    "(this is Windows version" oldWindows()")")
-
 ::requires "oosockets" LIBRARY
-
-::routine oldWindows private external "LIBRARY oosockets oosockets_old_windows"
 
 /* HALT (Ctrl-C). The methods that wait for the network trap HALT and pass
    it on to their caller ("halted: raise propagate"), so that it reaches
