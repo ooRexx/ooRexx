@@ -206,12 +206,29 @@ class Activity : public RexxInternalObject
     inline bool takeHaltRequest(RexxString *&d)
     {
         if (!haltRequested() || !haltRequest.exchange(false, std::memory_order_acquire)) return false;
+        // taken by an UNINIT method: the code it interrupted gets it too (see endUninits())
+        if (inUninits) { haltInUninits = true; haltInUninitsDescription = haltRequestDescription; }
         d = haltRequestDescription; haltRequestDescription = OREF_NULL; return true;
+    }
+    // UNINIT methods run on top of whatever this activity does, and their errors
+    // are swallowed. A HALT that comes meanwhile ends the UNINIT method, but it is
+    // meant for the program: it is requested again for the code that was interrupted.
+    inline void beginUninits() { inUninits = true; haltInUninits = false; haltInUninitsDescription = OREF_NULL; }
+    inline void endUninits()
+    {
+        inUninits = false;
+        if (haltInUninits)
+        {
+            RexxString *d = haltInUninitsDescription;
+            haltInUninits = false; haltInUninitsDescription = OREF_NULL;
+            halt(d);
+        }
     }
     inline void clearHaltRequest()
     {
         if (haltRequest.load(std::memory_order_acquire) && haltRequestDepth > stackFrameDepth)
         {
+            if (inUninits) { haltInUninits = true; haltInUninitsDescription = haltRequestDescription; }
             haltRequest.store(false, std::memory_order_release);
             haltRequestDescription = OREF_NULL;
         }
@@ -439,6 +456,9 @@ class Activity : public RexxInternalObject
     InternalStack *activations;
     std::atomic<bool> haltRequest{false};       // see takeHaltRequest()
     RexxString *haltRequestDescription = OREF_NULL;
+    bool inUninits = false;                     // see beginUninits()
+    bool haltInUninits = false;
+    RexxString *haltInUninitsDescription = OREF_NULL;
     size_t haltRequestDepth = 0;                // the depth of the frame it was aimed at
     size_t   activationStackSize;
     size_t   stackFrameDepth;

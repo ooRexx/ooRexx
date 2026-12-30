@@ -137,6 +137,7 @@ void Activity::live(size_t liveMark)
     memory_mark(waitingObject);
     memory_mark(dispatchMessage);
     memory_mark(haltRequestDescription);
+    memory_mark(haltInUninitsDescription);
     memory_mark(heldMutexes);
     memory_mark(spawnerStackFrameInfo);
 
@@ -172,6 +173,7 @@ void Activity::liveGeneral(MarkReason reason)
     memory_mark_general(waitingObject);
     memory_mark_general(dispatchMessage);
     memory_mark_general(haltRequestDescription);
+    memory_mark_general(haltInUninitsDescription);
     memory_mark_general(heldMutexes);
     memory_mark_general(spawnerStackFrameInfo);
 

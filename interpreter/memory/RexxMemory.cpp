@@ -389,11 +389,14 @@ void  MemoryObject::runUninits()
 
     // now run the uninit methods, with appropriate error trapping
     size_t count = ready->items();
+    // (a HALT that comes meanwhile is for the interrupted program too)
+    activity->beginUninits();
     for (size_t i = 1; i <= count; i++)
     {
         UninitDispatcher dispatcher(ready->get(i));
         activity->run(dispatcher);
     }
+    activity->endUninits();
 
     // turn off the interlock
     processingUninits = false; ;
