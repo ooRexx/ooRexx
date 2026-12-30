@@ -107,6 +107,8 @@
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
     X(SSL_pending) \
     X(SSL_session_reused) X(SSL_set_session) X(SSL_CTX_sess_set_new_cb) X(SSL_SESSION_dup) \
+    X(SSL_CTX_sess_set_get_cb) X(SSL_SESSION_get_id) X(SSL_new_session_ticket) X(SSL_get_SSL_CTX) \
+    X(SSL_CTX_set_client_hello_cb) X(SSL_client_hello_get0_ext) \
     X(SSL_SESSION_free) X(SSL_SESSION_get_protocol_version) X(SSL_SESSION_get_timeout) \
     X(SSL_SESSION_get_ticket_lifetime_hint) X(SSL_SESSION_is_resumable) \
     X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_peek_ex) X(SSL_read_ex) \
@@ -578,6 +580,12 @@ static bool osslLoad(std::string &why)
 #define SSL_set_session (ossl.SSL_set_session)
 #define SSL_CTX_sess_set_new_cb (ossl.SSL_CTX_sess_set_new_cb)
 #define SSL_SESSION_dup (ossl.SSL_SESSION_dup)
+#define SSL_CTX_sess_set_get_cb (ossl.SSL_CTX_sess_set_get_cb)
+#define SSL_SESSION_get_id (ossl.SSL_SESSION_get_id)
+#define SSL_new_session_ticket (ossl.SSL_new_session_ticket)
+#define SSL_get_SSL_CTX (ossl.SSL_get_SSL_CTX)
+#define SSL_CTX_set_client_hello_cb (ossl.SSL_CTX_set_client_hello_cb)
+#define SSL_client_hello_get0_ext (ossl.SSL_client_hello_get0_ext)
 #define SSL_SESSION_free (ossl.SSL_SESSION_free)
 #define SSL_SESSION_get_protocol_version (ossl.SSL_SESSION_get_protocol_version)
 #define SSL_SESSION_get_timeout (ossl.SSL_SESSION_get_timeout)

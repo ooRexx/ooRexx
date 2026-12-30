@@ -183,6 +183,12 @@ int SSL_session_reused(const SSL *s);
 int SSL_set_session(SSL *to, SSL_SESSION *session);
 void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx, int (*new_session_cb)(SSL *ssl, SSL_SESSION *sess));
 SSL_SESSION *SSL_SESSION_dup(const SSL_SESSION *src);
+void SSL_CTX_sess_set_get_cb(SSL_CTX *ctx, SSL_SESSION *(*get_session_cb)(SSL *ssl, const unsigned char *data, int len, int *copy));
+const unsigned char *SSL_SESSION_get_id(const SSL_SESSION *s, unsigned int *len);
+int SSL_new_session_ticket(SSL *s);
+SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl);
+void SSL_CTX_set_client_hello_cb(SSL_CTX *c, int (*cb)(SSL *s, int *al, void *arg), void *arg);
+int SSL_client_hello_get0_ext(SSL *s, unsigned int type, const unsigned char **out, size_t *outlen);
 void SSL_SESSION_free(SSL_SESSION *ses);
 int SSL_SESSION_get_protocol_version(const SSL_SESSION *s);
 long SSL_SESSION_get_timeout(const SSL_SESSION *s);
@@ -323,6 +329,8 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define SSL_CTRL_SET_TLSEXT_HOSTNAME                 55
 #define SSL_CTRL_SET_MIN_PROTO_VERSION               123
 #define SSL_CTRL_SET_MAX_PROTO_VERSION               124
+#define TLSEXT_TYPE_server_name                      0
+#define SSL_CLIENT_HELLO_SUCCESS                     1
 #define TLSEXT_NAMETYPE_host_name                    0
 #define SSL_TLSEXT_ERR_OK                            0
 #define SSL_TLSEXT_ERR_ALERT_FATAL                   2
@@ -335,6 +343,7 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define SSL_OP_NO_RENEGOTIATION                      ((uint64_t)1 << 30)
 #define SSL_SESS_CACHE_OFF                           0x0000
 #define SSL_SESS_CACHE_CLIENT                        0x0001
+#define SSL_SESS_CACHE_SERVER                        0x0002
 #define SSL_SESS_CACHE_NO_INTERNAL                   0x0300
 #define SSL_CTRL_GET_EXTMS_SUPPORT                   122
 
