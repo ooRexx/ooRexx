@@ -405,7 +405,9 @@ self~chkline('from', msg~From)
 do rec over msg~recipients
    self~chkline('recipient', rec)
    end
-self~chkline('subject', msg~Subject)
+-- a folded subject (RFC 5322, 2.2.3) is accepted: there, a blank or a tab
+-- follows each CRLF
+self~chkline('subject', msg~Subject~string~changestr('0D0A20'x, ' ')~changestr('0D0A09'x, '09'x))
 response = .array~new()
 /* send the 'To:' header */
 retc = self~strmtransact('MAIL FROM:'msg~From, '2')

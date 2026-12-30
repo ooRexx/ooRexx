@@ -958,10 +958,12 @@ return
 ::method sendcmd private
 use arg cmd
 
-/* what is shown or logged: never the password or the account */
+/* what is shown or logged: never a password or the account */
 shown = cmd
 verb = cmd~word(1)~upper
 if verb = 'PASS' | verb = 'ACCT' then shown = verb 'XXXX'
+/* SITE PSWD changes the password: it has the old and the new one */
+if verb = 'SITE' & cmd~word(2)~upper = 'PSWD' then shown = 'SITE PSWD XXXX'
 self~debugsay('sendcmd invoked, cmd =' shown)
 
 /* socket open check */
