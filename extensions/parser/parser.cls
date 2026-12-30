@@ -115,6 +115,8 @@
 /*                  (set... methods)                                          */
 /* 20261126    1.0  Version 1.0. Rexx.Package~options is gone: an empty set   */
 /*                  that nobody filled (what remained of NetRexxOptions)      */
+/* 20261229         A syntax error carries the package, parsed up to the      */
+/*                  error, for Highlighter~fragment                           */
 /*                                                                            */
 /******************************************************************************/
 
@@ -297,12 +299,15 @@
 
   -- Create the package object, and fire the parser. A syntax error in the
   -- source (a Rexx.Parser.Error, thrown) gets its name and, when the clause
-  -- in error is not known, its line
+  -- in error is not known, its line; and the package, as far as it went
+  -- (.Nil when the scanner could not read the source)
+  package = .Nil
   Do
     package = .Rexx.Package~new(name, source)
     Call Rexx.Package package
   Catch co = User Rexx.Parser.Error
-    co~additional~in( name )~withSource( source )~throw
+    error = co~additional
+    error~in( name )~withSource( source )~setPackage( package )~throw
   End
 
 /******************************************************************************/

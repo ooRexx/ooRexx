@@ -127,6 +127,8 @@
 /*                  and 98.959, bug #2203), instead of its revision, and an   */
 /*                  older one is SYNTAX 98.982: the .900 subcodes are for     */
 /*                  users' programs, not for what ships with ooRexx           */
+/* 20261229         Rexx.Parser.Error~package: the package, parsed up to the  */
+/*                  error (for Highlighter~fragment)                          */
 /*                                                                            */
 /******************************************************************************/
 
@@ -690,6 +692,9 @@ Return
 /*   name           the program, or ""                                        */
 /*   stackFrames    the stack frames where the error was found (for the       */
 /*                  internal traces of the utilities)                         */
+/*   package        the package, parsed up to the error, or .Nil when the     */
+/*                  scanner could not read the source (scaffolding: for the   */
+/*                  Highlighter)                                              */
 /*                                                                            */
 /******************************************************************************/
 
@@ -704,13 +709,15 @@ Return
 ::Attribute hint          Get
 ::Attribute name          Get
 ::Attribute stackFrames   Get
+::Attribute package       Get
 
 ::Method init
   Expose code substitutions line column clause hint name stackFrames -
-    sourceLine
+    sourceLine package
   Use Strict Arg code, substitutions, line, column, clause = "", hint = ""
   name = ""
   sourceLine = ""
+  package = .Nil
   stackFrames = .context~stackFrames
 
 ::Method major
@@ -785,6 +792,12 @@ Return
   Expose name line
   Use Strict Arg name, offset = 0
   line += offset
+  Return self
+
+-- setPackage -- Scaffolding: for the parser
+::Method setPackage
+  Expose package
+  Use Strict Arg package
   Return self
 
 -- Throw the error: USER REXX.PARSER.ERROR, with this object as ADDITIONAL

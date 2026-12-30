@@ -108,6 +108,8 @@
 /*                  needs &2, which is not installed": the .900 subcodes are  */
 /*                  for users' programs, not for what ships with ooRexx (bug  */
 /*                  #2203)                                                    */
+/* 20261229         New method FRAGMENT: a line that is not a program by      */
+/*                  itself, in a context, or as far as the parser goes        */
 /*                                                                            */
 /******************************************************************************/
 
@@ -149,12 +151,17 @@ If latexDriver \== .Nil Then Call (latexDriver)
 
 ::Class Highlighter Public
 
+-- The error that FRAGMENT found (a Rexx.Parser.Error), or .Nil
+::Attribute error Get
+
 --------------------------------------------------------------------------------
 -- INIT method                                                                --
 --------------------------------------------------------------------------------
 
 ::Method init
-  Expose name source options.
+  Expose name source options. error
+
+  error = .Nil
 
   Use Strict Arg name, source, options. = (.Nil)
 
@@ -209,9 +216,111 @@ Return
 ::Method parse
   Expose name source options. HTMLClass
 
-  numberLines = options.numberLines
+  Use Strict arg patch = (.Nil)
 
-  output = .Array~of("")
+  output        = .Array~of("")
+  parserOptions = self~setUp( output, patch )
+
+  -- Instantiate a parser, parse the program, and get the first element
+  parser  = .Rexx.Parser~new(name, source, parserOptions)
+  package = parser~package
+  element = package~firstElement
+
+  -- Emit a prolog
+  Options.!Driver~Prolog
+
+  -- Process all elements in turn until the element chain is exhausted
+
+  currentLine = 1
+  last = .Nil
+  Loop Until element == .Nil
+    -- Print an element...
+    Call Print source, output, element, Options., >currentLine, HTMLClass
+    -- ... and fetch the next one.
+    last  = element
+    element = element~next
+  End
+
+  -- Emit our epilog
+  Options.!Driver~Epilog
+
+  Return output
+
+--------------------------------------------------------------------------------
+-- FRAGMENT method                                                            --
+--------------------------------------------------------------------------------
+-- Highlights a source of one line that may not be a program by itself, such  --
+-- as "when x = 1" or "10 = 10", for a text that talks about it. Returns the  --
+-- output, a string, with the elements of that line only.                     --
+--                                                                            --
+--   before, after   The context: lines that make it a program ("Select", and --
+--                   "Then Nop" and "End", say). They are parsed, and not     --
+--                   shown.                                                   --
+--   partial         When 1, and there is an error, the elements are shown as --
+--                   the parser left them: those before the error have their  --
+--                   roles, and the rest, what the scanner knows (numbers,    --
+--                   strings, operators, symbols). Returns .Nil when the      --
+--                   scanner did not read the whole line. The error is in the --
+--                   attribute ERROR.                                         --
+--                                                                            --
+-- Unless partial is 1, an error is thrown, as with PARSE.                    --
+--------------------------------------------------------------------------------
+
+::Method fragment
+  Expose name source options. HTMLClass error
+
+  Use Strict Arg before = (.Array~new), after = (.Array~new), partial = 0
+
+  error         = .Nil
+
+  output        = .Array~of("")
+  parserOptions = self~setUp( output, .Nil )
+  program       = before~copy~~appendAll( source )~~appendAll( after )
+  theLine       = before~items + 1
+
+  Do
+    package = .Rexx.Parser~new(name, program, parserOptions)~package
+  Catch co = User Rexx.Parser.Error
+    error = co~additional
+    If \partial Then error~throw
+    package = error~package
+    If package == .Nil Then Return .Nil
+  End
+
+  -- The elements of our line. The scanner stops at the errors it detects:
+  -- then they are not the whole line
+  elements = .Array~new
+  text     = ""
+  element  = package~scanner~head
+  Loop While element \== .Nil
+    Parse Value element~from With line .
+    If line > theLine Then Leave
+    If line == theLine, element~from \== element~to, -
+       \element~isA(.Error.Element) Then Do
+      elements~append( element )
+      text ||= element~source
+    End
+    element = element~next
+  End
+  If text \== source[1] Then Return .Nil
+
+  Options.!inc = theLine
+  currentLine  = theLine
+  Do element Over elements
+    Call Print program, output, element, Options., >currentLine, HTMLClass
+  End
+
+  Return output~makeString( "L", "" )
+
+--------------------------------------------------------------------------------
+-- SETUP method -- the driver, the patch, the classes and the options of the  --
+--   parser, which it returns. For PARSE and FRAGMENT                         --
+--------------------------------------------------------------------------------
+
+::Method setUp Private
+  Expose options. HTMLClass
+
+  Use Strict Arg output, patch
 
   Select Case Options.mode
     When "HTML"  Then
@@ -231,8 +340,6 @@ Return
       Options.!Driver = .DocBook.Highlighter~new( Options., output )
     Otherwise Nop
   End
-
-  Use Strict arg patch = (.Nil)
 
   If patch == .Nil Then Do
     If Options.~hasIndex(additional) Then
@@ -261,30 +368,7 @@ Return
   If options.cms == 1 Then
     parserOptions~append( (cms, 1) )
 
-  -- Instantiate a parser, parse the program, and get the first element
-  parser  = .Rexx.Parser~new(name, source, parserOptions)
-  package = parser~package
-  element = package~firstElement
-
-  -- Emit a prolog
-  Options.!Driver~Prolog
-
-  -- Process all elements in turn until the element chain is exhausted
-
-  currentLine = 1
-  last = .Nil
-  Loop Until element == .Nil
-    -- Print an element...
-    Call Print source, output, element, Options., >currentLine, HTMLClass
-    -- ... and fetch the next one.
-    last  = element
-    element = element~next
-  End
-
-  -- Emit our epilog
-  Options.!Driver~Epilog
-
-  Return output
+  Return parserOptions
 
 /******************************************************************************/
 /* PRINT -- Process an element: tag it appropriately and append it            */

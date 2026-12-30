@@ -142,6 +142,12 @@
 /*                  again at rx1 (ResetBlockIDs), and do not depend on what   */
 /*                  the process built before (bug found by RexxHTTP, under    */
 /*                  mod_orx)                                                  */
+/* 20261229         A mention that is not a program by itself ("when x = 1",  */
+/*                  "10 = 10") has its colours, and is no longer an error in  */
+/*                  red (MentionChip): it is parsed in a context, or else     */
+/*                  coloured as far as the parser goes, and said on .Error,   */
+/*                  or in the array of the option MENTIONWARNINGS (asked for  */
+/*                  by Rony)                                                  */
 /*                                                                            */
 /******************************************************************************/
 
@@ -382,6 +388,11 @@ End
   End
   proseHTMLClass = HTMLClasses( proseOptions. )
 
+  -- A mention that is not Rexx by itself is coloured as far as it goes, and
+  -- said: in this array when the caller gives one, and on .Error otherwise
+  mentionWarnings = defaultOptions.["MENTIONWARNINGS"]
+  If \mentionWarnings~isA(.Array) Then mentionWarnings = .Nil
+
   -- program= : sibling code fences sharing a program= name are one logical
   -- listing, wherever they sit (slides columns, several slides, prose in a
   -- paged article = literate programming). The author's as-is name is kept for
@@ -483,7 +494,7 @@ End
         End
         Do i = 1 To lineNo - 1
           If verbatim~hasIndex(i) Then processed~append( source[i] )
-          Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions. ) )
+          Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions., mentionWarnings ) )
         End
         processed~appendAll( table~lines )
         source   = source~section( table~last + 1 )
@@ -625,7 +636,7 @@ End
     -- mentions (ScanProseMentions is a no-op on a line with none).
     Do i = 1 To start - 1
       If verbatim~hasIndex(i) Then processed~append( source[i] )
-      Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions. ) )
+      Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions., mentionWarnings ) )
     End
 
     -- We now copy the highlighted lines
@@ -645,7 +656,7 @@ End
   -- Copy any remaining line in the source array -- also prose, also scanned
   Do i = 1 To source~items
     If verbatim~hasIndex(i) Then processed~append( source[i] )
-    Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions. ) )
+    Else processed~append( ProseLine( filename, source[i], i + accum, proseHTMLClass, defaultStyle, proseOptions., mentionWarnings ) )
   End
 
   -- Final pass: swap each <!--rxprogram:KEY:k AS-IS--> placeholder for its
@@ -671,12 +682,32 @@ MissingEndMarker:
 --------------------------------------------------------------------------------
 -- ProseLine -- ScanProseMentions, for line lineNo of the document: a mention --
 -- whose attributes are wrong is a mistake in the document, at that line      --
+--                                                                            --
+-- A mention that is not Rexx by itself (see MentionChip) is not: the         --
+-- document goes on, and it is said. Each one is a Directory (FILE, LINE,     --
+-- MENTION and MESSAGE) in the array `warnings`, or, when there is none, a    --
+-- line on .Error.                                                            --
 --------------------------------------------------------------------------------
 
 ::Routine ProseLine Private
-  Use Strict Arg filename, line, lineNo, HTMLClass, style, options.
+  Use Strict Arg filename, line, lineNo, HTMLClass, style, options., warnings
   Do
-    Return ScanProseMentions( line, HTMLClass, style, options. )
+    doubts = .Array~new
+    line   = ScanProseMentions( line, HTMLClass, style, options., doubts )
+    Do pair Over doubts
+      If warnings == .Nil Then
+       .Error~Say( filename":"lineNo": Warning: `"pair[1]"` is not Rexx" -
+          "by itself, and its colours may be incomplete:" pair[2] )
+      Else Do
+        warning = .Directory~new
+        warning~file    = filename
+        warning~line    = lineNo
+        warning~mention = pair[1]
+        warning~message = pair[2]
+        warnings~append( warning )
+      End
+    End
+    Return line
   Catch co = Syntax 88.934, Syntax 88.935, Syntax 98.958
     DocumentError( OptionsMessage(co) "in a mention", lineNo, filename, -
       line )
@@ -876,7 +907,7 @@ MissingEndMarker:
   Return fence || html || fence"{=html}"
 
 ::Routine ScanProseMentions Private
-  Use Strict Arg line, HTMLClass, style, proseOptions.
+  Use Strict Arg line, HTMLClass, style, proseOptions., doubts
 
   If line~contains("]{.kw}") Then line = KeywordSpans( line )
   If \line~contains("`") Then Return line
@@ -1100,8 +1131,10 @@ MissingEndMarker:
     --       name (dialect-sensitive keyword set) -> the two-span dir+dkw chip.
     --       `::keyword name` (with a name) fails this and falls to the parser.
     --   (e) AUTO-PARSE: none of the above; hand the fragment to the inline
-    --       highlighter. It PARSES for real, so an ill-formed fragment raises
-    --       Syntax -- caught in RexxFragment and rendered as an in-situ shout.
+    --       highlighter. It PARSES for real. A fragment that is not a program
+    --       by itself is tried in a context, and then coloured as far as the
+    --       parser went; only one that cannot be read shouts in situ (see
+    --       MentionChip).
     If modifier == "" Then Do
       trimmed = Strip( content )
 
@@ -1149,7 +1182,7 @@ MissingEndMarker:
       End
 
       -- (e)
-      out ||= RawInline( RexxFragment( content, mentionStyle, mentionOptions. ) )
+      out ||= RawInline( MentionChip( content, mentionStyle, mentionOptions., doubts ) )
       rest = afterSpan
       Iterate
     End
@@ -1242,6 +1275,158 @@ MissingEndMarker:
   Return out
 
 --------------------------------------------------------------------------------
+-- MentionChip -- a bare `{.rexx}` mention, which may not be a program        --
+--------------------------------------------------------------------------------
+-- A text about Rexx quotes pieces of it: "`when x = 1`{.rexx} is true",      --
+-- "`10 = 10`{.rexx} gives 1". They are right, but they are not a program by  --
+-- themselves, and the parser raises an error. In this order:                 --
+--                                                                            --
+--   1. The mention by itself (RexxFragment).                                 --
+--   2. In a context that completes it (MentionContexts): a WHEN in a SELECT, --
+--      a DO with its END, an expression after "a ="... The colours are     --
+--      those of a listing, and there is nothing to say.                      --
+--   3. As far as the parser went before the error, and then as the scanner   --
+--      read it. It goes to `doubts`, as it may be a mistake of the author:   --
+--      a pair (mention, message). It is not when nothing is wrong: a GUARD   --
+--      whose variables are exposed elsewhere (99.913), or signs alone        --
+--      ("~ ~~").                                                             --
+--   4. The red chip of 1, when the scanner cannot read it (an unmatched      --
+--      quote, a character that is not of Rexx).                              --
+--                                                                            --
+-- The modifiers (exposed, expression...) assert something about the mention, --
+-- and go to RexxFragment: if it does not hold, they shout.                   --
+--------------------------------------------------------------------------------
+
+::Routine MentionChip Private
+  Use Strict Arg content, style, proseOptions., doubts
+
+  chip = RexxFragment( content, style, proseOptions. )
+  If chip~pos("rx-fragment-error") == 0 Then Return chip
+
+  fragOptions. = FragmentOptions( style, proseOptions. )
+  source       = .Array~of( content )
+
+  Do context Over MentionContexts( content, proseOptions. )
+    Do
+      highlighter = .Highlighter~new( "<{.rexx} fragment>", source, fragOptions. )
+      Return FragmentChip( style, highlighter~fragment( context[1], context[2] ) )
+    Catch User Rexx.Parser.Error
+      Nop                                -- Not this one
+    End
+  End
+
+  highlighter = .Highlighter~new( "<{.rexx} fragment>", source, fragOptions. )
+  html = highlighter~fragment( .Array~new, .Array~new, 1 )
+  If html == .Nil Then Return chip
+
+  error = highlighter~error
+  If error~code \== 99.913, Verify( content, "+-*/%|&\=<>~()[]{},:; " ) > 0 Then
+    doubts~append( .Array~of( content, error~message ) )
+
+  Return FragmentChip( style, html )
+
+--------------------------------------------------------------------------------
+-- MentionContexts -- the contexts to try for a mention, by its first word    --
+--------------------------------------------------------------------------------
+-- An array of pairs (lines before, lines after), for Highlighter~fragment.   --
+-- An expression goes after "a =,", whose comma continues the line. One that  --
+-- begins with a keyword is not tried as an expression: "do i = 1 to" is one  --
+-- too, with four variables and blanks that concatenate, but nobody means     --
+-- that.                                                                      --
+--------------------------------------------------------------------------------
+
+::Routine MentionContexts Private
+  Use Strict Arg content, proseOptions.
+
+  none     = .Array~new
+  contexts = .Array~new
+  text     = content~strip
+  word     = Upper( text~word(1) )
+  -- "if(a = b)", "end;"
+  p = Verify( word, XRange("ALNUM")"_!?." )
+  If p > 1 Then word = Left( word, p - 1 )
+
+  Select Case word
+    When "DO", "LOOP" Then Call Add none, .Array~of( "End" )
+    When "SELECT"     Then Do
+      Call Add none, .Array~of( "When 1 Then Nop", "End" )
+      Call Add none, .Array~of( "End" )
+    End
+    When "IF"         Then Call AddThen none, none
+    When "WHEN"       Then Call AddThen .Array~of( "Select" ), .Array~of( "End" )
+    When "OTHERWISE"  Then
+      Call Add .Array~of( "Select", "When 1 Then Nop" ), .Array~of( "End" )
+    When "THEN"       Then Call AddBody .Array~of( "If 1" ), none
+    When "ELSE"       Then Call AddThen .Array~of( "If 1 Then Nop" ), none
+    When "END"        Then Do
+      Call Add .Array~of( "Do" ), none
+      Call Add .Array~of( "Select", "When 1 Then Nop" ), none
+      name = text~word(2)~strip( "T", ";" )
+      If name~dataType( "V" ) Then
+        Call Add .Array~of( "Do" name "= 1 To 1" ), none
+    End
+    When "CATCH", "FINALLY" Then
+      Call Add .Array~of( "Do" ), .Array~of( "End" )
+    Otherwise
+      If KeywordInstructionSet( proseOptions. )~hasIndex( word ) Then Nop
+      Else If text~startsWith( "::" ) Then Nop
+      Else Do
+        Call Add .Array~of( "a =," ), none
+        -- "~append(x)", "|| b", "+= 1": what goes after a term
+        If word~length == 0 | p == 1 Then Do
+          Call Add .Array~of( "Return a," ), none
+          Call Add .Array~of( "a," ), none
+        End
+      End
+  End
+
+  Return contexts
+
+-- What goes after THEN, or ELSE: nothing is missing, or an instruction, or
+-- the END of a DO
+AddBody: Procedure Expose contexts
+  Use Arg before, after
+  Do missing Over .Array~of( "", "Nop", "End" )
+    If missing == "" Then Call Add before, after
+    Else Call Add before, .Array~of( missing )~~appendAll( after )
+  End
+Return
+
+-- The same, and THEN may be missing too
+AddThen: Procedure Expose contexts
+  Use Arg before, after
+  Call AddBody before, after
+  Call Add before, .Array~of( "Then Nop" )~~appendAll( after )
+Return
+
+Add: Procedure Expose contexts
+  Use Arg before, after
+  contexts~append( .Array~of( before, after ) )
+Return
+
+--------------------------------------------------------------------------------
+-- FragmentOptions -- the options of the prose, for the inline driver         --
+-- FragmentChip    -- the chip ProseMention uses, for tokenised HTML: class   --
+--                    "rexx" only, the tokens carry their own rx-* classes    --
+--------------------------------------------------------------------------------
+
+::Routine FragmentOptions Private
+  Use Strict Arg style, proseOptions.
+  -- A fresh stem, so that we never mutate the caller's one-shot proseOptions.
+  fragOptions. = 0
+  Do idx Over proseOptions.~allIndexes
+    fragOptions.idx = proseOptions.idx
+  End
+  fragOptions.mode  = "HTML-INLINE"
+  fragOptions.style = style
+  Return fragOptions.
+
+::Routine FragmentChip Private
+  Use Strict Arg style, html
+  Return '<span class="highlight-rexx-'style'"><code class="rexx">' -
+         || html || '</code></span>'
+
+--------------------------------------------------------------------------------
 -- RexxFragment -- tokenise a `{.rexx}` inline fragment (auto-parse)          --
 --------------------------------------------------------------------------------
 -- The counterpart of a by-element mention: instead of tagging the content    --
@@ -1254,11 +1439,12 @@ MissingEndMarker:
 -- WHERE THE LINE IS DRAWN. `{.rexx}` recovers everything the TEXT knows      --
 -- about itself: a fragment that "holds" (fixes its tokens' roles -- a whole  --
 -- clause, a complete directive) parses and colours truthfully. A fragment    --
--- that does NOT hold cannot be coldoured without inventing a context the     --
+-- that does NOT hold cannot be coloured without  inventing a context the     --
 -- author did not write, so the parser raises Syntax and we do NOT guess --   --
--- we shout (below). What no completion can recover (exposed vs not; a Call   --
--- resolving internal/external/builtin) is extra-textual and stays the job of --
--- the by-element mentions, which supply exactly that.                        --
+-- we shout (below). For a bare mention, MentionChip then tries other ways.   --
+-- What no completion can recover (exposed vs not; a Call resolving           --
+-- internal/external/builtin) is extra-textual and stays the job of the       --
+-- by-element mentions, which supply exactly that.                            --
 --                                                                            --
 -- ARGUMENTS                                                                  --
 --   content:      the fragment's source text (already un-escaped; the        --
@@ -1275,14 +1461,8 @@ MissingEndMarker:
   Use Strict Arg content, style, proseOptions.
 
   Do
-    -- Clone the prose options and retarget them at the inline driver. We copy
-    -- into a fresh stem so we never mutate the caller's one-shot proseOptions.
-    fragOptions. = 0
-    Do idx Over proseOptions.~allIndexes
-      fragOptions.idx = proseOptions.idx
-    End
-    fragOptions.mode  = "HTML-INLINE"
-    fragOptions.style = style
+    -- Clone the prose options and retarget them at the inline driver
+    fragOptions. = FragmentOptions( style, proseOptions. )
 
     source = .Array~of( content )
     highlighter = .Highlighter~new( "<{.rexx} fragment>", source, fragOptions. )
@@ -1299,11 +1479,7 @@ MissingEndMarker:
       html ||= piece
     End
 
-    -- Wrap in the same chip ProseMention uses, but the inner content is already
-    -- tokenised HTML (not text to escape): class "rexx" only, the tokens carry
-    -- their own rx-* classes.
-    Return '<span class="highlight-rexx-'style'"><code class="rexx">' -
-           || html || '</code></span>'
+    Return FragmentChip( style, html )
   Catch co = User Rexx.Parser.Error
     -- The fragment did not parse: the same chip as below, with the error's
     -- two texts (the generic one and the specific one)
