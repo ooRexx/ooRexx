@@ -67,12 +67,43 @@
 /*----------------------------------------------------------------------------*/
 
 ::constant  crlf '0D0A'x        -- carriage return/line feed
-::attribute type                -- content-type header
-::attribute encoding            -- content-transfer-encoding header
-::attribute id                  -- content-id header
-::attribute description         -- content-description header
-::attribute disposition         -- content-disposition header
+::attribute type get            -- content-type header
+::attribute encoding get        -- content-transfer-encoding header
+::attribute id get              -- content-id header
+::attribute description get     -- content-description header
+::attribute disposition get     -- content-disposition header
 ::attribute content     get     -- the actual content
+
+
+/*----------------------------------------------------------------------------*/
+/* Attributes: type, encoding, id, description, disposition                   */
+/* Description: set the value of a header; it can't begin another header      */
+/*----------------------------------------------------------------------------*/
+
+::attribute type set
+expose type
+use strict arg value
+type = headervalue('type', value)
+
+::attribute encoding set
+expose encoding
+use strict arg value
+encoding = headervalue('encoding', value)
+
+::attribute id set
+expose id
+use strict arg value
+id = headervalue('id', value)
+
+::attribute description set
+expose description
+use strict arg value
+description = headervalue('description', value)
+
+::attribute disposition set
+expose disposition
+use strict arg value
+disposition = headervalue('disposition', value)
 
 
 /*----------------------------------------------------------------------------*/
@@ -83,6 +114,7 @@
 ::method init
 expose mimever type encoding id description disposition content
 use strict arg type = 'text/plain'
+type = headervalue('type', type)
 mimever = '1.0'
 encoding = ''
 id = ''
@@ -160,11 +192,42 @@ return mime
 /*----------------------------------------------------------------------------*/
 
 ::constant  crlf '0D0A'x        -- carriage return/line feed
-::attribute type                -- content-type header
-::attribute encoding            -- content-transfer-encoding header
-::attribute id                  -- content-id header
-::attribute description         -- content-description header
-::attribute disposition         -- content-disposition header
+::attribute type get            -- content-type header
+::attribute encoding get        -- content-transfer-encoding header
+::attribute id get              -- content-id header
+::attribute description get     -- content-description header
+::attribute disposition get     -- content-disposition header
+
+
+/*----------------------------------------------------------------------------*/
+/* Attributes: type, encoding, id, description, disposition                   */
+/* Description: set the value of a header; it can't begin another header      */
+/*----------------------------------------------------------------------------*/
+
+::attribute type set
+expose type
+use strict arg value
+type = headervalue('type', value)
+
+::attribute encoding set
+expose encoding
+use strict arg value
+encoding = headervalue('encoding', value)
+
+::attribute id set
+expose id
+use strict arg value
+id = headervalue('id', value)
+
+::attribute description set
+expose description
+use strict arg value
+description = headervalue('description', value)
+
+::attribute disposition set
+expose disposition
+use strict arg value
+disposition = headervalue('disposition', value)
 
 
 /*----------------------------------------------------------------------------*/
@@ -175,6 +238,7 @@ return mime
 ::method init
 expose mimever type encoding id description disposition content multiparts
 use strict arg type = 'multipart/mixed'
+type = headervalue('type', type)
 mimever = '1.0'
 encoding = ''
 id = ''
@@ -232,3 +296,21 @@ if multiparts~items > 0 then do
    end
 return mime
 
+
+/*----------------------------------------------------------------------------*/
+/* Routine: headervalue                                                       */
+/* Description: return the value of a header as a string, and refuse one with */
+/*              a line break, which would end the header and begin another    */
+/*              one. A folded value (RFC 5322, 2.2.3) is accepted: there, a    */
+/*              blank or a tab follows each CRLF.                             */
+/*----------------------------------------------------------------------------*/
+
+::routine headervalue private
+use strict arg name, value
+value = value~string
+unfolded = value~changeStr('0D0A20'x, ' ')~changeStr('0D0A09'x, '09'x)
+where = unfolded~verify('0D0A'x, 'Match')
+if where > 0 then
+   raise syntax 88.940 array (name, 'a carriage return or a line feed', -
+                              "'"unfolded~substr(where, 1)~c2x"'X")
+return value
