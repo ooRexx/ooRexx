@@ -5439,7 +5439,8 @@ void RexxActivation::processClauseBoundary()
         // flip this off and raise the condition
         // if not handled as a condition, turn into a syntax error
         settings.setHaltCondition(false);
-        if (!activity->raiseCondition(GlobalNames::HALT, OREF_NULL, settings.haltDescription, OREF_NULL, OREF_NULL))
+        if (!activity->raiseCondition(GlobalNames::HALT, OREF_NULL, settings.haltDescription, OREF_NULL, OREF_NULL) &&
+            !(isOwnCode() && activity->haltCaller(settings.haltDescription)))
         {
             reportException(Error_Program_interrupted_condition, GlobalNames::HALT);
         }
@@ -6789,3 +6790,20 @@ StringTable * RexxActivation::getStackFrameAsStringTable(StackFrameClass * stack
     return tmpStringTable;
 }
 
+
+
+/**
+ * Whether a HALT would be taken by CALL ON HALT here, after which the
+ * program goes on where it was (see Activity::haltCaller()).
+ *
+ * @return true for CALL ON HALT, false for SIGNAL ON HALT or a CATCH clause.
+ */
+bool RexxActivation::haltIsCallOn()
+{
+    RexxActivation *catchOwner;
+    DoBlock *catchingBlock;
+    RexxInstructionCatch *clause;
+    TrapHandler *handler = findTrapHandler(GlobalNames::HALT, OREF_NULL);
+    return handler != OREF_NULL && !handler->isSignal() &&
+        !findCatch(GlobalNames::HALT, OREF_NULL, catchOwner, catchingBlock, clause);
+}

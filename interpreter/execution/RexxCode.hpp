@@ -88,6 +88,7 @@ class RexxCode : public BaseCode
    inline StringTable *getLocalRoutines() { return package->getLocalRoutines(); }
    inline StringTable *getPublicRoutines() { return package->getPublicRoutines(); }
    inline bool isTraceable() { return package->isTraceable(); }
+   inline bool isOwnCode() { return package != OREF_NULL && package->isOwnCode(); }
    inline RexxString *extract(SourceLocation &l) { return package->extract(l); }
    inline SecurityManager *getSecurityManager() { return package->getSecurityManager(); }
    inline void        install(RexxActivation *activation) { package->install(activation); }

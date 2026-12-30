@@ -1821,6 +1821,49 @@ void Activity::throwCondition(DirectoryClass *conditionObj)
 
 
 /**
+ * A HALT that came while ooRexx's own code ran (a method of DateTime, File,
+ * Set...: Rexx code in the image) is meant for the program that called it.
+ * That code has no trap for it, and the program cannot give it one: without
+ * this, the program would get error 4.1 instead of the HALT.
+ *
+ * @param description
+ *               The description of the HALT.
+ *
+ * @return false, if the program does not trap HALT where it called (the caller
+ *         reports 4.1, as for any code). true, if it is CALL ON HALT: our code
+ *         goes on, and the HALT is taken when it has returned. For SIGNAL ON
+ *         HALT or a CATCH clause this does not return: our code ends.
+ */
+bool Activity::haltCaller(RexxString *description)
+{
+    ActivationBase *caller = getTopStackFrame();
+    while (caller != OREF_NULL && !caller->isStackBase() &&
+           (!isOfClass(Activation, caller) || ((RexxActivation *)caller)->isOwnCode()))
+    {
+        caller = caller->getPreviousStackFrame();
+    }
+    if (caller == OREF_NULL || caller->isStackBase() || !caller->willTrap(GlobalNames::HALT))
+    {
+        return false;
+    }
+    RexxActivation *program = (RexxActivation *)caller;
+    if (program->haltIsCallOn())
+    {
+        haltRequestDescription = description;
+        haltRequestDepth = program->getStackFrameDepth();
+        haltRequest.store(true, std::memory_order_release);
+        return true;
+    }
+    Protected<DirectoryClass> condition = createConditionObject(GlobalNames::HALT, OREF_NULL, description, OREF_NULL, OREF_NULL);
+    conditionobj = condition;
+    condition->put(TheTrueObject, GlobalNames::PROPAGATED);
+    unwindToFrame(program);
+    program->trap(GlobalNames::HALT, condition);
+    return false;
+}
+
+
+/**
  * Create the condition object of a THROW, or of the Throw() API, and
  * throw it (RFE #31).  This does not return.
  *

@@ -174,6 +174,8 @@ class RexxActivation : public ActivationBase
    // running (this is the paused code, not the code of the pause)
    inline bool isPausedForDebug() { return debugPause && !(isInterpret() && parent != OREF_NULL && parent->debugPause); }
    inline bool isInternalCall() { return activationContext == INTERNALCALL; }
+   inline bool isOwnCode() { return code != OREF_NULL && code->isOwnCode(); }
+   bool haltIsCallOn();
    inline bool isMethod() { return activationContext == METHODCALL; }
    inline bool isRoutine() { return activationContext == EXTERNALCALL; }
    inline bool isProgram() { return activationContext == PROGRAMCALL; }

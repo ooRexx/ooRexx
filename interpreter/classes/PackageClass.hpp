@@ -136,6 +136,8 @@ public:
     void          processInstall(RexxActivation *);
     void          install();
     bool          isTraceable();
+    // ooRexx's own code, saved with the image (CoreClasses.orx and so on)
+    inline bool   isOwnCode() { return ownCode; }
     RexxString   *getLine(size_t position);
     void          attachSource(BufferClass *s);
     void          checkRexxPackage();
@@ -337,6 +339,8 @@ public:
 
 
 protected:
+
+    bool          ownCode;                   // see isOwnCode()
 
     LanguageLevel requiredLanguageLevel; // the language version required to run this program
     ProgramSource *source;               // the reader for the program source...different flavors of this

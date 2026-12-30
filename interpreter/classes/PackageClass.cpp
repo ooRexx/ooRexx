@@ -135,6 +135,7 @@ PackageClass::PackageClass(RexxString *p, ProgramSource *s)
     // NOTE:  For GC purposes, don't do involved processing here that creates lots of objects.
     programName = p;
     source = s;
+    ownCode = false;
     // we always start out at the default language level
     requiredLanguageLevel = DefaultLanguageLevel;
 
@@ -286,6 +287,7 @@ void PackageClass::liveGeneral(MarkReason reason)
     if (reason == PREPARINGIMAGE)
     {
         detachSource();
+        ownCode = true;
     }
 
     memory_mark_general(source);
