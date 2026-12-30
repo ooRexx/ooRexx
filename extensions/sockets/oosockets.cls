@@ -71,7 +71,14 @@
 
    Strings are bytes, and so is the network: nothing is converted.      */
 
+/* Windows before Windows 10 is not supported: the package does not load. */
+if oldWindows() \== "" then
+  raise syntax 48.3 array("oosockets.cls needs Windows 10, Windows Server 2016 or later" -
+    "(this is Windows version" oldWindows()")")
+
 ::requires "oosockets" LIBRARY
+
+::routine oldWindows private external "LIBRARY oosockets oosockets_old_windows"
 
 /* HALT (Ctrl-C). The methods that wait for the network trap HALT and pass
    it on to their caller ("halted: raise propagate"), so that it reaches
@@ -828,14 +835,17 @@ halted:
 -- does not take enciphered messages, again with messages that are only signed.
 -- Kerberos is SOCKS5's only protection: with Network~proxyProtection nothing
 -- else is offered, and nothing less taken.
+-- BIND for anyone, of a proxy reached over IPv6: "every address" is asked for
+-- as ::, and if the proxy refuses that (Dante does), again as 0.0.0.0, on a new
+-- connection: others would listen on IPv4 only, or say so (Rony, 26/12/2026).
 ::method askSocksProxy private
   signal on halt name halted
   use arg route
   kerberos = route~proxy~user \== .nil | .Network~proxyLogon \== "NONE"
   protection = route~protection
-  encipher = .true; troubles = ""
+  encipher = .true; troubles = ""; anyIPv6 = .true
   loop
-    why = self~askSocks(route, kerberos, encipher, troubles)
+    why = self~askSocks(route, kerberos, encipher, troubles, anyIPv6)
     self~endLogon                            -- what the socket goes through, it has
     if why == .nil then return .nil
     select case why[1]
@@ -847,6 +857,7 @@ halted:
         if protection == "ENCIPHERED" then return .array~of(tooOpen(protection, "the proxy does not encipher"), "EPROTO", 0)
         encipher = .false
       end
+      when .true then anyIPv6 = .false       -- BIND: :: was refused
       otherwise return why
     end
     why = self~proxyAgain(route)
@@ -857,10 +868,11 @@ halted:
   raise propagate
 
 -- One connection's worth of it: as askSocksProxy; or an Array whose first item
--- is .nil (without Kerberos, and why) or .false (without enciphering).
+-- is .nil (without Kerberos, and why), .false (without enciphering) or .true
+-- (0.0.0.0 in place of ::).
 ::method askSocks private
   signal on halt name halted
-  use arg route, kerberos, encipher, troubles
+  use arg route, kerberos, encipher, troubles, anyIPv6
   user = route~proxy~user
   protected = route~protection \== "NONE"
   methods = "00"x
@@ -905,10 +917,20 @@ halted:
     when v6 \== .nil then address = "04"x || v6
     otherwise address = "03"x || route~address~length~d2c || route~address
   end
+  overIPv6 = self~remoteAddress~pos(":") > 0
+  asksIPv6 = .false
   select case route~command
-    when "BIND" then request = "050200"x || address || route~port~d2c(2)
-    -- UDP ASSOCIATE: where our datagrams will come from; behind a NAT we do not know
-    when "UDP" then request = "050300 01 00000000 0000"x
+    when "BIND" then do
+      asksIPv6 = overIPv6 & anyIPv6 & route~host == ""
+      if asksIPv6 then address = "04"x || copies("00"x, 16)
+      request = "050200"x || address || route~port~d2c(2)
+    end
+    -- UDP ASSOCIATE: where our datagrams will come from; behind a NAT we do not
+    -- know. Of the connection's kind: Dante refuses the other
+    when "UDP" then do
+      if overIPv6 then request = "050300 04"x || copies("00"x, 18)
+      else request = "050300 01 00000000 0000"x
+    end
     otherwise request = "050100"x || address || route~port~d2c(2)
   end
   why = self~tellProxy(route, request)
@@ -924,8 +946,10 @@ halted:
   -- the address it connected from is of no use here; the one it listens on, or
   -- takes the datagrams at, is
   r = socksReply(reply, 5, route~command)
+  -- refused, and not because it has no BIND (7)
+  if asksIPv6, r[1] \== .nil, r[3] \== 0, r[3] \== 7 then return .array~of(.true)
   if r[1] \== .nil then return r
-  if route~command \== "CONNECT" then self~listensThere(r[2], r[3])
+  if route~command \== "CONNECT" then self~listensThere(r[2], r[3], route)
   return .nil
 halted:
   raise propagate
@@ -1040,7 +1064,7 @@ halted:
   if r[1] \== "OK" then return r[2]
   r = socksReply(r[2], 4, route~command)
   if r[1] \== .nil then return r
-  if bind then self~listensThere(r[2], r[3])
+  if bind then self~listensThere(r[2], r[3], route)
   return .nil
 halted:
   raise propagate
@@ -1053,9 +1077,14 @@ halted:
 ::method listensThere private
   expose boundAddress boundPort
   signal on halt name halted
-  use arg boundAddress, boundPort
+  use arg boundAddress, boundPort, route
   -- "every address" is the proxy's own, as this machine sees it
   if boundAddress == "0.0.0.0" | boundAddress == "::" then boundAddress = self~remoteAddress
+  -- A private address is no use to a peer outside: see outsideAddress. But a
+  -- peer that is known to have a private one itself is inside, as the proxy
+  -- (Rony, 27/12/2026). An association's is relayAt's affair.
+  if route~command == "BIND", \privateAddress(route~address) then
+    boundAddress = outsideAddress(boundAddress, self)
   return
 halted:
   raise propagate
@@ -2811,7 +2840,7 @@ halted:
   end
   else self~enterWrite(.context)
   do
-    r = self~sendAllKept(timeout)
+    r = self~sendAllKept(timeout, how == "TRY")
   finally
     self~leaveWrite(.context)
   end
@@ -3165,10 +3194,12 @@ halted:
   raise propagate
 
 -- Sends all that is kept. On a timeout, or a HALT, what did not go out stays
--- kept; on an error, it is dropped (the connection is broken).
+-- kept; on an error, it is dropped (the connection is broken). closing: close's,
+-- whose HALT loses it anyway: copying it back would only make the HALT wait
+-- (0.2 s for 200 MB on Linux, much more on a slow machine).
 ::method sendAllKept private unguarded
   expose kept
-  use arg timeout
+  use arg timeout, closing = .false
   -- how many bytes went out, and the last result counted there: in one
   -- variable, since a HALT may come between any two clauses, and what went
   -- out must not be sent again
@@ -3190,7 +3221,8 @@ halted:
   else kept = .mutableBuffer~new
   return r
 halted:
-  if r \== .nil then do                       -- else nothing went out
+  if closing then kept = .mutableBuffer~new
+  else if r \== .nil then do                  -- else nothing went out
     count = gone[1]
     if r \== gone[2], wordPos(r[1], "AGAIN TIMEOUT OK") > 0 then count += r[2]
     kept = .mutableBuffer~new(data~substr(count + 1))
@@ -6698,7 +6730,8 @@ halted:
     address of who sent it, not the proxy's. It lasts as long as its connection
     to the proxy: once the proxy ends it, send and receive are a SYNTAX
     condition, 48.3. A datagram that the proxy cannot deliver is lost, and
-    nobody says so; some proxies cut the long ones. connectTimeout is for the
+    nobody says so (after connect, some proxies do: "connection refused", as
+    without a proxy); some proxies cut the long ones. connectTimeout is for the
     connection to the proxy, and what is asked of it. proxy .nil: a UDPSocket
     of this machine. Or an Array of them (Network~proxiesFor's): those that are
     no SOCKS5 proxies are passed over, and the next one is tried when one
@@ -10339,11 +10372,48 @@ halted:
   use arg control, route
   control~keepAlive = .true                  -- nothing goes on it any more, and what is in between may forget it
   address = control~boundAddress
-  if ipv4Bytes(address) \== .nil then return address
-  if address~pos(":") > 0 then return address
-  left = route~timeLeft
-  if left \== .nil then left = max(0.001, left)
-  return .Network~resolve(address, left)[1]
+  if ipv4Bytes(address) == .nil, address~pos(":") == 0 then do
+    left = route~timeLeft
+    if left \== .nil then left = max(0.001, left)
+    address = .Network~resolve(address, left)[1]
+  end
+  return outsideAddress(address, control)
+halted:
+  raise propagate
+
+-- The address a proxy has named, for its own end: a proxy in a cloud may know
+-- only its private address, and name that. From outside it is of no use, and
+-- may be somebody else's in our own network. The address we reached the proxy
+-- at is taken then, for the port it named (Rony, 26/12/2026). control is the
+-- connection to the proxy.
+::routine outsideAddress
+  signal on halt name halted
+  use arg address, control
+  if privateAddress(address), \privateAddress(control~remoteAddress) then return control~remoteAddress
+  return address
+halted:
+  raise propagate
+
+-- Whether an address is of use only inside a network, or a machine: RFC 1918's,
+-- 100.64.0.0/10 (the providers' NAT), loopback, link-local, fc00::/7.
+::routine privateAddress
+  signal on halt name halted
+  use arg text
+  parse var text text "%" .                  -- without its zone
+  b = addressBytes(text)
+  if b == .nil then return .false
+  one = b~subchar(1)~c2d; two = b~subchar(2)~c2d
+  if b~length == 4 then select
+    when one == 10 | one == 127 then return .true
+    when one == 172 then return two >= 16 & two <= 31
+    when one == 192 then return two == 168
+    when one == 169 then return two == 254
+    when one == 100 then return two >= 64 & two <= 127
+    otherwise return .false
+  end
+  if one == 252 | one == 253 then return .true
+  if one == 254 then return two >= 128 & two <= 191
+  return b == "00000000000000000000000000000001"x
 halted:
   raise propagate
 

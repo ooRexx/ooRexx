@@ -383,6 +383,10 @@ struct Arrival
 
 class RawCapture;
 struct UdpRelay;
+struct TlsOutcome;
+#ifdef _WIN32
+struct SchOutcome;
+#endif
 
 struct Sock : PeerCheck
 {
@@ -394,14 +398,21 @@ struct Sock : PeerCheck
     SSL_CTX *ctx = nullptr;
     SSL *ssl = nullptr;
     BIO *bio = nullptr;          // the SSL's, freed with it
+    // Why the handshake failed (OpenSSL's), once it has: whoever asks again (a
+    // read, then peerCertificate) is told the same. OpenSSL, asked to go on
+    // with it, would say that the peer has closed the connection.
+    std::shared_ptr<TlsOutcome> handshakeEnd;
     // Through an https:// proxy: the TLS connection to the proxy, which all
     // that this Sock sends and receives goes through (see "Through a TLS
     // proxy"). Its fd is this one's; its lock is taken after this one's.
     Sock *outer = nullptr;
     struct Kerberized *messages = nullptr;   // outer's: a SOCKS5 proxy's messages by Kerberos, not TLS
     short wireWants = 0;         // what outer waits for, when it could not go on
+    bool tlsSaid = false;        // data has been sent over TLS (see FirstAtOnce)
+    bool noDelaySaid = false;    // the program has set noDelay since then
 #ifdef _WIN32
     Sch *sch = nullptr;          // Windows: TLS by Schannel instead (also under mu)
+    std::shared_ptr<SchOutcome> schEnd;   // as handshakeEnd
     std::shared_ptr<SchCred> schCred;  // TLSServerSocket with Schannel: for those it accepts
 #endif
     std::mutex mu;
@@ -2341,6 +2352,10 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
                 out.status = TLS_CLOSED;
                 return out;
             }
+            if (s->handshakeEnd)
+            {
+                return *s->handshakeEnd;
+            }
             if (s->postFailed)
             {
                 postFailedOutcome(s, out);
@@ -2394,6 +2409,15 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             out.peerIsClient = s->peerIsClient;
             out.trust = s->trust;
             ERR_clear_error();
+            out.status = sslErr == SSL_ERROR_ZERO_RETURN ? TLS_EOF
+                         // A socket error; or none: the peer closed without close_notify.
+                         : sslErr == SSL_ERROR_SYSCALL ? (out.socketError != 0 ? TLS_SOCKET_ERROR : TLS_EOF)
+                         : TLS_SSL_ERROR;
+            if (handshake && sslErr != SSL_ERROR_WANT_RETRY_VERIFY && sslErr != SSL_ERROR_WANT_READ
+                && sslErr != SSL_ERROR_WANT_WRITE)
+            {
+                s->handshakeEnd = std::make_shared<TlsOutcome>(out);
+            }
         }
         if (sslErr == SSL_ERROR_WANT_RETRY_VERIFY)
         {
@@ -2421,19 +2445,6 @@ static TlsOutcome tlsRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
                 return out;
             }
             continue;
-        }
-        if (sslErr == SSL_ERROR_ZERO_RETURN)
-        {
-            out.status = TLS_EOF;
-        }
-        else if (sslErr == SSL_ERROR_SYSCALL)
-        {
-            // A socket error; or none: the peer closed without close_notify.
-            out.status = out.socketError != 0 ? TLS_SOCKET_ERROR : TLS_EOF;
-        }
-        else
-        {
-            out.status = TLS_SSL_ERROR;
         }
         return out;
     }
@@ -7542,6 +7553,15 @@ static const DWORD SCH_DTLS_FLAGS = (SCH_CLIENT_FLAGS & ~(DWORD)ISC_REQ_STREAM) 
 static const DWORD SCH_SERVER_FLAGS = ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY |
     ASC_REQ_EXTENDED_ERROR | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM;
 
+// A client's flags. With several certificates Schannel must say when the
+// server asks for one (SEC_I_INCOMPLETE_CREDENTIALS), so that it can be
+// chosen: with ISC_REQ_USE_SUPPLIED_CREDS it says nothing, and sends none
+// (Rony, 27/12/2026: measured).
+static DWORD schClientFlags(const Sch *c, DWORD flags)
+{
+    return !c->clientIds.empty() && !c->identity ? flags & ~(DWORD)ISC_REQ_USE_SUPPLIED_CREDS : flags;
+}
+
 // A server's flags: one that asks its clients for a certificate says so.
 static DWORD schServerFlags(const Sch *c)
 {
@@ -8135,7 +8155,7 @@ static SECURITY_STATUS schInitialize(Sch *c, std::string &tok)
     SECURITY_STATUS st = c->server
         ? AcceptSecurityContext(&c->cred->h, first ? nullptr : &c->ctx, &ind, schServerFlags(c), 0,
                                 &c->ctx, &outd, &attrs, &expiry)
-        : InitializeSecurityContextW(&c->cred->h, first ? nullptr : &c->ctx, target, SCH_CLIENT_FLAGS,
+        : InitializeSecurityContextW(&c->cred->h, first ? nullptr : &c->ctx, target, schClientFlags(c, SCH_CLIENT_FLAGS),
                                      0, 0, first ? (ap.empty() ? nullptr : &offer) : &ind, 0, &c->ctx, &outd,
                                      &attrs, &expiry);
     if (first && (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_OK))
@@ -8644,8 +8664,17 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
                 out.status = TLS_CLOSED;
                 return out;
             }
+            if (s->schEnd)
+            {
+                return *s->schEnd;
+            }
             fd = s->fd;
             want = step(s, s->sch, out);
+            if (want == SCH_DONE && !s->sch->done
+                && (out.status == TLS_EOF || out.status == TLS_SOCKET_ERROR || out.status == TLS_SSL_ERROR))
+            {
+                s->schEnd = std::make_shared<SchOutcome>(out);   // see handshakeEnd
+            }
             wants = wireWait(s, want == SCH_READ ? POLLIN : POLLOUT);
         }
         if (want == SCH_FETCH)
@@ -11541,8 +11570,53 @@ static RexxArrayObject tlsRecv(RexxMethodContext *context, Sock *s, size_t max, 
     return tlsIoResult(context, o);
 }
 
+// The first data after a handshake goes at once. Nagle's algorithm would keep
+// it until the peer has acknowledged the handshake's last flight, and a peer
+// with nothing to say acknowledges late: 40 ms (Linux; Windows may wait 200).
+// So it is with TLS 1.2 when a session is resumed, and with TLS 1.3 when the
+// server gives no tickets, as ours (Rony, 27/12/2026: measured). Then the
+// socket is again as the program has it (noDelay), as with TCP.
+struct FirstAtOnce
+{
+    Sock *s;
+    bool mine = false;
+    explicit FirstAtOnce(Sock *k) : s(k)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        int flag = 0;
+        socklen_type len = sizeof(flag);
+        if (s->tlsSaid || s->fd == BAD_SOCKET)
+        {
+            return;
+        }
+        s->tlsSaid = true;
+        if (getsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, &len) == 0 && flag == 0)
+        {
+            s->noDelaySaid = false;
+            mine = set(1);
+        }
+    }
+    ~FirstAtOnce()
+    {
+        if (mine)
+        {
+            std::lock_guard<std::mutex> guard(s->mu);
+            if (!s->noDelaySaid)             // (another activity, meanwhile)
+            {
+                set(0);
+            }
+        }
+    }
+    bool set(int flag)
+    {
+        return s->fd != BAD_SOCKET
+               && setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, sizeof(flag)) == 0;
+    }
+};
+
 static RexxArrayObject tlsSend(RexxMethodContext *context, Sock *s, const char *p, size_t left, double timeout)
 {
+    FirstAtOnce first(s);
 #ifdef _WIN32
     if (s->sch != nullptr)
     {
@@ -13409,6 +13483,8 @@ RexxMethod2(RexxArrayObject, socket_nodelay, CSELF, cself, int, value)
     if (value >= 0)
     {
         int flag = value ? 1 : 0;
+        std::lock_guard<std::mutex> guard(s->mu);
+        s->noDelaySaid = true;               // see FirstAtOnce
         if (setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, sizeof(flag)) != 0)
         {
             return errorResult(context, lastError());
@@ -14402,6 +14478,11 @@ static RexxArrayObject optionOf(RexxMethodContext *context, sock_t fd, CSTRING n
 RexxMethod4(RexxArrayObject, sock_option, CSELF, cself, CSTRING, name, int, set, int, value)
 {
     Sock *s = (Sock *)cself;
+    if (s != nullptr && set && strcmp(name, "TCP_NODELAY") == 0)
+    {
+        std::lock_guard<std::mutex> guard(s->mu);
+        s->noDelaySaid = true;                   // see FirstAtOnce
+    }
     RexxArrayObject r = optionOf(context, s == nullptr ? BAD_SOCKET : s->fd, name, set, value);
     // A TCPServerSocket, or a UDPSocket, on a name's several addresses
     // (P15), or a UDPSocket on every address that is two (MCAST_SPLIT: its
@@ -16502,20 +16583,42 @@ static bool relayEnded(UdpRelay *r)
     return r->ended;
 }
 
+// A datagram that could not be delivered: Dante says so as a machine does, with
+// a "port unreachable", but in its own name (Windows calls it a reset). Over
+// IPv4 only: over IPv6 it says nothing (Rony, 27/12/2026: rony/dante-ipv6).
+static bool relayRefused(int e)
+{
+#ifdef _WIN32
+    return e == WSAECONNREFUSED || e == WSAECONNRESET;
+#else
+    return e == ECONNREFUSED;
+#endif
+}
+
+// Whether that is to be dropped: as without a proxy, only a socket with a peer
+// (connect) hears of it (Rony, 26/12/2026).
+static bool relayDrops(UdpRelay *r, int e)
+{
+    if (!relayRefused(e))
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(r->mu);
+    return r->peer.empty();
+}
+
 // The error of a relay: 0, the proxy has ended the association; else the
-// socket's, whose other end is the proxy.
+// socket's, whose other end is the proxy; a refusal is the peer's.
 static RexxArrayObject relayError(RexxMethodContext *context, int e)
 {
     if (e == 0)
     {
         return errorArray(context, "the proxy has closed the connection, and its datagrams end with it", "EOF", 0, "", "PROXY");
     }
-#ifdef _WIN32
-    if (e == WSAECONNRESET)
+    if (relayRefused(e))
     {
-        e = WSAECONNREFUSED;             // the "port unreachable" that Linux and macOS call so
+        return errorResult(context, refusedError());
     }
-#endif
     return errorArray(context, "the proxy does not take the datagrams: " + errorText(e), errInfo(e).name, e, systemText(e), "PROXY");
 }
 
@@ -16660,6 +16763,10 @@ static int relayFill(UdpRelay *r, sock_t fd)
             if (wouldBlock(e))
             {
                 return 0;
+            }
+            if (relayRefused(e) && r->peer.empty())
+            {
+                continue;                // see relayDrops
             }
             r->error = e;
             return -1;
@@ -16816,10 +16923,12 @@ static RexxArrayObject relayTarget(RexxMethodContext *context, UdpRelay *r, cons
     return nullptr;
 }
 
-// connect (to "": disconnect). What was kept of others' goes.
+// connect (to "": disconnect). What was kept of others' goes, and an error (the
+// socket's own: forgetError): it was of what was sent before.
 static void relayConnect(UdpRelay *r, const std::string &to)
 {
     std::lock_guard<std::mutex> guard(r->mu);
+    r->error = 0;
     r->peer = to;
     r->name = !to.empty() && to[0] == 3 ? to.substr(2, to.size() - 4) : "";
     r->sent = false;
@@ -17026,6 +17135,7 @@ RexxMethod4(RexxArrayObject, udp_connect, CSELF, cself, CSTRING, host, CSTRING, 
         {
             return no;
         }
+        forgetError(s);
         relayConnect(s->relay, peer);
         return statusResult(context, "OK");
     }
@@ -17226,6 +17336,7 @@ RexxMethod1(RexxArrayObject, udp_disconnect, CSELF, cself)
     }
     if (s->relay != nullptr)
     {
+        forgetError(s);
         relayConnect(s->relay, "");
         return statusResult(context, "OK");
     }
@@ -17456,7 +17567,12 @@ RexxMethod6(RexxArrayObject, udp_send, CSELF, cself, RexxStringObject, data, CST
         }
         if (s->relay != nullptr)
         {
-            return relayError(context, relayEnded(s->relay) ? 0 : e);
+            bool ended = relayEnded(s->relay);
+            if (!ended && relayDrops(s->relay, e))
+            {
+                continue;                // of an earlier datagram: this one has not gone yet
+            }
+            return relayError(context, ended ? 0 : e);
         }
         return errorResult(context, e);
     }
@@ -27103,8 +27219,46 @@ RexxRoutine0(logical_t, oosockets_test_staple_unchecked)
 #endif
 }
 
+// oldWindows (oosockets.cls, when it is loaded): the version of a Windows
+// before Windows 10 and Windows Server 2016, "6.3" for instance (Windows
+// 8.1), which ooSockets does not support (the user, 29/12/2026); the null
+// string on any other system. RtlGetVersion, since GetVersionEx says 6.2 to
+// a program whose manifest does not name the later ones.
+// OOSOCKETS_TEST_WINDOWS_VERSION: for the tests only, on every system, the
+// version times ten (63 is 6.3).
+RexxRoutine0(RexxStringObject, oosockets_old_windows)
+{
+    unsigned long major = 10, minor = 0;
+#ifdef _WIN32
+    typedef LONG (WINAPI *GetVersionFunction)(OSVERSIONINFOW *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    GetVersionFunction getVersion =
+        ntdll == nullptr ? nullptr : (GetVersionFunction)(void *)GetProcAddress(ntdll, "RtlGetVersion");
+    OSVERSIONINFOW v;
+    memset(&v, 0, sizeof(v));
+    v.dwOSVersionInfoSize = sizeof(v);
+    if (getVersion != nullptr && getVersion(&v) == 0)
+    {
+        major = v.dwMajorVersion;
+        minor = v.dwMinorVersion;
+    }
+#endif
+    int test = testMs("OOSOCKETS_TEST_WINDOWS_VERSION");
+    if (test > 0)
+    {
+        major = (unsigned long)(test / 10);
+        minor = (unsigned long)(test % 10);
+    }
+    if (major >= 10)
+    {
+        return context->NullString();
+    }
+    return context->String((std::to_string(major) + "." + std::to_string(minor)).c_str());
+}
+
 static RexxRoutineEntry oosockets_routines[] =
 {
+    REXX_TYPED_ROUTINE(oosockets_old_windows, oosockets_old_windows),
     REXX_TYPED_ROUTINE(oosockets_test_staple_unchecked, oosockets_test_staple_unchecked),
     REXX_TYPED_ROUTINE(oosockets_test_switches, oosockets_test_switches),
     REXX_TYPED_ROUTINE(oosockets_test_staple_refresh, oosockets_test_staple_refresh),
