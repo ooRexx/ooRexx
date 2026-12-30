@@ -46,11 +46,18 @@
 /*                                                                            */
 /* .Checksum is abstract.  .Checksum[name] returns the class of an            */
 /* algorithm, a private subclass of .Checksum; .Checksum~algorithms lists     */
-/* the names.  This version has one algorithm:                                */
+/* the names:                                                                 */
 /*                                                                            */
-/*   CRC32: CRC-32/ISO-HDLC (Ethernet, ZIP, gzip, PNG, zlib), as eight        */
-/*   upper-case hexadecimal digits.  It detects accidental changes in data;   */
-/*   it is not a cryptographic hash.                                          */
+/*   CRC32:  CRC-32/ISO-HDLC (Ethernet, ZIP, gzip, PNG, zlib), as 8           */
+/*   hexadecimal digits;                                                      */
+/*   MD5:    MD5 (RFC 1321), as 32 hexadecimal digits;                        */
+/*   SHA256: SHA-256 (FIPS 180-4), as 64 hexadecimal digits.                  */
+/*                                                                            */
+/* The digits are in upper case; the values published with a download are     */
+/* usually in lower case (compare with CASELESSEQUALS).  CRC32 and MD5 detect */
+/* accidental changes in data, but data with a given CRC-32, or two different */
+/* pieces of data with the same MD5, can be made on purpose; for SHA-256 no   */
+/* way to do it is known.                                                     */
 /*                                                                            */
 /* The data that can be given to APPEND and FOR, any number of arguments:     */
 /*   - a String: its characters;                                              */
@@ -142,9 +149,15 @@
 /* CRC-32/ISO-HDLC */
 ::class "CRC32" subclass Checksum
 
+/* MD5, RFC 1321 */
+::class "MD5" subclass Checksum
+
+/* SHA-256, FIPS 180-4 */
+::class "SHA256" subclass Checksum
+
 /* the algorithms: name -> class */
 ::routine checksumAlgorithms private
-  return .Directory~of(("CRC32", .CRC32))
+  return .Directory~of(("CRC32", .CRC32), ("MD5", .MD5), ("SHA256", .SHA256))
 
 /* the name of the algorithm of a class: that of the class or of the nearest
    superclass that is an algorithm; .Checksum itself, and a subclass of it
@@ -158,18 +171,22 @@
   end
   raise syntax 98.989 array(class~id)
 
-/* the state of an algorithm for no data */
+/* the state of an algorithm for no data.  A state is a value: checksumUpdate
+   returns a new one, and never changes the one it is given */
 ::routine checksumInitial private
   use arg algorithm
   select
     when algorithm == "CRC32" then return 0
+    otherwise return ""                  -- MD5, SHA256
   end
 
 /* the state, followed by a String or a MutableBuffer */
 ::routine checksumUpdate private
   use arg algorithm, state, data
   select
-    when algorithm == "CRC32" then return checksumCrc32Update(state, data)
+    when algorithm == "CRC32"  then return checksumCrc32Update(state, data)
+    when algorithm == "MD5"    then return checksumMd5Update(state, data)
+    when algorithm == "SHA256" then return checksumSha256Update(state, data)
   end
 
 /* the checksum, from the state */
@@ -180,9 +197,15 @@
       numeric digits 10
       return state~d2x(8)
     end
+    when algorithm == "MD5"    then return checksumMd5Finish(state)
+    when algorithm == "SHA256" then return checksumSha256Finish(state)
   end
 
-::routine checksumCrc32Update private external "LIBRARY rxchecksum crc32Update"
+::routine checksumCrc32Update  private external "LIBRARY rxchecksum crc32Update"
+::routine checksumMd5Update    private external "LIBRARY rxchecksum md5Update"
+::routine checksumMd5Finish    private external "LIBRARY rxchecksum md5Finish"
+::routine checksumSha256Update private external "LIBRARY rxchecksum sha256Update"
+::routine checksumSha256Finish private external "LIBRARY rxchecksum sha256Finish"
 
 
 /******************************************************************************/
