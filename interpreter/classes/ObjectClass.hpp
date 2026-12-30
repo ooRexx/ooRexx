@@ -141,7 +141,7 @@ class ObjectHeader
      inline void setHasUninit() { flags |= HasUninit; }
      inline void clearHasUninit() { flags &= ~HasUninit; }
      inline bool isDeadObject() { return (flags & DeadObject) != 0; }
-     inline void setDeadObject() { flags |= DeadObject; }
+     inline void setDeadObject() { flags = DeadObject; }     // nothing else, above all not the mark of an old object
      inline void clearDeadObject() { flags &= ~DeadObject; }
      inline void initHeader(size_t l, size_t mark)
      {

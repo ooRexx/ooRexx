@@ -269,6 +269,7 @@ NormalSegmentSet::NormalSegmentSet(MemoryObject *mem) :
     // to potentiall recover from errors in case there is an out of memory error. This
     // doesn't need to be a full segment worth, 1/2 should do
     recoverSegment = memory->newSegment(RecoverSegmentSize, RecoverSegmentSize);
+    recoverBlock = NULL;
 }
 
 
@@ -886,6 +887,72 @@ void NormalSegmentSet::completeSweepOperation()
             lastUsedSubpool[i] = usePool;
         }
     }
+
+    reserveRecoverySpace();
+}
+
+
+/**
+ * Once the recovery segment has been used, keep a block of the
+ * free storage aside in its place, so that a program that traps
+ * an out of memory error and releases its storage can have
+ * another one.  This is not a new segment, because the system
+ * might have no more memory to give: normal segments are never
+ * returned to it.
+ */
+void NormalSegmentSet::reserveRecoverySpace()
+{
+    // The block we had, if any, has been swept with the rest of its segment.
+    // It is still free, but it can be part of a larger block now.
+    bool hadBlock = recoverBlock != NULL;
+    recoverBlock = NULL;
+
+    // Take a new one only when there is plenty of free storage: a program
+    // that is still handling the error needs what is left.
+    if (recoverSegment != NULL || (!hadBlock && deadObjectBytes < RecoverSegmentSize * 4))
+    {
+        return;
+    }
+
+    // the error is being raised right now, this is what the space is for
+    Activity *activity = ActivityManager::currentActivity;
+    if (activity != OREF_NULL && activity->isRaisingResources())
+    {
+        return;
+    }
+
+    size_t length = Memory::roundObjectBoundary(RecoverSegmentSize);
+    DeadObject *block = largeDead.findFit(length);
+    if (block != NULL)
+    {
+        // return what we don't need to the pool
+        size_t remainder = block->getObjectSize() - length;
+        if (remainder >= Memory::MinimumObjectSize)
+        {
+            addDeadObject((char *)block + length, remainder);
+            block->setObjectSize(length);
+        }
+        recoverBlock = block;
+    }
+}
+
+
+/**
+ * Make the space that is kept aside for reporting an out of
+ * memory condition available for allocations.
+ */
+void NormalSegmentSet::releaseRecoverySpace()
+{
+    if (recoverSegment != NULL)
+    {
+        addSegment(recoverSegment);
+        recoverSegment = NULL;
+    }
+    else if (recoverBlock != NULL)
+    {
+        addDeadObject(recoverBlock);
+        recoverBlock = NULL;
+    }
 }
 
 
@@ -1169,16 +1236,11 @@ RexxInternalObject *NormalSegmentSet::handleAllocationFailure(size_t allocationL
             // still no luck?
             if (newObject == OREF_NULL)
             {
-                // We have a recovery segment in our back pocket, but this
+                // We have some recovery space in our back pocket, but this
                 // is needed to allow us to actually report that we have an
-                // out of memory condition. We add this to the segment set, but
-                // we will not try to use it to satisfy this request. We need this
-                // to keep from crashing.
-                if (recoverSegment != NULL)
-                {
-                    addSegment(recoverSegment);
-                    recoverSegment = NULL;
-                }
+                // out of memory condition. It is released when the error is
+                // raised, but we will not try to use it to satisfy this
+                // request.
 
                 // if we have gone through all of that and still have nothing,
                 // this is a real out-of-memory situation.

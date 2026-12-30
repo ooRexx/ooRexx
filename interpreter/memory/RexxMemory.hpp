@@ -192,6 +192,7 @@ class MemoryObject : public RexxInternalObject
     void        dumpImageStats();
     void        scavengeSegmentSets(MemorySegmentSet *requester, size_t allocationLength);
     void        transferSegmentToNormalSet(MemorySegment *segment);
+    inline void releaseRecoverySpace() { newSpaceNormalSegments.releaseRecoverySpace(); }
     void        setUpMemoryTables(MapTable *old2newTable);
     void        collectAndUninit(bool clearStack);
     void        lastChanceUninit();

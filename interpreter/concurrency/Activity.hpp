@@ -319,6 +319,7 @@ class Activity : public RexxInternalObject
     inline bool isNestable() { return waitingOnSemaphore; }
     inline bool isWaiting() { return waitingForDispatch || waitingOnSemaphore; }
     inline void setSuspended(bool s) { suspended = s; }
+    inline bool isRaisingResources() { return raisingResources; }
     inline bool isInterpreterRoot() { return interpreterRoot; }
     inline void setInterpreterRoot() { interpreterRoot = true; }
     inline void setNestedActivity(Activity *a) { nestedActivity = a; }
@@ -485,6 +486,7 @@ class Activity : public RexxInternalObject
     bool     stackcheck;                // stack space is to be checked (disabled during some error handling)
     bool     exit;                      // activity loop is to exit
     bool     requestingString;          // in error handling currently
+    bool     raisingResources;          // error 5 (system resources) is being raised
     bool     sendingTraceOutput;        // a trace line is being sent to the .traceoutput target
     bool     displayingCondition;       // an error is being displayed
     bool     traceTargetFailed;         // the .traceoutput target failed while displaying it

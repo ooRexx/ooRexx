@@ -440,6 +440,7 @@ class NormalSegmentSet : public MemorySegmentSet
     DeadObject *donateObject(size_t allocationLength) override;
     void    getInitialSet();
     size_t suggestMemoryExpansion() override;
+    void releaseRecoverySpace();
 
   protected:
     void addDeadObject(DeadObject *object) override;
@@ -448,6 +449,8 @@ class NormalSegmentSet : public MemorySegmentSet
     void completeSweepOperation() override;
 
   private:
+
+    void reserveRecoverySpace();
 
     // index of first dead free chain.  We start with the previous
     // chain, as older tokenized images can contain objects smaller
@@ -523,6 +526,7 @@ class NormalSegmentSet : public MemorySegmentSet
     DeadObjectPool subpools[DeadPools];   /* our set of allocation subpools */
     size_t lastUsedSubpool[DeadPools + 1];/* a look-aside index to tell us what pool to use for a given size */
     MemorySegment *recoverSegment;        /* our last-ditch memory segment */
+    DeadObject *recoverBlock;             /* what replaces it, once it has been used */
 };
 
 

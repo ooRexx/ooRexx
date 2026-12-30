@@ -1213,6 +1213,12 @@ void Activity::reportAnException(RexxErrorCodes errcode, wholenumber_t  a1, Rexx
 void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, ArrayClass *additional, RexxObject *result, DirectoryClass *location)
 {
     ProtectedObject keepLocation(location);
+    // an out of memory error needs some memory itself: give back the space
+    // that is kept aside for it, no matter which allocation has failed
+    if (errcode == Error_System_resources)
+    {
+        memoryObject.releaseRecoverySpace();
+    }
     // during error processing, we need to request the string value of message
     // substitution objects.  It is possible that the string process will also
     // cause a syntax error, resulting in a recursion loop.  We snip that off here,
@@ -1232,7 +1238,29 @@ void Activity::raiseException(RexxErrorCodes errcode, RexxString *description, A
     // exception object is built from, but once removed from the stack they
     // are no longer marked, and a garbage collection while the object is
     // being built would reclaim them.
-    conditionobj = createExceptionObject(errcode, description, additional, result);
+    //
+    // If the recovery space is not enough for an out of memory error, the same
+    // error would be raised again, for the same reason, until the stack
+    // overflows, so this is the end.
+    if (errcode == Error_System_resources && raisingResources)
+    {
+        Interpreter::logicError("Unrecoverable out of memory error");
+    }
+    {
+        // creating the object can raise a different error, which leaves
+        // from here with a C++ exception: the flag must be restored then too
+        class RaisingResources
+        {
+         public:
+            RaisingResources(bool &f, bool raising) : flag(f), saved(f) { flag = flag || raising; }
+            ~RaisingResources() { flag = saved; }
+         private:
+            bool &flag;
+            bool saved;
+        } raising(raisingResources, errcode == Error_System_resources);
+
+        conditionobj = createExceptionObject(errcode, description, additional, result);
+    }
     // the error of a RAISE that comes after FINALLY clauses of callers have
     // run: its location is that of the RAISE, taken before the frames
     // that ran it ended (see currentLocation())
