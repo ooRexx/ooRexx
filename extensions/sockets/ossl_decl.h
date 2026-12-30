@@ -72,6 +72,7 @@ typedef struct evp_pkey_st EVP_PKEY;
 typedef struct stack_st OPENSSL_STACK;
 typedef struct PKCS12_st PKCS12;
 typedef struct ssl_st SSL;
+typedef struct ssl_session_st SSL_SESSION;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_cipher_st SSL_CIPHER;
 typedef struct ssl_method_st SSL_METHOD;
@@ -178,6 +179,15 @@ int SSL_get_error(const SSL *s, int ret_code);
 void *SSL_get_ex_data(const SSL *ssl, int idx);
 int SSL_get_ex_data_X509_STORE_CTX_idx(void);
 long SSL_get_verify_result(const SSL *ssl);
+int SSL_session_reused(const SSL *s);
+int SSL_set_session(SSL *to, SSL_SESSION *session);
+void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx, int (*new_session_cb)(SSL *ssl, SSL_SESSION *sess));
+SSL_SESSION *SSL_SESSION_dup(const SSL_SESSION *src);
+void SSL_SESSION_free(SSL_SESSION *ses);
+int SSL_SESSION_get_protocol_version(const SSL_SESSION *s);
+long SSL_SESSION_get_timeout(const SSL_SESSION *s);
+unsigned long SSL_SESSION_get_ticket_lifetime_hint(const SSL_SESSION *s);
+int SSL_SESSION_is_resumable(const SSL_SESSION *s);
 const char *SSL_get_servername(const SSL *s, const int type);
 const char *SSL_get_version(const SSL *s);
 int SSL_is_init_finished(const SSL *s);
@@ -324,6 +334,9 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define SSL_OP_NO_TICKET                             ((uint64_t)1 << 14)
 #define SSL_OP_NO_RENEGOTIATION                      ((uint64_t)1 << 30)
 #define SSL_SESS_CACHE_OFF                           0x0000
+#define SSL_SESS_CACHE_CLIENT                        0x0001
+#define SSL_SESS_CACHE_NO_INTERNAL                   0x0300
+#define SSL_CTRL_GET_EXTMS_SUPPORT                   122
 
 #define X509_V_OK                                    0
 #define X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT         2

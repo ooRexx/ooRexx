@@ -106,6 +106,9 @@
     X(SSL_get_current_cipher) X(SSL_get_error) X(SSL_get_ex_data) \
     X(SSL_get_ex_data_X509_STORE_CTX_idx) X(SSL_get_verify_result) \
     X(SSL_pending) \
+    X(SSL_session_reused) X(SSL_set_session) X(SSL_CTX_sess_set_new_cb) X(SSL_SESSION_dup) \
+    X(SSL_SESSION_free) X(SSL_SESSION_get_protocol_version) X(SSL_SESSION_get_timeout) \
+    X(SSL_SESSION_get_ticket_lifetime_hint) X(SSL_SESSION_is_resumable) \
     X(SSL_get_version) X(SSL_is_init_finished) X(SSL_new) X(SSL_peek_ex) X(SSL_read_ex) \
     X(SSL_set1_host) X(SSL_set_accept_state) X(SSL_set_bio) \
     X(SSL_set_connect_state) X(SSL_set_ex_data) X(SSL_shutdown) X(SSL_write_ex) \
@@ -571,6 +574,15 @@ static bool osslLoad(std::string &why)
 #define SSL_is_init_finished (ossl.SSL_is_init_finished)
 #define SSL_new (ossl.SSL_new)
 #define SSL_pending (ossl.SSL_pending)
+#define SSL_session_reused (ossl.SSL_session_reused)
+#define SSL_set_session (ossl.SSL_set_session)
+#define SSL_CTX_sess_set_new_cb (ossl.SSL_CTX_sess_set_new_cb)
+#define SSL_SESSION_dup (ossl.SSL_SESSION_dup)
+#define SSL_SESSION_free (ossl.SSL_SESSION_free)
+#define SSL_SESSION_get_protocol_version (ossl.SSL_SESSION_get_protocol_version)
+#define SSL_SESSION_get_timeout (ossl.SSL_SESSION_get_timeout)
+#define SSL_SESSION_get_ticket_lifetime_hint (ossl.SSL_SESSION_get_ticket_lifetime_hint)
+#define SSL_SESSION_is_resumable (ossl.SSL_SESSION_is_resumable)
 #define SSL_peek_ex (ossl.SSL_peek_ex)
 #define SSL_read_ex (ossl.SSL_read_ex)
 #define SSL_set1_host (ossl.SSL_set1_host)

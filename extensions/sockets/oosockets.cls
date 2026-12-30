@@ -122,6 +122,8 @@ if oldWindows() \== "" then
 ::method nHeld private unguarded external "LIBRARY oosockets socket_held"
 ::method nTLSInfo  private unguarded external "LIBRARY oosockets socket_tlsinfo"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets socket_peer_certificates"
+::method nSessionGood private unguarded external "LIBRARY oosockets socket_session_good"
+::method nResumed private unguarded external "LIBRARY oosockets socket_resumed"
 ::method nStapled private unguarded external "LIBRARY oosockets socket_stapled"
 ::method nAcceptedIssuers private unguarded external "LIBRARY oosockets socket_accepted_issuers"
 ::method nHandles  private unguarded external "LIBRARY oosockets sock_handles"
@@ -406,13 +408,14 @@ halted:
   if options == .nil then options = .TLSOptions~new
   else options = options~copy
   options~protocols = .array~of("http/1.1")
-  r = self~shakeHands(route~proxy~host, options, left)
+  r = self~shakeHands(route~proxy~host, options, left, route~proxy~port)
   no = "no TLS connection to the proxy: "
   select case r[1]
     when "OK" then do
       presented = self~nPeerCertificates
       if \options~pinned(presented) then return .array~of(no"certificate is not one of those pinned", "", 0, "")
       proxyDers = presented[2]               -- for proxyCertificate
+      self~nSessionGood
       return .nil
     end
     when "TIMEOUT" then return .array~of(no"timed out", "ETIMEDOUT", 0, "")
@@ -2182,6 +2185,13 @@ halted:
   use strict arg
   return tls
 
+/** resumed: .true if the handshake resumed an earlier session with the server
+    (TLSOptions~resumption); .false otherwise, without TLS too, and on a
+    server's socket. */
+::method resumed unguarded
+  use strict arg
+  return self~nResumed
+
 /** The TLS protocol in use ("TLSv1.3", "TLSv1.2"); "" without TLS. On a
     socket a TLSServerSocket accepted, whose handshake has not been made
     yet, it is made now, as peerCertificate makes it: waiting at most
@@ -2583,12 +2593,15 @@ halted:
   self~beforeHandshake(where)
   if options == .nil then options = .TLSOptions~new
   if timeout == .nil then timeout = -1
-  r = self~shakeHands(host, options, timeout)
+  r = self~shakeHands(host, options, timeout, peerPort)
   if r[1] == "OK" then do
     tls = .true
     -- TLSOptions~pin: verified as ever, the server's certificate must
     -- also be one of those pinned, before anything is sent or read
-    if options~pinned(self~nPeerCertificates) then return
+    if options~pinned(self~nPeerCertificates) then do
+      self~nSessionGood                      -- TLSOptions~resumption: only now
+      return
+    end
     self~nClose; closed = .true; st = "UNKNOWN"; desc = "UNKNOWN:"
     raise syntax 48.4 additional (failureItems("certificate is not one of those pinned" where, "", 0, "", "TLS"))
   end
@@ -2600,11 +2613,14 @@ halted:
   raise propagate
 
 -- The client's handshake itself, with host or with a proxy: the native
--- layer's last answer. timeout: -1, as long as it takes.
+-- layer's last answer. timeout: -1, as long as it takes. port: its sessions
+-- are kept by it (resumption); "", a UnixSocket's, which keeps none.
 ::method shakeHands private unguarded
   signal on halt name halted
-  use arg host, options, timeout
-  r = self~nStartTLS(host, options~settings, timeout)
+  use arg host, options, timeout, port
+  where = ""
+  if port \== "" then where = "TLS" port
+  r = self~nStartTLS(host, options~settings(where), timeout)
   fetching = .nil                            -- see RevocationFetching
   loop while r[1] == "AGAIN" | r[1] == "REVOCATION"
     if r[1] == "AGAIN" then r = self~nTLSMore(r[2])
@@ -3678,9 +3694,21 @@ halted:
 halted:
   raise propagate
 
+/** clearSessions (class method): forgets the sessions that clients keep in
+    this process (resumption): the next connection to each server makes a
+    full handshake. */
+::method clearSessions class
+  signal on halt name halted
+  use strict arg
+  self~nClearSessions
+  return
+halted:
+  raise propagate
+::method nClearSessions class private external "LIBRARY oosockets tls_clear_sessions"
+
 ::method init
   expose trusts minVersion maxVersion clientCertificate pins identities protocols lists version lastLook ocspStapling -
-         ocspMaxAge onlineRevocation onlineRevocationTimeout fetchIntermediates
+         ocspMaxAge onlineRevocation onlineRevocationTimeout fetchIntermediates resumption
   use strict arg
   trusts = .array~new                        -- each a Directory: file, password, ders; its file's state
   minVersion = "1.2"
@@ -3691,6 +3719,7 @@ halted:
   onlineRevocation = "none"
   onlineRevocationTimeout = 10
   fetchIntermediates = .true
+  resumption = .false
   pins = .array~new
   identities = .array~new                    -- file, password, names, given, der, data, staples; its file's state
   protocols = .array~new
@@ -4389,8 +4418,11 @@ halted:
 -- looked at first (refresh).
 ::method settings package
   expose minVersion maxVersion identities clientCertificate protocols lists ocspStapling ocspMaxAge onlineRevocation -
-         fetchIntermediates
+         fetchIntermediates resumption pins
   signal on halt name halted
+  use arg where = ""                         -- a client's, for its sessions: the socket's kind, and the port
+  if resumption, where \== "" then where ||= "/" || pins~makeString("L", " ")
+  else where = ""
   self~refresh
   file = ""; password = ""
   if identities~items > 0 then do
@@ -4412,7 +4444,7 @@ halted:
   end
   l = self~listSettings
   return .array~of(self~trusted, minVersion, file, password, clientCertificate, protocols~copy, ids, l[8], l[9], -
-                   ocspStapling, ocspMaxAge, onlineRevocation, (fetchIntermediates == .true)~string, maxVersion)
+                   ocspStapling, ocspMaxAge, onlineRevocation, (fetchIntermediates == .true)~string, maxVersion, where)
 halted:
   raise propagate
 
@@ -4549,6 +4581,23 @@ halted:
     raise syntax 88.927 array("fetchIntermediates", value)
   fetchIntermediates = (value == .true)
 
+/** resumption: whether a client may resume an earlier session with the same
+    server, which makes the handshake shorter: .false (the default), or .true.
+    The sessions a server gives are kept in memory, for the process, by the
+    host, the port and what these settings say: with others, or once these
+    change, a full handshake is made. The server's certificate is checked on
+    a resumed session as on any other: its dates, its name, the pins, the
+    revocation lists, the stapled response, and online; a session that is no
+    longer good is not used. No data is sent early (0-RTT). See resumed, of the
+    sockets, and clearSessions. A server resumes none. */
+::attribute resumption get
+::attribute resumption set
+  expose resumption
+  use strict arg value
+  if value \== .true, value \== .false then
+    raise syntax 88.927 array("resumption", value)
+  resumption = (value == .true)
+
 /** The oldest TLS version accepted: "1.2" (the default) or "1.3"; not
     above maxVersion (88.917). For DTLS, DTLS's of the same number. Also as
     protocol says it ("TLSv1.3", "DTLSv1.3"), or "TLS1.3"; it reads "1.3". */
@@ -4583,7 +4632,8 @@ halted:
     Said: the versions, whom it trusts and the stapling always; the rest
     where it is set. */
 ::method string
-  expose minVersion maxVersion clientCertificate pins identities protocols lists ocspStapling onlineRevocation
+  expose minVersion maxVersion clientCertificate pins identities protocols lists ocspStapling onlineRevocation -
+         resumption
   use strict arg
   signal on novalue name plain               -- asked for before init has ended
   versions = minVersion
@@ -4599,6 +4649,7 @@ halted:
   t ||= ", stapling:" ocspStapling
   if pins~items > 0 then t ||= "," counted(pins~items, "pin")
   if protocols~items > 0 then t ||= ", protocols:" protocols~makeString("L", " ")
+  if resumption then t ||= ", resumption"
   return t
 plain:
   return "a TLSOptions"
@@ -8141,6 +8192,8 @@ halted:
 ::method nPeek    private unguarded external "LIBRARY oosockets dtls_peek"
 ::method nInfo    private unguarded external "LIBRARY oosockets dtls_info"
 ::method nPeerCertificates private unguarded external "LIBRARY oosockets dtls_peer_certificates"
+::method nSessionGood private unguarded external "LIBRARY oosockets dtls_session_good"
+::method nResumed private unguarded external "LIBRARY oosockets dtls_resumed"
 ::method nStapled private unguarded external "LIBRARY oosockets dtls_stapled"
 ::method nAcceptedIssuers private unguarded external "LIBRARY oosockets dtls_accepted_issuers"
 ::method nHandshake private unguarded external "LIBRARY oosockets dtls_handshake"
@@ -8232,7 +8285,8 @@ halted:
   if handle \== "" then where = "(handle" handle || ")"
   if route \== .nil then where = where~left(where~length - 1)", through" hostAndPort(route~proxy~host, route~proxy~port)")"
   call clientStaples options, where
-  settings = options~settings
+  if handle == "" then settings = options~settings("DTLS" port)
+  else settings = options~settings           -- adopted: its port is not known yet, so it resumes none
   -- The host's lookup, within the timeout, or, without one, within
   -- Network~lookupTimeout: see "Lookups" in oosockets.cpp
   if route \== .nil then do                   -- looked up by now, or the proxy's to look up
@@ -8280,7 +8334,10 @@ halted:
       port = self~remotePort
     end
     -- TLSOptions~pin, as a TLSSocket's
-    if options~pinned(self~nPeerCertificates) then return
+    if options~pinned(self~nPeerCertificates) then do
+      self~nSessionGood
+      return
+    end
     self~nClose; closed = .true
     raise syntax 48.4 additional (failureItems("certificate is not one of those pinned" where, "", 0, "", "TLS"))
   end
@@ -8497,6 +8554,12 @@ halted:
 ::method secure unguarded
   use strict arg
   return .true
+
+/** resumed: .true if the handshake resumed an earlier session with the server
+    (TLSOptions~resumption), as a TCPSocket's. */
+::method resumed unguarded
+  use strict arg
+  return self~nResumed
 
 /** The protocol in use ("DTLSv1.3", "DTLSv1.2"). On a client a DTLSServerSocket
     accepted, waits for its handshake to end, as peerCertificate does (at
