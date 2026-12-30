@@ -144,6 +144,8 @@ public:
 
     inline bool         needsInstallation() { return installRequired; }
     inline void         setNeedsInstallation() { installRequired = true; }
+    inline bool         isRequiresFailed() { return requiresFailed; }
+    inline void         setRequiresFailed() { requiresFailed = true; }
     inline void         install(RexxActivation *activation) { if (needsInstallation()) processInstall(activation); };
            void         setProgramName(RexxString *name);
            RexxString  *getProgramName() { return programName; }
@@ -375,6 +377,7 @@ protected:
     StringTable *annotations;             // information defined on a ::PACKAGE directive
 
     bool         installRequired;         // indicates we need to install stuff later
+    bool         requiresFailed;          // loaded by a ::REQUIRES that failed, not to be used
 
     PackageSetting packageSettings;       // the settings we use at run time.
     DirectoryClass *packageLocal;         // the .local values attached to this package

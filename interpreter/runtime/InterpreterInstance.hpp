@@ -134,6 +134,8 @@ public:
     PackageClass *loadRequires(Activity *activity, RexxString *shortName, RexxString *fullName);
     PackageClass *loadRequires(Activity *activity, RexxString *shortName, const char *data, size_t length);
     void          addRequiresFile(RexxString *shortName, RexxString *fullName, PackageClass *package);
+    void          removeRequiresFile(RexxString *shortName, RexxString *fullName, PackageClass *package);
+    void          runRequiresProlog(Activity *activity, RexxString *shortName, RexxString *fullName, PackageClass *package);
     inline void   setupProgram(RexxActivation *activation)
     {
         sysInstance.setupProgram(activation);

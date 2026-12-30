@@ -1118,14 +1118,19 @@ PackageClass *PackageManager::checkRequiresCache(RexxString *name, Protected<Pac
         if (!isOfClass(WeakReference, entry))
         {
             package = (PackageClass *)entry;
-            return package;
         }
-        package = (PackageClass *)((WeakReference *)entry)->get();
-        if (!package.isNull())
+        else
+        {
+            package = (PackageClass *)((WeakReference *)entry)->get();
+        }
+        // a package whose ::REQUIRES failed was never completely installed:
+        // it needs to be loaded again
+        if (!package.isNull() && !package->isRequiresFailed())
         {
             return package;
         }
-        // this was garbage collected, remove it from the table
+        package = (PackageClass *)OREF_NULL;
+        // this was garbage collected, or failed: remove it from the table
         loadedRequires->remove(name);
     }
     return OREF_NULL;

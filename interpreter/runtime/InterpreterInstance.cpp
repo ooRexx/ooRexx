@@ -1138,12 +1138,20 @@ PackageClass *InterpreterInstance::getRequiresFile(Activity *activity, RexxStrin
     WeakReference *ref = (WeakReference *)requiresFiles->get(name);
     if (ref != OREF_NULL)
     {
-        PackageClass *resolved = (PackageClass *)ref->get();
-        if (resolved != OREF_NULL)
+        // if the load fails while we wait for the lock, the cache drops the
+        // package and only we hold it
+        Protected<PackageClass> resolved = (PackageClass *)ref->get();
+        if (!resolved.isNull())
         {
             // get the guard lock on this...this will ensure that
             // the initializer is run before we grab this from the cache
             GuardLock lock(activity, resolved, ThePackageClass);
+            // if it failed to load, the caller needs to load it again.  Its
+            // prolog may have cached it under other names too
+            if (resolved->isRequiresFailed())
+            {
+                return OREF_NULL;
+            }
             return resolved;
         }
         // this was garbage collected, remove it from the table
@@ -1168,6 +1176,61 @@ void InterpreterInstance::addRequiresFile(RexxString *shortName, RexxString *ful
     if (fullName != OREF_NULL)
     {
         requiresFiles->put(ref, fullName);
+    }
+}
+
+
+/**
+ * Remove a package from this instance's requires cache, under
+ * both names.
+ *
+ * @param shortName The shortName (always provided).
+ * @param fullName  A second, fully resolved alias name.
+ * @param package   The package to remove
+ */
+void InterpreterInstance::removeRequiresFile(RexxString *shortName, RexxString *fullName, PackageClass *package)
+{
+    WeakReference *ref = (WeakReference *)requiresFiles->get(shortName);
+    if (ref != OREF_NULL && ref->get() == package)
+    {
+        requiresFiles->remove(shortName);
+    }
+    if (fullName != OREF_NULL)
+    {
+        ref = (WeakReference *)requiresFiles->get(fullName);
+        if (ref != OREF_NULL && ref->get() == package)
+        {
+            requiresFiles->remove(fullName);
+        }
+    }
+}
+
+
+/**
+ * Run the prolog of a newly loaded ::requires file, which also
+ * installs it.  If that fails (a circular ::REQUIRES, a missing
+ * ::REQUIRES file, an error in the prolog...), the package is
+ * marked as failed, so that the package manager loads it again the
+ * next time, and removed from our cache before the error goes on:
+ * a later ::REQUIRES of the same name, or one that is waiting now,
+ * does not get a package that was never completely installed.
+ *
+ * @param activity  The current activity.
+ * @param shortName The short name of the package.
+ * @param fullName  The fully resolved name, or OREF_NULL.
+ * @param package   The package.
+ */
+void InterpreterInstance::runRequiresProlog(Activity *activity, RexxString *shortName, RexxString *fullName, PackageClass *package)
+{
+    try
+    {
+        package->runProlog(activity);
+    }
+    catch (...)
+    {
+        package->setRequiresFailed();
+        removeRequiresFile(shortName, fullName, package);
+        throw;
     }
 }
 
@@ -1207,30 +1270,39 @@ PackageClass *InterpreterInstance::loadRequires(Activity *activity, RexxString *
         }
     }
 
-    // add the package manager to load this
     Protected<PackageClass> p;
-    package = PackageManager::loadRequires(activity, shortName, fullName, p);
-    // couldn't load this?  report the error
-    if (package.isNull())
+    while (true)
     {
-        reportException(Error_Routine_not_found_requires, shortName);
-    }
+        // add the package manager to load this
+        package = PackageManager::loadRequires(activity, shortName, fullName, p);
+        // couldn't load this?  report the error
+        if (package.isNull())
+        {
+            reportException(Error_Routine_not_found_requires, shortName);
+        }
 
-    // make sure we lock this package until we finish running the requires.
-    GuardLock lock(activity, package, ThePackageClass);
-    // another activity of this instance may have loaded it while we were
-    // reading the file or waiting for the lock: its prolog has run already,
-    // so don't run it again
-    if (getRequiresFile(activity, shortName) == (PackageClass *)package)
-    {
+        // make sure we lock this package until we finish running the requires.
+        GuardLock lock(activity, package, ThePackageClass);
+        // another activity may have failed to load it while we were waiting
+        // for the lock: load it again
+        if (package->isRequiresFailed())
+        {
+            continue;
+        }
+        // another activity of this instance may have loaded it while we were
+        // reading the file or waiting for the lock: its prolog has run already,
+        // so don't run it again
+        if (getRequiresFile(activity, shortName) == (PackageClass *)package)
+        {
+            return package;
+        }
+        // add this to the instance cache too, under both the long
+        // name and the fullName (if it was resolved)
+        addRequiresFile(shortName, fullName, package);
+        // for any requires file loaded to this instance, we run the prolog within the instance.
+        runRequiresProlog(activity, shortName, fullName, package);
         return package;
     }
-    // add this to the instance cache too, under both the long
-    // name and the fullName (if it was resolved)
-    addRequiresFile(shortName, fullName, package);
-    // for any requires file loaded to this instance, we run the prolog within the instance.
-    package->runProlog(activity);
-    return package;
 }
 
 
@@ -1268,7 +1340,7 @@ PackageClass *InterpreterInstance::loadRequires(Activity *activity, RexxString *
     addRequiresFile(shortName, OREF_NULL, package);
 
     // for any requires file loaded to this instance, we run the prolog within the instance.
-    package->runProlog(activity);
+    runRequiresProlog(activity, shortName, OREF_NULL, package);
 
     return package;
 }
@@ -1293,25 +1365,34 @@ PackageClass *InterpreterInstance::loadRequires(Activity *activity, RexxString *
         return package;
     }
 
-    // add the package manager to load this
     Protected<PackageClass> p;
-    package = PackageManager::loadRequires(activity, shortName, data, length, p);
-
-    if (package == OREF_NULL)
+    while (true)
     {
-        reportException(Error_Routine_not_found_requires, shortName);
+        // add the package manager to load this
+        package = PackageManager::loadRequires(activity, shortName, data, length, p);
+
+        if (package == OREF_NULL)
+        {
+            reportException(Error_Routine_not_found_requires, shortName);
+        }
+
+        // make sure we lock this package until we finish running the requires.
+        GuardLock lock(activity, package, ThePackageClass);
+        // another activity may have failed to load it while we were waiting
+        // for the lock: load it again
+        if (package->isRequiresFailed())
+        {
+            continue;
+        }
+        // add this to the instance cache too, under both the long
+        // name and the fullName (if it was resolved)
+        addRequiresFile(shortName, OREF_NULL, package);
+
+        // for any requires file loaded to this instance, we run the prolog within the instance.
+        runRequiresProlog(activity, shortName, OREF_NULL, package);
+
+        return package;
     }
-
-    // make sure we lock this package until we finish running the requires.
-    GuardLock lock(activity, package, ThePackageClass);
-    // add this to the instance cache too, under both the long
-    // name and the fullName (if it was resolved)
-    addRequiresFile(shortName, OREF_NULL, package);
-
-    // for any requires file loaded to this instance, we run the prolog within the instance.
-    package->runProlog(activity);
-
-    return package;
 }
 
 
