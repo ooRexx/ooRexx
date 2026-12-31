@@ -437,8 +437,8 @@ RexxMethod1(int,                        // Return type
 RexxMethod3(int,                        // Return type
             TestRegisterFunctionDll,    // Method name
             CSTRING, name,              // function name
-            CSTRING, module,            // library name
-            CSTRING, procedure)         // entry point name
+            OPTIONAL_CSTRING, module,   // library name, NULL if omitted
+            OPTIONAL_CSTRING, procedure) // entry point name, NULL if omitted
 {
     RexxReturnCode retc = RexxRegisterFunctionDll(name, module, procedure);
     return retc;
@@ -460,6 +460,26 @@ RexxMethod1(int,                        // Return type
     return retc;
 }
 
+
+RexxMethod3(int,                        // Return type
+            TestRegisterSubcomDll,    // Method name
+            CSTRING, name,              // subcommand handler name
+            OPTIONAL_CSTRING, module,   // library name, NULL if omitted
+            OPTIONAL_CSTRING, procedure) // entry point name, NULL if omitted
+{
+    RexxReturnCode retc = RexxRegisterSubcomDll(name, module, procedure, NULL, RXSUBCOM_DROPPABLE);
+    return retc;
+}
+
+RexxMethod3(int,                        // Return type
+            TestRegisterExitDll,      // Method name
+            CSTRING, name,              // exit handler name
+            OPTIONAL_CSTRING, module,   // library name, NULL if omitted
+            OPTIONAL_CSTRING, procedure) // entry point name, NULL if omitted
+{
+    RexxReturnCode retc = RexxRegisterExitDll(name, module, procedure, NULL, RXEXIT_DROPPABLE);
+    return retc;
+}
 
 RexxMethodEntry orxtest_methods[] = {
     REXX_METHOD(TestCreateQueue,        TestCreateQueue),
@@ -483,6 +503,8 @@ RexxMethodEntry orxtest_methods[] = {
     REXX_METHOD(TestRegisterFunctionDll,TestRegisterFunctionDll),
     REXX_METHOD(TestDeregisterFunction, TestDeregisterFunction),
     REXX_METHOD(TestQueryFunction, TestQueryFunction),
+    REXX_METHOD(TestRegisterSubcomDll,  TestRegisterSubcomDll),
+    REXX_METHOD(TestRegisterExitDll,    TestRegisterExitDll),
     REXX_LAST_METHOD()
 };
 

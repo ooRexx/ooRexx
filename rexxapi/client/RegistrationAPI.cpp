@@ -83,6 +83,12 @@ RexxReturnCode RexxEntry RexxRegisterSubcomDll(
   const char *       userArea,                   // User data
   size_t             dropAuthority)              // Drop Authority
 {
+    // both names are required
+    if (moduleName == NULL || procedureName == NULL)
+    {
+        return RXSUBCOM_BADENTRY;
+    }
+
     ENTER_REXX_API(RegistrationManager)
     {
         return lam->registrationManager.registerCallback(SubcomAPI,
@@ -281,6 +287,12 @@ RexxReturnCode RexxEntry RexxRegisterExitDll(
     const char *     userArea,                 // User data
     size_t           dropAuthority)            // Drop Authority
 {
+    // both names are required
+    if (moduleName == NULL || procedureName == NULL)
+    {
+        return RXEXIT_BADENTRY;
+    }
+
     ENTER_REXX_API(RegistrationManager)
     {
         return lam->registrationManager.registerCallback(ExitAPI, envName, moduleName, procedureName, userArea, dropAuthority == RXSUBCOM_NONDROP);
@@ -435,6 +447,16 @@ RexxReturnCode RexxEntry RexxRegisterFunctionDll(
   const char *      moduleName,           // Name of library
   const char *      procedureName)        // library routine name
 {
+    // both names are required
+    if (moduleName == NULL)
+    {
+        return RXFUNC_MODNOTFND;
+    }
+    if (procedureName == NULL)
+    {
+        return RXFUNC_ENTNOTFND;
+    }
+
     ENTER_REXX_API(RegistrationManager)
     {
         return lam->registrationManager.registerCallback(FunctionAPI, name, moduleName, procedureName, NULL, true);
