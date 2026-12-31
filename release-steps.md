@@ -84,6 +84,11 @@ Step 1.
        queries the four categories on SourceForge and creates the text for the entries
        to be added to `CHANGES`
 
+       *Note:* once the release branches exist, trunk is the next version, and tickets
+       fixed there only are `pending` too, with the `Milestone` of that version (here:
+       `5.4.0`). They do not belong to this release: the script leaves them out, and
+       so do the queries in 3). Change `nextMilestone` in the script for each release.
+
 - At this stage it is time to switch the Jenkins build system to start building the
   release candidate. This is done with a script "Modifybuildjobs.rex" that modifies
   the xml templates defining all Jenkins jobs on the Jenkins Controller. A detailed
@@ -114,11 +119,14 @@ Step 1.
 
          * category: Bugs, Feature-requests
 
-               status:pending or (status:accepted AND _pending_work_items:none)
+               (status:pending or (status:accepted AND _pending_work_items:none)) AND !_milestone:5.4.0
 
          * category: Documentation, Patches
 
-               status:pending or status:accepted
+               (status:pending or status:accepted) AND !_milestone:5.4.0
+
+         `!_milestone:5.4.0` leaves out the tickets that are fixed in trunk only, for the
+         next version
 
        - if there are more than 25 hits, choose the maximum of 250
 
