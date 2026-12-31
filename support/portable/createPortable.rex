@@ -50,14 +50,19 @@
                      - copy all files from the installation to the new flat layout
                      - do not expect any specific directory layout, use sysFileTree to
                        locate them
-                  - create readme.txt and setupoorexx.{cmd|sh}
-                  - copy setup.rex and test.rex
+                  - create setupoorexx.{cmd|sh}
+                  - copy setupoorexx.rex, testoorexx.rex and readme.txt
 
        changed:   - 20220130, rgf: ren setup.{*} to setupoorexx.{*}, and rhenv{*} to rxenv{*}
                   - 20220209, rgf: changed "test.rex" to "testoorexx.rex"
                   - 20231113, rgf: changed eCopy for Unix to "cp -RpPf" as suggested by P.O.
                   - 20240609, rgf: changed eCopy for Windows to "copy /y" (overwrite),
                   - 20260208, P.O. Jonsson renaming error in line 237 (now 238)
+                  - 20261230, rgf (with Claude): setupoorexx.{cmd|sh} are the same as setup.{cmd|sh} of
+                    net-oo-rexx now, can be started from any directory, and may have blanks in
+                    their path
+                  - 20261230, rgf (with Claude): removed routine "make_readme" and the resource "readme.txt",
+                    because the file "readme.txt" was copied over the created one right away
 
 */
 
@@ -108,8 +113,6 @@ if op_sys="W" then
    call setupWindowsZipStructure zipDir, zipName, strDT        -- will create targetRootDir
 else
    call setupUnixZipStructure zipDir, zipName, op_sys, strDT   -- will create targetRootDir
-
-call make_readme targetRootDir, op_sys
 
 do file over ("setupoorexx.rex", "testoorexx.rex", "readme.txt")    -- copy support files
    srcFile=thisLocation || file
@@ -285,85 +288,6 @@ end
 ::routine quote
    return '"' || arg(1)~changestr('"','""') || '"'
 
-/* Create "readme.txt" file from resource, adjust it to the current operating system.  */
-::routine make_readme
-  use strict arg zipRexxHome, op_sys
-
-   -- supply samples that can be executed right away from the archive's directory
-  sample1="rexx testoorexx.rex"
-  sample2pgm="runRexxProgram" -- this program is an executable linked to librexx.{so|dylib}/librexxapi.{so|dylib}
-  sample2="samples\api\c++\callsample\"sample2pgm "testoorexx.rex"
-
-  if op_sys='W' then
-  do
-     sample2needle=zipRexxHome"\"sample2pgm".exe"
-     fullName=zipRexxHome"\readme.txt"
-  end
-  else
-  do
-     sample2needle=zipRexxHome"/"sample2pgm
-     fullName=zipRexxHome"/readme.txt"
-  end
-
-  call sysFileTree sample2needle, "files.", "FOS"
-  if files.0>0 then  -- found, create relative path to it
-  do
-     pos=files.1~caselessPos(zipRexxHome)
-     pos+=zipRexxHome~length+1      -- position after slash
-     relPath=files.1~substr(pos)    -- extract (relative) path
-     if op_sys='W' then
-     do
-         -- remove program part (thereby we remove also the ".exe" part on Windows)
-        lastPos=relPath~lastPos(.rexxinfo~directorySeparator)
-        sample2=relPath~left(lastPos) || sample2pgm "testoorexx.rex"
-     end
-     else
-        sample2=relPath "testoorexx.rex"
-  end
-
-  s=.stream~new(fullName)~~open("replace write")
-  txt=.resources~readme.txt~toString
-
-
-  if op_sys='W' then
-  do
-     txt=txt~changeStr("_HERE_SAMPLE1"            , sample1            )
-     txt=txt~changeStr("_HERE_SAMPLE2"            , sample2            )
-     txt=txt~changeStr("_HERE_SETUP_SCRIPT"       , "setupoorexx.cmd"  )
-     txt=txt~changeStr("_HERE_SCRIPT_RXENV"       , "rxenv.cmd"        )
-     txt=txt~changeStr("_HERE_SCRIPT_SETENV2RXENV", "setenv2rxenv.cmd" )
-     txt=txt~changeStr("_HERE_CMD_RXENV"          , "rxenv"            )
-     txt=txt~changeStr("_HERE_CMD_SETENV2RXENV"   , "setenv2rxenv"     )
-     txt=txt~changeStr("_HERE_UNIX_SOURCE"        , ""                 )
-     txt=txt~changeStr("_HERE_LOCAL_SH"           , ""                 )
-     txt=txt~changeStr("_HERE_DARWIN_DYLIB"       , ""                 )
-     txt=txt~changeStr("_HERE_SHOW_REXX_HOME"     , "echo %REXX_HOME%" )
-  end
-  else
-  do
-     txt=txt~changeStr("_HERE_SAMPLE1"            , sample1~changeStr("\","/") )
-     txt=txt~changeStr("_HERE_SAMPLE2"            , sample2~changeStr("\","/") )
-     txt=txt~changeStr("_HERE_SETUP_SCRIPT"       , "setupoorexx.sh"   )
-     txt=txt~changeStr("_HERE_SCRIPT_RXENV"       , "rxenv.sh"         )
-     txt=txt~changeStr("_HERE_SCRIPT_SETENV2RXENV", "setenv2rxenv.sh"  )
-     txt=txt~changeStr("_HERE_CMD_RXENV"          , "rxenv.sh"         )
-     txt=txt~changeStr("_HERE_CMD_SETENV2RXENV"   , "setenv2rxenv.sh"  )
-     txt=txt~changeStr("_HERE_UNIX_SOURCE"        , "source "          )
-     txt=txt~changeStr("_HERE_LOCAL_SH"           , "./"               )
-     if op_sys="D" then
-        txt=txt~changeStr("_HERE_DARWIN_DYLIB"    , "DYLD_LIBRARY_PATH=$REXX_HOME/lib ")
-     else
-        txt=txt~changeStr("_HERE_DARWIN_DYLIB"    , "")
-
-     txt=txt~changeStr("_HERE_SHOW_REXX_HOME"     , "echo $REXX_HOME"  )
-  end
-  s~~lineout(txt) ~close
-
-  if op_sys<>"W" then      -- Unix: change mode accoringly
-     address system "chmod 664" fullName
-
-  return txt
-
 /* ============================================================================ */
 
 /* This Windows script will be saved in the zipdir\zipname directory, such that
@@ -374,12 +298,12 @@ end
 @echo off
 rem ----------------------------------------------------------------------------
 rem
-rem Copyright (c) 2021-2023 Rexx Language Association. All rights reserved.
+rem Copyright (c) 2021-2026 Rexx Language Association. All rights reserved.
 rem
 rem This program and the accompanying materials are made available under
 rem the terms of the Common Public License v1.0 which accompanies this
 rem distribution. A copy is also available at the following address:
-rem https://www.oorexx.org/license.html                         */
+rem https://www.oorexx.org/license.html
 rem
 rem Redistribution and use in source and binary forms, with or
 rem without modification, are permitted provided that the following
@@ -409,10 +333,24 @@ rem SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 rem
 rem ----------------------------------------------------------------------------
 
+rem Creates the scripts that make the ooRexx in this directory (and the packages, if any)
+rem usable, by running "setupoorexx.rex" (ooRexx) or "setup.rex" (net-oo-rexx).
+rem This script is the same for both, and can be started from any directory.
+
 rem generated: _HERE_DATE_TIME
-echo creating rxenv.cmd and setenv2rxenv.cmd ...
-rem use rexx.exe of this unzipped archive
-bin\rexx.exe setupoorexx.rex
+
+setlocal
+set "script=%~dp0setupoorexx.rex"
+if not exist "%script%" set "script=%~dp0setup.rex"
+
+rem portable ooRexx, net-oo-rexx, or an installed ooRexx
+set "rexx=%~dp0bin\rexx.exe"
+if not exist "%rexx%" set "rexx=%~dp0oorexx\bin\rexx.exe"
+if not exist "%rexx%" set "rexx=rexx.exe"
+
+echo running "%script%" with "%rexx%" ...
+"%rexx%" "%script%"
+exit /b %errorlevel%
 ::END
 
 /* ============================================================================ */
@@ -421,12 +359,12 @@ bin\rexx.exe setupoorexx.rex
 #!/bin/sh
 # ----------------------------------------------------------------------------
 #
-# Copyright (c) 2021-2023 Rexx Language Association. All rights reserved.
+# Copyright (c) 2021-2026 Rexx Language Association. All rights reserved.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Common Public License v1.0 which accompanies this
 # distribution. A copy is also available at the following address:
-# https://www.oorexx.org/license.html                         */
+# https://www.oorexx.org/license.html
 #
 # Redistribution and use in source and binary forms, with or
 # without modification, are permitted provided that the following
@@ -456,89 +394,23 @@ bin\rexx.exe setupoorexx.rex
 #
 # ----------------------------------------------------------------------------
 
+# Creates the scripts that make the ooRexx in this directory (and the packages, if any)
+# usable, by running "setupoorexx.rex" (ooRexx) or "setup.rex" (net-oo-rexx).
+# This script is the same for both, and can be started from any directory.
+
 # generated: _HERE_DATE_TIME
-echo creating rxenv.sh and setenv2rxenv.sh ...
-bin/rexx setupoorexx.rex
 
+here=`dirname "$0"`
+here=`CDPATH= cd "$here" && pwd` || exit 1
+
+script="$here/setupoorexx.rex"
+[ -f "$script" ] || script="$here/setup.rex"
+
+if   [ -f "$here/bin/rexx" ]        ; then rexx="$here/bin/rexx"           # portable ooRexx
+elif [ -f "$here/oorexx/bin/rexx" ] ; then rexx="$here/oorexx/bin/rexx"    # net-oo-rexx
+else rexx=rexx                                                             # installed ooRexx
+fi
+
+echo "running \"$script\" with \"$rexx\" ..."
+"$rexx" "$script"
 ::END
-
-/* ============================================================================ */
-
-::RESOURCE readme.txt
-====================================================================
-Portable Zip Archive ("Stick") Version for Open Object Rexx (ooRexx)
-====================================================================
-
-"Open object Rexx" (ooRexx) is an open-source project governed by the
-non-profit special interest group "Rexx Language Association" (RexxLA). It
-is an easy to learn, dynamically typed, caseless and powerful programming
-language. ooRexx implements the message paradigm that makes it easy to
-interact with any type of system.
-
-This version allows you to test and use ooRexx without a need to install it
-and to carry along with additional ooRexx versions for different operating
-systems e.g. on a single (USB) "stick", hence "portable".
-
-Links:
-
-   RexxLA Homepage: http://www.rexxla.org
-   ooRexx Homepage: http://www.oorexx.org
-   ooRexx Project:  https://sourceforge.net/projects/oorexx/
-
-
--------------------
-First Step (Setup)
--------------------
-
-First run
-
-       _HERE_LOCAL_SH_HERE_SETUP_SCRIPT
-
-from this directory (usually the portable archive's unzipped directory) which will
-run "setupoorexx.rex" using the Rexx interpreter from its "bin" subdirectory.
-
-Running "setupoorexx.rex"  from the archive's unzipped directory will generate the scripts
-"_HERE_SCRIPT_RXENV" (REXX_HOME Environment) and "_HERE_SCRIPT_SETENV2RXENV" (set process/shell environment
-to REXX_HOME environment) which will contain absolute paths that point to Rexx in its
-subdirectory named "bin" and therefore will work from any location as long as the
-script's home directory does not get moved.
-
-If the location of the script's home directory has changed simply rerun the
-"_HERE_SETUP_SCRIPT" script from the new location.
-
-
-------------------------------------------------------------------
-Purpose and usage of "_HERE_SCRIPT_RXENV" (portable REXX_HOME Environment)
-------------------------------------------------------------------
-
-   This script will set up a local environment to this directory's Rexx interpreter
-   in the current process and expects a program like "rexx" with arguments, e.g.
-
-       _HERE_LOCAL_SH_HERE_CMD_RXENV _HERE_SAMPLE1
-       _HERE_LOCAL_SH_HERE_CMD_RXENV _HERE_SAMPLE2
-
-   Upon return from the process the shell's environment is unchanged.
-
-
---------------------------------------------------------------------------------------------
-Purpose and usage of "_HERE_SCRIPT_SETENV2RXENV" (Set Environment to portable REXX_HOME Environment)
---------------------------------------------------------------------------------------------
-
-   This script allows to set up the environment to this directory's Rexx interpreter
-   in the current shell:
-
-       _HERE_UNIX_SOURCE_HERE_LOCAL_SH_HERE_CMD_SETENV2RXENV
-
-
-   Upon return from the process the shell's environment is changed. This will cause
-   using that particular Rexx interpreter and expects a program like "rexx" with
-   arguments, e.g.
-
-       _HERE_SAMPLE1
-       _HERE_DARWIN_DYLIB_HERE_SAMPLE2
-
-   To locate the Rexx directory being used inspect the environment variable REXX_HOME, e.g.
-
-       _HERE_SHOW_REXX_HOME
-::END
-

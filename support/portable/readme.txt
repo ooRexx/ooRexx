@@ -32,7 +32,8 @@ subdirectory run
        ./setupoorexx.sh  (Unix)
 
 which will run "setupoorexx.rex" using the Rexx interpreter from its "bin"
-subdirectory (i.e., "bin/rexx setupoorexx.rex").
+subdirectory (i.e., "bin/rexx setupoorexx.rex"). It is also possible to run it
+from any other directory by supplying its path.
 
 This will create two shell scripts:
 
@@ -40,6 +41,9 @@ This will create two shell scripts:
       --------                    -----
       rxenv.cmd                   rxenv.sh
       setenv2rxenv.cmd            setenv2rxenv.sh
+
+The two shell scripts contain absolute paths. Therefore they can be run from any
+directory, or be copied to a directory that is on the PATH.
 
 If the location of the script's home directory has changed simply rerun the
 "setupoorexx.cmd" (Windows)/"setupoorexx.sh" (Unix) script to recreate the
@@ -58,6 +62,10 @@ temporarily change PATH to find the portable version of rexx.exe/rexx first
        rxenv rexx testoorexx.rex        (Windows)
        ./rxenv.sh rexx testoorexx.rex   (Unix)
 
+   Any number of arguments is possible, arguments with blanks must be enclosed
+   in double quotes. Instead of 'rexx' any other program can be run, e.g.
+   'rexxc'. The script returns the return code of the program.
+
    In case "ooRexx packages with oorexxshell" is installed (a subdirectory
    'packages' exists) then oorexxshell can be run as well:
 
@@ -65,6 +73,10 @@ temporarily change PATH to find the portable version of rexx.exe/rexx first
        ./rxenv.sh oorexxshell           (Unix)
 
    Upon return from the process the shell's environment is unchanged.
+
+   To run it from your own Windows batch file use "call", e.g.
+
+       call rxenv rexx testoorexx.rex   (Windows)
 
 
 ----------------------------------------------------------------------------
@@ -76,8 +88,12 @@ version of rexx.exe/rexx first
    This script will permanently set up the environment in the current terminal
    shell:
 
-       setenv2rxenv                     (Windows)
-       source ./setenv2rxenv.sh         (Unix)
+       setenv2rxenv                     (Windows, Command Prompt)
+       source ./setenv2rxenv.sh         (Unix, you MUST use the "source" command)
+
+   If a Unix shell does not know the "source" command, use a dot instead:
+
+       . ./setenv2rxenv.sh              (Unix)
 
    After executing the script the environment was changed such that the
    portable version of rexx.exe/rexx will be found first for the duration of
@@ -91,16 +107,20 @@ version of rexx.exe/rexx first
        oorexxshell                      (both Windows and Unix)
 
    To locate the Rexx directory being used by the generated scripts inspect
-   the environment variables REXX_HOME, OOREXX_HOME and PATH, e.g.
+   the environment variables REXX_HOME (directory with the program rexx),
+   OOREXX_HOME (directory with the subdirectories "bin", "lib" and "include"),
+   PORTABLE_HOME (directory with the setup script) and PATH, e.g.
 
        echo %REXX_HOME%                 (Windows)
        echo %OOREXX_HOME%               (Windows)
+       echo %PORTABLE_HOME%             (Windows)
        echo %PATH%                      (Windows)
 
-       echo $REXX_HOME                  (Unix, usually not set)
+       echo $REXX_HOME                  (Unix)
        echo $OOREXX_HOME                (Unix)
+       echo $PORTABLE_HOME              (Unix)
        echo $PATH                       (Unix)
 
 
 --------------
-as of 20240604
+as of 20261230

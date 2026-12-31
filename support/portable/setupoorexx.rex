@@ -1,8 +1,7 @@
-#!bin/rexx
--- note: the above hashbang is intentional: will run the archive's bin/rexx
+#!/usr/bin/env rexx
 /*----------------------------------------------------------------------------*/
 /*                                                                            */
-/* Copyright (c) 2021-2024 Rexx Language Association. All rights reserved.    */
+/* Copyright (c) 2021-2026 Rexx Language Association. All rights reserved.    */
 /*                                                                            */
 /* This program and the accompanying materials are made available under       */
 /* the terms of the Common Public License v1.0 which accompanies this         */
@@ -36,38 +35,55 @@
 /* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.               */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
-/* purpose:    create rxenv.{cmd|sh} and setenv2rxenv.{cmd|sh}
-               - setup and usage should be the same on all operating systems
+/* purpose:    create two scripts that make the ooRexx in this directory (and the
+               packages, if any) usable without installing it
 
-               - will contain absolute PATHs to the zip archive's directory/ies
-                 - REXX_HOME ... absolute path to the archive's root directory
-                 - PATH ... will get REXX_HOME/bin prepended
-                 - INCLUDE (Windows), CPATH (Unix) ... will get REXX_HOME/include prepended
-                 - LIB (Windows) ... will get REXX_HOME/lib prepended
-                 - Unix: LD_LIBRARY_PATH=%REXX_HOME%/lib
-                 - Apple: DYLD_LIBRARY_PATH=%REXX_HOME%/lib
+               - this program is the same for ooRexx ("setupoorexx.rex" in the portable
+                 zip archives) and for net-oo-rexx ("setup.rex"); only its own name decides
+                 how the scripts are named:
 
-               - running setupoorexx.exe needs to be done in the root of the zip
-                 archive directory that contains the directories "bin", "lib", etc.
+                    name of this program   scripts on Windows    scripts on Unix
+                    --------------------   ------------------    ---------------
+                    setupoorexx.rex        rxenv.cmd             rxenv.sh
+                                           setenv2rxenv.cmd      setenv2rxenv.sh
+                    setup.rex              run.cmd               run
+                                           setenv.cmd            setenv
 
-               - the created scripts rxenv.{cmd|sh} and rxenv2env.{cmd|sh}
-                 can remain in place or may be copied to a directory that
-                 is on the PATH such that they can be found from anywhere
+               - "rxenv" or "run": runs a program (its first argument) with the
+                 environment set up for this ooRexx; upon return the environment of the
+                 caller is unchanged
 
-               - rxenv.{cmd|sh} ("Rexx Home ENVironment")
-                 - changes to the environment are local to the script while it
-                   is running; upon termination the environment is unchanged
+               - "setenv2rxenv" or "setenv": changes the environment of the current shell
 
-               - rxenv2env.{cmd|sh} (set environment to Rexx Home ENVironment)
+               - usually started with "setupoorexx.{cmd|sh}" or "setup.{cmd|sh}", which run
+                 this program with the ooRexx in this directory
 
-                 - exports the environment variables REXX_HOME, PATH, INCLUDE
-                   (on Unix CPATH), LIB (Windows) or LD_LIBRARY_PATH (Linux) or
-                   DYLD_LIBRARY_PATH (Apple)
+               - which ooRexx gets used? (HOME is the directory of this program)
+                 1. HOME/bin/rexx          portable zip archive of ooRexx
+                 2. HOME/oorexx/bin/rexx   net-oo-rexx
+                 3. otherwise the installed ooRexx that runs this program: this way one can
+                    use the packages with an installed ooRexx
 
-                   - note: on Apple DYLD_LIBRARY_PATH would get deleted before
-                           running a command in a new process; hence prepend in
-                           the command directly with DYLD_LIBRARY_PATH=$REXX_HOME
-                           to remain in effect
+               - the scripts contain absolute paths, therefore they can remain in place or
+                 may be copied to a directory that is on the PATH; if HOME gets moved, simply
+                 run this program again
+
+               - the scripts set the following environment variables:
+                 - OOREXX_HOME ....... directory that contains the directories "bin", "lib" and
+                                       "include"; installed ooRexx on Windows: the directory
+                                       that contains rexx.exe
+                 - REXX_HOME ......... directory that contains the program rexx
+                 - PORTABLE_OOREXX ... 1, if a portable ooRexx gets used
+                 - PORTABLE_HOME ..... HOME
+                 - PACKAGES_HOME ..... HOME/packages, if it exists
+                 - PATH .............. ooRexx and the packages come first
+                 - INCLUDE, LIB (Windows), CPATH (Unix)
+                 - LD_LIBRARY_PATH (Unix), DYLD_LIBRARY_PATH (Apple); PREPEND_LIBRARY_PATH has
+                   the same value, because Apple deletes DYLD_LIBRARY_PATH whenever one of
+                   Apple's programs gets run. In this case prepend it in the command:
+                   DYLD_LIBRARY_PATH=$PREPEND_LIBRARY_PATH someProgram
+                 - only if packages need Java: CLASSPATH, JAVA_HOME (if not set already),
+                   BSF4Rexx_JavaStartupOptions, BSF4Rexx_quiet (if not set already)
 
    date:    - 2022-01-30, rgf: change rhenv to rxenv
             - 2024-05-05, rgf: add packages to PATH to allow oorexxshell et.al. to be found
@@ -99,528 +115,542 @@
                                - tidy up code a little bit
             - 2024-06-01, rgf: - fixing two occasions of .error~errMsg(errMsag) (to .error~say(errMsg)
                                - reduce multiple empty lines
+            - 2024-06-11, rgf: - add support for new log4rexx package
+            - 2024-06-24, rgf: - adjust to new package structure
+                               - add support for netrexx and rexxdebugger packages
+                               - some tidying up
+            - 2024-07-06, rgf: - rename 'setupoorexx.rex' to 'setup.rex',
+                                 'rxenv.{cmd|sh}' to 'run.{cmd|}' and
+                                 'setenv2rxenv.{cmd|sh}' to 'setenv.{cmd|}'
+            - 2025-02-21, rgf: - add 'wip' package: optional work-in-progress support
+
+            - 2025-04-01/02, rgf: - add PORTABLE_HOME (zipHomeDir)
+                               - have "oorexx", "netrexx" and "packages" in PORTABLE_HOME
+                               - portable oorexx executable must be in "oorexx/bin"
+                               - add individual packages to PATH (LIBPATH):
+                                 if individual package has "bin", use it
+                                 otherwise the individual package itself
+            - 2025-05-03, rgf: - add lib (with asterisk) to CLASSPATH by default
+            - 2026-01-07, rgf: - enable native access without warnings for Java >=24
+            - 2026-01-14, rgf: - on Unix add _HERE_OOREXX_HOME_ to classpath to allow Java to
+                                 locate rexxtry.rex from net-oo-rexx
+                               - set BSF4Rexx_quiet=1 as default verbose mode does not help users
+            - 2026-01-15, rgf: - only set BSF4Rexx_quiet=1, if not set already
+            - 2026-12-30, rgf (with Claude): one program for ooRexx and net-oo-rexx
+                               - finds out itself whether ooRexx is in "bin" or in "oorexx/bin"
+                               - name of this program determines the names of the scripts
+                               - pass on all arguments unchanged: more than eight, with blanks,
+                                 empty ones, with "=" (Windows)
+                               - Windows: pass on the return code (cmd /c, PowerShell)
+                               - Unix: directories may have blanks in their names; no "==" in
+                                 tests (unknown to dash, NetBSD's sh; stops zsh); no empty
+                                 entries in library path, CPATH and CLASSPATH (they stand for
+                                 the current directory)
+                               - Windows: directories may have umlauts, "&" or "%" in their names;
+                                 the "lib" directories of all packages are on the PATH, because
+                                 Windows looks for DLLs there
+                               - Unix, installed ooRexx: OOREXX_HOME is the directory above "bin"
+                               - portable ooRexx: REXX_HOME always belongs to it, even if it is set
+                                 already for another ooRexx
+                               - packages are sorted by name, so the PATH is the same everywhere
+                               - no messages about Java, if there is no package that needs it; a
+                                 JAVA_HOME that is set when a script gets run counts
 */
-
-parse source op_sys +1 . . thisPgm
-zipHomeDir=filespec('location',thisPgm)           -- get full path to location
-zipHomeDir=zipHomeDir~left(zipHomeDir~length-1) -- remove trailing slash
-oldDir=directory(zipHomeDir) -- make that location the current directory (if invoked from a different location)
-
--- op_sys="D"     -- for debug only
 
 .context~package~local~bDebug=.false      -- .true will cause some debug info to be shown
 
-dt=.dateTime~new~string
-packageConfigs=getPackagesConfigs(op_sys,zipHomeDir)
+parse source op_sys +1 . . thisPgm        -- op_sys: "W"indows, "L"inux, "D"arwin (Apple), ...
+homeDir =.file~new(thisPgm)~absoluteFile~parentFile~absolutePath
+thisName=filespec("name", thisPgm)
 
-   -- try to set JAVA_HOME, if not yet set
+cfg=.directory~new                        -- everything that is needed for creating the scripts
+cfg~op_sys  =op_sys
+cfg~homeDir =homeDir
+cfg~dateTime=.dateTime~new~string
+call locateOORexx cfg                     -- which ooRexx, where are its directories
+call locatePackages cfg                   -- packages: PATH, library path, CLASSPATH
+call locateJava cfg                       -- Java, if a package needs it
 
-java_home_value =value("JAVA_HOME",,"ENVIRONMENT")  -- get JAVA_HOME environment variable if any
-if java_home_value="" then     -- no JAVA_HOME value, try to get it from Java's System properties
+   -- names of the scripts to create
+if thisName~caselessEquals("setupoorexx.rex") then
 do
-    st=getJavaProperties()
-    if st<>.nil then     -- check for correct bitness and get its java.home property value
-    do
-       if st["sun.arch.data.model"]<>.rexxinfo~architecture then
-       do
-          errMsg="Java bitness ["st["sun.arch.data.model"]"] does not match ooRexx architecture [".rexxinfo~architecture"], cannot set JAVA_HOME"
-          .error~say(errMsg)
-       end
-       else  -- o.k., we use JAVA_HOME from the System property
-       do
-          java_home_value=st["java.home"]
-       end
-    end
+   names=("rxenv", "setenv2rxenv")
+   extension=(op_sys="W")~?(".cmd", ".sh")
 end
-else  -- if JAVA_HOME exists, do not change it
+else
 do
-   java_home_value=""
+   names=("run", "setenv")
+   extension=(op_sys="W")~?(".cmd", "")
 end
 
-say "creating scripts ..."
-do scriptName over ("rxenv", "setenv2rxenv")   -- note: scriptnames are also used for resource names!
-   say "   creating" pp(scriptName) "..."
-   call make_script scriptName, zipHomeDir, op_sys, dt, packageConfigs, java_home_value
+say "creating scripts for the ooRexx in" pp(cfg~rexxDir) "..."
+failed=.false
+do counter i kind over ("run", "setenv")  -- note: also used for the names of the resources!
+   fullName=homeDir || .file~separator || names[i] || extension
+   say "   creating" pp(names[i] || extension) "..."
+   if makeScript(cfg, kind, fullName)=.false then failed=.true
 end
+if failed then exit 1
 say "   .... see" pp('readme.txt') "for more information"
 say "done."
-
-::routine make_script
-  use strict arg scriptName, zipHomeDir, op_sys, dt, packageConfigs, java_home_value
-
-  if op_sys='W' then fullName=zipHomeDir"\"scriptName".cmd"
-                else fullName=zipHomeDir"/"scriptName".sh"
-
-  s=.stream~new(fullName)~~open("replace write")
+exit 0
 
 
-  if op_sys='W' then    -- Windows
+/** Determines the ooRexx to use and where its directories are. Sets the entries
+*   rexxDir (directory with the program rexx), oorexxHome, isPortable, and bin, lib and
+*   include as they get used in the scripts.
+*/
+::routine locateOORexx
+  use strict arg cfg
+  sep     =.file~separator
+  rexxName=(cfg~op_sys="W")~?("rexx.exe", "rexx")
+  ooHome  =(cfg~op_sys="W")~?("%OOREXX_HOME%", "$OOREXX_HOME")
+
+  do candidate over (cfg~homeDir, cfg~homeDir || sep"oorexx")  -- ooRexx zip archive, net-oo-rexx
+     if SysFileExists(candidate || sep"bin"sep || rexxName) then
+     do
+        cfg~oorexxHome=candidate
+        cfg~rexxDir   =candidate || sep"bin"
+        cfg~isPortable=(cfg~op_sys="W") | (candidate~startsWith("/usr/") | candidate="/usr")=.false
+        cfg~bin       =ooHome || sep"bin"
+        cfg~lib       =ooHome || sep"lib"
+        cfg~include   =ooHome || sep"include"
+        return
+     end
+  end
+
+     -- not portable: use the ooRexx that runs this program
+  rexxDir       =.rexxInfo~executable~parentFile~absolutePath
+  cfg~isPortable=.false
+  cfg~rexxDir   =rexxDir
+  if cfg~op_sys="W" then             -- Windows: everything in one directory, "api" below it
   do
-     s~arrayout(.resources~windows_leadin)
-     script_code=.resources~entry("windows_"scriptName)~toString
-     script_code=script_code~changestr("_CMD_RXENV", scriptName)
+     cfg~oorexxHome=rexxDir
+     cfg~bin       =ooHome
+     cfg~lib       =ooHome"\api"
+     cfg~include   =ooHome"\api"
+     return
   end
-  else                  -- Unix
+
+  if filespec("name", rexxDir)="bin" then
   do
-     s~arrayout(.resources~unix_leadin)
-     script_code=.resources~entry("unix_"scriptName)~toString
-     if op_sys="D" then       -- Apple's Darwin
-     do
-        script_code=script_code~changestr("_HERE_LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
-        script_code=script_code~changestr("_HERE_FILLER"         , ".."               )
-     end
-     else
-     do
-        script_code=script_code~changestr("_HERE_LD_LIBRARY_PATH", "LD_LIBRARY_PATH"  )
-        script_code=script_code~changestr("_HERE_FILLER"         , ""                 )
-     end
-
-     script_code=script_code~changestr("_HERE_SCRIPTNAME", fullName)
-     script_code=script_code~changestr("_CMD_RXENV", scriptName".sh")
-
+     cfg~oorexxHome=.file~new(rexxDir)~parentFile~absolutePath   -- e.g. /usr/local
+     cfg~bin       =ooHome"/bin"
   end
-
-  /* ------------------------------------------------------------------------- */
-  /* 20240528: the default layout is that of the portable ooRexx zip archives from Sourceforge:
-            - zipHomeDir    : location of the setup scripts and packages, if present
-            - zipHomeDir/bin: location of the executable (.rexxInfo~executable~parentFile), hence
-                               _REXX_BIN_="/bin" or "\bin"
-            - zipHomeDir/lib: location of the libraries/dlls (.rexxInfo~libraryPath), hence
-                               _REXX_LIBRARY_PATH_=REXX_HOME"/lib" or "\lib"
-
-     If the layout got changed and ooRexx is used from a different location, then
-            - use REXX_HOME as (.rexxInfo~executable~parentFile) and set _REXX_BIN_ to ""
-            - use REXX_LIBRARY_PATH as (.rexxInfo~libraryPath) and set _REXX_BIN_ to ""
-  */
-  dirSep =.rexxInfo~directorySeparator    -- either / (Unix) or \ (Windows)
-
-  tmpHomeOfRexxBin=dirSep || "bin"     -- replaces _REXX_BIN_
-  tmpHomeOfRexxLib=dirSep || "lib"     -- replaces _REXX_LIB_
-  tmpHomeOfRexxInc=dirSep || "include" -- replaces _REXX_INC_
-
-  tmpHomeOfRexx=.rexxInfo~executable~parentFile -- get directory
-  tmpRexx_Home=value("REXX_HOME",,"ENVIRONMENT")   -- get REXX_HOME (Windows) if any
-  if tmpRexx_Home="" then        -- REXX_HOME does not exist, define it in the scripts
-     tmpRexx_home=tmpHomeOfRexx
-
-  tmpPortableOORexx = ""
-
-  if tmpHomeOfRexx~absolutePath=zipHomeDir || dirSep || "bin" then   -- assume portable
+  else
   do
-     if .bDebug=.true then say .line "in portable directory ..."
-     tmpHomeOfRexx=zipHomeDir
-
-     tmpPortableOORexx = (op_sys="W")~?("set","export") "PORTABLE_OOREXX=1" -- environment variable
-     if op_sys<>"W", tmpHomeOfRexx~startsWith("/usr") then
-         tmpPortableOORexx = ""  -- assuming a proper Unix installation, hence not portable
+     cfg~oorexxHome=rexxDir
+     cfg~bin       =ooHome
   end
-  else   -- assume installed ooRexx
+  cfg~include=ooHome"/include"
+  libDir=.rexxInfo~libraryPath~string~strip("T", "/")            -- e.g. /usr/local/lib
+  if libDir~startsWith(cfg~oorexxHome"/") then
+     cfg~lib=ooHome || libDir~substr(cfg~oorexxHome~length+1)
+  else
+     cfg~lib=literal(cfg~op_sys, libDir)
+  return
+
+
+/** Looks for the directories "packages" and "netrexx" and determines what they add to
+*   PATH, to the library path (Unix) or LIB (Windows), and to CLASSPATH. Sets the entries
+*   packagesHome ("" if there are no packages), path, libraryPath, classPath (arrays with
+*   directories as they get used in the scripts) and hasBSF4ooRexx.
+*
+*   Each directory in "packages" is a package:
+*      - its directory "bin" is added to PATH, without "bin" the package itself
+*      - its directory "lib" is added to the library path, on Windows to PATH, because Windows
+*        looks for DLLs there; and with an asterisk to CLASSPATH (jar files)
+*      - "wip" (work in progress) may be filled later, so "bin" and "lib" are always added
+*/
+::routine locatePackages
+  use strict arg cfg
+  sep          =.file~separator
+  isWindows    =(cfg~op_sys="W")
+  path         =.array~new
+  libraryPath  =.array~new
+  classPath    =.array~new
+  pkgDir       =cfg~homeDir || sep"packages"
+
+  cfg~path         =path
+  cfg~libraryPath  =libraryPath
+  cfg~classPath    =classPath
+  cfg~packagesHome =""
+  cfg~hasBSF4ooRexx=.false
+  if SysFileExists(pkgDir)=.false then return      -- no packages directory
+  cfg~packagesHome=pkgDir
+
+  packagesHome=isWindows~?("%PACKAGES_HOME%","$PACKAGES_HOME")
+  portableHome=isWindows~?("%PORTABLE_HOME%","$PORTABLE_HOME")
+  userHome    =isWindows~?("%USERPROFILE%"  ,"$HOME")
+
+  path~append(packagesHome)                        -- PATH starts with packagesHome (for JLF)
+
+  if SysFileExists(cfg~homeDir || sep"netrexx") then
   do
-     if .bDebug=.true then say .line "in INSTALLED directory ..."
-     if op_sys="W" then
+     path~append(portableHome || sep"netrexx"sep"bin")
+     classPath~append(portableHome || sep"netrexx"sep"lib"sep"NetRexxF.jar")  -- "F"ull contains compiler
+  end
+
+  call SysFileTree pkgDir || sep"*", "dirs.", "DO" -- get all packages
+  packages=.array~new
+  do i=1 to dirs.0
+     packages~append(filespec("name", dirs.i))
+  end
+  do name over packages~sortWith(.CaselessComparator~new)
+     fullDir=pkgDir       || sep || name           -- for looking into the package
+     dir    =packagesHome || sep || literal(cfg~op_sys, name)       -- for the scripts
+     isWip  =(name="wip")
+
+     if isWip | SysFileExists(fullDir || sep"bin") then path~append(dir || sep"bin")
+                                                   else path~append(dir)
+
+     if isWip | SysFileExists(fullDir || sep"lib") then
      do
-        if .bDebug=.true then say .line "in INSTALLED directory on WINDOWS ..."
-        tmpHomeOfRexxBin=""               -- replaces _REXX_BIN_
-        tmpHomeOfRexxLib=""               -- replaces _REXX_LIB_
-        tmpHomeOfRexxInc=dirSep || "api"  -- replaces _REXX_INC_
+        libraryPath~append(dir || sep"lib")
+        if isWindows then path~append(dir || sep"lib")
+        classPath~append(dir || sep"lib"sep"*")    -- jar files are in the same directory
      end
-     else -- Unix
+
+     if name="bsf4oorexx" then
      do
+        cfg~hasBSF4ooRexx=.true
+        classPath~append(".")
+        classPath~append(userHome || sep"BSF4ooRexx"sep"lib"sep"*")
      end
   end
-  /* ------------------------------------------------------------------------- */
+  return
 
 
-  script_code=script_code~changestr("_HERE_DATETIME"     , dt)               -
-                         ~changestr("_HERE_REXX_HOME"    , tmpRexx_home    ) -
-                         ~changestr("_HERE_OOREXX_HOME"  , tmpHomeOfRexx   ) -
-                         ~changestr("_REXX_BIN_"         , tmpHomeOfRexxBin) -
-                         ~changestr("_REXX_LIB_"         , tmpHomeOfRexxLib) -
-                         ~changestr("_REXX_INC_"         , tmpHomeOfRexxInc)
+/** Uses <code>JavaInfo4BSF4RexxInstallation.class</code> from BSF4ooRexx to find out about
+*   Java. Sets the entries javaHome ("" if it is not known, if JAVA_HOME is set already, or
+*   if Java has another bitness than ooRexx) and javaVersion ("" if not known).
+*/
+::routine locateJava
+  use strict arg cfg
+  cfg~javaHome   =""
+  cfg~javaVersion=""
+  if cfg~packagesHome="" then return
 
+  call SysFileTree cfg~packagesHome || .file~separator"JavaInfo4BSF4RexxInstallation.class", "file.", "FOS"
+  if file.0=0 then return                          -- no BSF4ooRexx, nobody needs to know
+  classDir=.file~new(file.1)~parentFile~absolutePath
 
-  script_code=script_code~changestr("_HERE_PORTABLE_OOREXX", tmpPortableOORexx)
+  javaHome=value("JAVA_HOME",,"ENVIRONMENT")~strip~strip("B", '"')
+  if javaHome="" then java="java"                  -- use the one on the PATH
+                 else java=javaHome~strip("T", .file~separator) || .file~separator"bin".file~separator"java"
 
-  tmpPackagesHome=packageConfigs~packages_home
-  if tmpPackagesHome<>"" then
-     tmpPackagesHome=(op_sys="W")~?("set","export") "PACKAGES_HOME="packageConfigs~packages_home
+  trace off                                        -- do not show the command, if it fails
+  signal on syntax                                 -- java cannot be run at all
+  lines =.array~new
+  errors=.array~new
+  address system quoteArg(cfg~op_sys, java) "-cp" quoteArg(cfg~op_sys, classDir) "JavaInfo4BSF4RexxInstallation" -
+     with output using (lines) error using (errors)
+  if rc<>0 then signal syntax
 
-  script_code=script_code~changeStr("_HERE_PACKAGES_HOME_"     , tmpPackagesHome)             -
-                         ~changeStr("_HERE_PACKAGES_PATH_"     , packageConfigs~path)         -
-                         ~changeStr("_HERE_PACKAGES_LIB_"      , packageConfigs~library_path)
+  st=.stringTable~new                              -- Java system properties, name=[value]
+  do line over lines
+     parse var line name '=[' content
+     st[name]=content~strip("T", "]")
+  end
+  if .bDebug=.true then .error~say(.context~name":" "java="pp(java) "java.home="pp(st["java.home"]))
 
-  tmpCP=packageConfigs~classpath -- note this value has the trailing pathSeparator set
-  if tmpCP<>"" then  -- bsf4oorexx present, need to set CLASSPATH
+  if st["sun.arch.data.model"]<>.rexxInfo~architecture then
   do
-     if op_sys="W" then
-        tmpCP="set CLASSPATH="tmpCP
-     else
-        tmpCP="export CLASSPATH="tmpCP
-
-     if value("CLASSPATH",,"ENVIRONMENT")<>"" then -- CLASSPATH set, we should honor it
-     do
-        if op_sys="W" then
-           tmpCP=tmpCP"%CLASSPATH%"
-        else
-           tmpCP=tmpCP"$CLASSPATH"
-     end
-     if scriptName="setenv2rxenv" then
-     do
-        tmpCP=tmpCP .rexxInfo~endOfLine || "echo CLASSPATH="
-        if op_sys="W" then tmpCP=tmpCP"%CLASSPATH%"
-                      else tmpCP=tmpCP"$CLASSPATH"
-     end
-
-     -- oorexxshell defined explicitly UTF-8 (which since has become the default encoding of Java),
-     -- set BSF4Rexx_JavaStartupOptions accordingly such that earlier Java versions behave the same
-     needle        ="BSF4Rexx_JavaStartupOptions"
-     needleValue   ="-Dsun.jnu.encoding=UTF-8 -Dfile.encoding=UTF-8"
-     envNeedleValue=value(needle,,"ENVIRONMENT")  -- if exists, get it
-
-     if envNeedle<>"" then -- honor existing BSF4Rexx_JavaStartupOptions
-        needleValue=getJavaStartupOptions(envNeedleValue, needleValue)
-
-         -- :: Set default encoding to UTF-8 for command line, environment variables and text file contents
-         -- set BSF4Rexx_JavaStartupOptions=-Dsun.jnu.encoding=UTF-8 -Dfile.encoding=UTF-8
-     -- on Unix value must be under double-quotes
-     if op_sys="W" then tmpNeedle="set" needle"="needleValue
-                   else tmpNeedle=needle'="'needleValue'"' -- on Unix value must be put under double-quotes
-
-     if op_sys<>"W" then  -- Unix
-        tmpNeedle="export" tmpNeedle
-
-      -- add newline and BSF4Rexx_JavaStartupOptions
-     tmpCP=tmpCP .rexxInfo~endOfLine || tmpNeedle
-
-     if scriptName="setenv2rxenv" then
-     do
-        tmpCP=tmpCP .rexxInfo~endOfLine || "echo BSF4Rexx_JavaStartupOptions="
-        if op_sys="W" then tmpCP=tmpCP"%BSF4Rexx_JavaStartupOptions%"
-                      else tmpCP=tmpCP"$BSF4Rexx_JavaStartupOptions"
-     end
+     .error~say("Java bitness" pp(st["sun.arch.data.model"]) "does not match ooRexx architecture" -
+                pp(.rexxInfo~architecture)", cannot set JAVA_HOME")
+     return
   end
+  if javaHome="" then cfg~javaHome=st["java.home"]
+  if st["java.vm.specification.version"]<>.nil then cfg~javaVersion=st["java.vm.specification.version"]
+  return
 
-  script_code=script_code~changeStr("_HERE_PACKAGES_CLASSPATH_" , tmpCP)
+syntax:
+  .error~say("Java could not be run with" pp(java)", please check JAVA_HOME and PATH")
+  return
 
-   -- set JAVA_HOME
-  if java_home_value<>"" then    -- Unix, we need to export
+
+/** Creates one script from its resource, returns .false if it could not be written. */
+::routine makeScript
+  use strict arg cfg, kind, fullName
+  op_sys   =cfg~op_sys
+  isWindows=(op_sys="W")
+  isSetenv =(kind="setenv")
+  system   =isWindows~?("windows", "unix")
+  pathSep  =.file~pathSeparator
+
+     -- entries for PATH etc.: each one is followed by a separator
+  path=listOf(cfg~path, pathSep)
+  lib =listOf(cfg~libraryPath, pathSep)
+
+     -- lines that are only needed with a portable ooRexx or with packages
+  portable=""
+  if cfg~isPortable then portable=assign(op_sys, "PORTABLE_OOREXX", "1")
+  packages=""
+  if cfg~packagesHome<>"" then packages=assign(op_sys, "PACKAGES_HOME", literal(op_sys, cfg~packagesHome))
+
+  s=.stream~new(fullName)
+  if s~open("write replace")<>"READY:" then
   do
-     if op_sys="W" then java_home_value="set JAVA_HOME="java_home_value
-                   else java_home_value="export JAVA_HOME="java_home_value
+     .error~say("could not write" pp(fullName))
+     return .false
   end
-     -- java_home_value will be the empty string, if JAVA_HOME is already defined in the environment
-  script_code=script_code~changeStr("_HERE_JAVA_HOME_", java_home_value)
 
-   -- reduce multiple empty lines
-  eol=.rexxInfo~endOfLine
-  eol2=eol~copies(2)
-  eol3=eol~copies(3)
-  script_code=script_code~changeStr(eol3,eol2)
+  eol =.rexxInfo~endOfLine
+  code=.resources~entry(system"_leadin")~toString("L", eol) || eol || -
+       .resources~entry(system"_"kind)~toString("L", eol)
 
-  s~~lineout(script_code)~~close
-  if op_sys<>"W" then      -- Unix: change mode accoringly
-     address system "chmod 775" fullName
-  exit
+  code=code~changeStr("_HERE_DATETIME_"       , cfg~dateTime)                         -
+           ~changeStr("_HERE_SCRIPTNAME_"     , filespec("name", fullName))           -
+           ~changeStr("_HERE_BIN_"            , cfg~bin)                              -
+           ~changeStr("_HERE_LIB_"            , cfg~lib)                              -
+           ~changeStr("_HERE_INCLUDE_"        , cfg~include)                          -
+           ~changeStr("_HERE_PACKAGES_PATH_"  , path)                                 -
+           ~changeStr("_HERE_PACKAGES_LIB_"   , lib)                                  -
+           ~changeStr("_HERE_PORTABLE_OOREXX_", portable)                             -
+           ~changeStr("_HERE_PACKAGES_HOME_"  , packages)                             -
+           ~changeStr("_HERE_JAVA_"           , javaLines(cfg, isSetenv))             -
+           ~changeStr("_HERE_LIBRARY_PATH_"   , (op_sys="D")~?("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")) -
+           ~changeStr("_HERE_REXX_HOME_"      , literal(op_sys, rexxHome(cfg)))       -
+           ~changeStr("_HERE_OOREXX_HOME_"    , literal(op_sys, cfg~oorexxHome))      -
+           ~changeStr("_HERE_PORTABLE_HOME_"  , literal(op_sys, cfg~homeDir))
 
--- do not add Java startup options if already present
-getJavaStartupOptions: Procedure
-  use strict arg envNeedleValue, needleValue
-
-  arr=needleValue~makeArray(" ")    -- split at blank
-  do val over arr
-     if envNeedleValue~wordPos(val)>0 then iterate -- skip, already defined
-     envNeedleValue=val envNeedleValue -- prepend to existing value
+  do while code~pos(eol~copies(3))>0               -- reduce multiple empty lines
+     code=code~changeStr(eol~copies(3), eol~copies(2))
   end
-  return envNeedleValue~strip -- return value to use
+  if isWindows then code=toConsole(code)
+  s~charOut(code || eol)
+  s~close
+  if isWindows=.false then                         -- Unix: make it executable
+     address system "chmod 775" quoteArg(op_sys, fullName)
+  return .true
 
 
-::routine quote      -- quote argument
-  return '"' || arg(1) || '"'
+/** The value for REXX_HOME: a portable ooRexx always sets its own, otherwise a REXX_HOME that
+*   exists already (e.g. from the installation on Windows) is kept.
+*/
+::routine rexxHome
+  use strict arg cfg
+  if cfg~isPortable=.false then
+  do
+     existing=value("REXX_HOME",,"ENVIRONMENT")
+     if existing<>"" then return existing
+  end
+  return cfg~rexxDir
+
+
+/** Returns the lines for CLASSPATH, JAVA_HOME and BSF4ooRexx, "" if no package needs Java. */
+::routine javaLines
+  use strict arg cfg, isSetenv
+  if cfg~classPath~items=0 then return ""
+  op_sys   =cfg~op_sys
+  isWindows=(op_sys="W")
+  lines    =.array~new
+  names    =.array~new                             -- variables that "setenv" shows
+
+  if cfg~javaHome<>"" then
+  do
+     lines~append("_HERE_REM_ a JAVA_HOME that is set already counts")
+     lines~append(assignDefault(op_sys, "JAVA_HOME", literal(op_sys, cfg~javaHome)))
+     names~append("JAVA_HOME")
+  end
+
+  entries=cfg~classPath~makeString("L", .file~pathSeparator)
+  if isWindows then lines~append(assign(op_sys, "CLASSPATH", entries";%CLASSPATH%"))
+               else lines~append(assign(op_sys, "CLASSPATH", entries"${CLASSPATH:+:$CLASSPATH}"))
+  names~append("CLASSPATH")
+
+     -- UTF-8 has become the default encoding of Java, let earlier versions behave the same
+  options="-Dsun.jnu.encoding=UTF-8 -Dfile.encoding=UTF-8"
+  if cfg~javaVersion<>"", cfg~javaVersion>=24 then -- no warnings about native access
+     options=options "--enable-native-access=ALL-UNNAMED"
+  existing=value("BSF4Rexx_JavaStartupOptions",,"ENVIRONMENT")
+  do option over options~makeArray(" ")
+     if existing~wordPos(option)=0 then existing=option existing    -- honor existing options
+  end
+  lines~append(assign(op_sys, "BSF4Rexx_JavaStartupOptions", literal(op_sys, existing~strip)))
+  names~append("BSF4Rexx_JavaStartupOptions")
+
+  if cfg~hasBSF4ooRexx then
+  do
+     lines~append("_HERE_REM_ default to quiet, if not set already")
+     lines~append(assignDefault(op_sys, "BSF4Rexx_quiet", "1"))
+     names~append("BSF4Rexx_quiet")
+  end
+
+  if isSetenv then do name over names
+     lines~append(show(op_sys, name))
+  end
+  return lines~makeString("L", .rexxInfo~endOfLine)~changeStr("_HERE_REM_", isWindows~?("@rem", "#"))
+
+
+/** Returns the entries of an array, each one followed by the separator. */
+::routine listOf
+  use strict arg entries, separator
+  if entries~items=0 then return ""
+  return entries~makeString("L", separator) || separator
+
+/** Returns the line that sets an environment variable. Everything is quoted: this allows for
+*   blanks, "&", etc. The value may refer to other environment variables.
+*/
+::routine assign
+  use strict arg op_sys, name, content
+  if op_sys="W" then return 'set "'name'='content'"'
+  return 'export' name'="'content'"'
+
+/** Returns the line that sets an environment variable, unless it is set already. */
+::routine assignDefault
+  use strict arg op_sys, name, content
+  if op_sys="W" then return 'if not defined' name 'set "'name'='content'"'
+  return 'export' name'="${'name':-'content'}"'
+
+/** Returns the line that shows an environment variable. */
+::routine show
+  use strict arg op_sys, name
+  if op_sys="W" then return 'set' name             -- shows name=value
+  return 'echo "'name'=$'name'"'
+
+/** Text that must arrive unchanged within double quotes: escape characters with a meaning. */
+::routine literal
+  use strict arg op_sys, text
+  text=text~string
+  if op_sys="W" then return text~changeStr("%", "%%")
+  return text~changeStr("\", "\\")~changeStr('"', '\"')~changeStr("$", "\$")~changeStr("`", "\`")
+
+/** Quotes an argument for a command. */
+::routine quoteArg
+  use strict arg op_sys, text
+  if op_sys="W" then return '"' || text || '"'
+  return '"' || literal(op_sys, text) || '"'
+
+/** Windows: cmd.exe reads a script with the code page of the console, which is not the one that
+*   ooRexx uses for file names. Without translation umlauts etc. in directories do not work.
+*/
+::routine toConsole
+  use strict arg text
+  if text~verify(xrange("00"x, "7F"x))=0 then return text          -- only ASCII
+  if SysToUnicode(text, "ACP", , "wide.")<>0 then return text
+  if SysFromUnicode(wide.!text, "OEMCP", , , "oem.")<>0 then return text
+  return oem.!text
 
 ::routine pp         -- "pretty print": enclose in square brackets
   return '[' || arg(1) || ']'
 
 
-/** Check for the existence of a "packages" subdirectory hinting at oorexxshell
-*   and other packages (bsf4oorexx, dbus4oorexx) being present. If so create PATH,
-*   LD_LIBRARY_PATH or DYLD_LIBRARY_PATH paths to be added to the respective
-*   environment settings, returning a directory with the entries CLASSPATH, PATH and
-*   LIBRARY_PATH.
-*   If a subdirectory "packages" is not present, then returns a directory with
-*   CLASSPATH, PATH and LIBRARY_PATH being set to an empty string.
-*
-*   @return a directory with the entries CLASSPATH, PATH and LIBRARY_PATH set accordingly
-*
-*/
-::routine getPackagesConfigs
-   use strict arg op_sys, zipHomeDir -- portable directory
+/* ============================================================================ */
 
-   dirSep =.rexxInfo~directorySeparator   -- either / (Unix) or \ (Windows)
-   pathSep=.rexxInfo~pathSeparator        -- either : (Unix) or ; (Windows)
-
-      -- default to empty strings
-   resDir=.directory~of( ("CLASSPATH",""), ("PATH",""), ("LIBRARY_PATH",""), ("PACKAGES_HOME","") )
-
-   pkgDir=zipHomeDir || dirSep"packages"
-
-   if \sysfileexists(pkgDir) then   -- no packages directory
-      return resDir
-
-      -- o.k. "packages" exists, check and add
-   resDir~packages_home=pkgDir
-
-   logPkgDir=(op_sys="W")~?("%PACKAGES_HOME%","$PACKAGES_HOME")
-   tmpPath=logPkgDir
-
-   tmpLib =""        -- populate on Unix
-   tmpCP=""          -- CLASSPATH (bsf4oorexx)
-
-   tmpBinSubdir=dirSep || "bin"
-   tmpLibSubdir=dirSep || "lib"
-   tmpAsterisk =dirSep || "*"
-
-   if sysFileExists(pkgDir || dirSep || "dbus4oorexx") then   -- dbus4oorexx
-   do
-      dbusDir=logPkgDir || dirSep || "dbus4oorexx"
-      tmpPath=tmpPath || pathSep || dbusDir || tmpBinSubdir    -- add to PATH
-      if op_sys="W" then   -- Windows
-         tmpPath=tmpPath || pathSep || dbusDir || tmpLibSubdir
-      else  -- Unix
-         tmpLib =dbusDir || tmpLibSubdir -- add to LIBRARY_PATH
-   end
-
-   if sysFileExists(pkgDir || dirSep || "bsf4oorexx") then   -- dbus4oorexx
-   do
-      b4rDir=logPkgDir || dirSep || "bsf4oorexx"
-      tmpPath=tmpPath || pathSep || b4rDir  || tmpBinSubdir   -- add to PATH
-
-      if op_sys="W" then   -- Windows
-         tmpPath=tmpPath || pathSep || b4rDir || tmpLibSubdir
-      else  -- Unix
-      do
-         tmpLib =dbusDir || tmpLibSubdir -- add to LIBRARY_PATH
-
-         if tmpLib<>"" then tmpLib=tmpLib || pathSep
-         tmpLib=tmpLib || b4rDir || tmpLibSubdir -- add to LIBRARY_PATH
-      end
-
-      -- we place the jar/zip files in the same subdirectory as the so/dylibs
-      tmpCP=b4rDir || tmpLibSubdir || tmpAsterisk || pathSep || '.' || pathSep -- || dirSep
-      if op_sys="W" then tmpCP=tmpCP || "%USERPROFILE%\BSF4ooRexx\lib"
-                    else tmpCP=tmpCP || "$HOME/BSF4ooRexx/lib"
-      tmpCP=tmpCP || tmpAsterisk
-   end
-
-   -- supply path separator if a value present
-   if tmpPath<>"" then tmpPath=tmpPath || pathSep
-   if tmpLib<>""  then tmpLib =tmpLib  || pathSep
-   if tmpCP <>""  then tmpCP  =tmpCP   || pathSep
-
-   if .bdebug=.true then
-   do
-      say
-      thisName=.context~name
-      say .line "("thisName"):" "tmpPath="pp(tmpPath)
-      say .line "("thisName"):" "tmpLib ="pp(tmpLib)
-      say .line "("thisName"):" "tmpCP  ="pp(tmpCP)
-      say
-   end
-
-   resDir~path        =tmpPath
-   resDir~library_path=tmpLib
-   resDir~classpath   =tmpCP
-   return resDir
-
-
-/** Tries to use BSF4ooRexx' <code>JavaInfo4BSF4RexxInstallation.class</cdoe>
-*   from packages/bsf4oorexx/bin/utilities
-*   to get to Java's System properties in case JAVA_HOME is not set, but the Java
-*   executable is available via PATH.
-*
-*  @return returns a StringTable with all Java System properties or <code>.nil</code>
-*          if Java could not be queried
-*/
-::routine getJavaProperties
-   signal on syntax
-   call sysFileTree "JavaInfo4BSF4RexxInstallation.class", "file.", "FOS"
-   if file.0=0 then
-   do
-      errMsg="line #" .line": getJavaProperties(): cannot find 'JavaInfo4BSF4RexxInstallation.class' to query for JAVA_HOME"
-      .error~say(errMsg)
-      return .nil
-   end
-
-   -- get location, remove trailing slash
-   location=filespec('location',file.1)~strip('Trailing', .rexxInfo~directorySeparator)
-   -- get all Java properties and additional (BSF4ooRexx related) properties
-   cmd='java -cp "'location'" JavaInfo4BSF4RexxInstallation'
-   arr=.array~new             -- array to receive stdout lines
-   address system cmd with output using (arr)
-   if rc<>0 then     -- not successful, report error
-      signal syntax
-
-   st=.stringTable~new        -- StringTable to receive all queried properties
-   do line over arr           -- parse all properties, store them
-      parse var line key '=[' value
-      value=value~strip('trailing',"]")
-      st[key]=value
-   end
-   return st
-
-syntax:     -- whatever has happened, we cannot supply the desired information
-   errMsg="line #" .line": getJavaProperties(): error while attempting to run 'java' occurred, cannot set JAVA_HOME"
-   .error~say(errMsg)
-   return .nil
-
-
-
-/* --
--- remove duplicate entries from paths
-::routine cleanPath
-   use strict arg op_sys, path
-
-if .bdebug=.true then say "***" .line "(".context~name"): received path=["path"]" "***"
-   srcPath=path~makeArray((op_sys="W")~?(";",":")) -- turn path into array
-   tgtPath=.array~new
-   set=.set~new      -- used to see whether we saw that path already
-   do counter c1 p over srcPath
-      if set~hasIndex(p) | set~hasIndex(propCase(op_sys,p)) then
-      do
-         say "... skipping duplicate path #" c1~right(2)": ["p"]"
-         iterate
-      end
-      tgtPath~append(p)
-      set~~put(p)~~put(propCase(op_sys,p))
-   end
-
-   resStr=tgtPath~makeString('L', (op_sys="W")~?(";",":"))
-if .bdebug=.true then say .line "(".context~name"): received path =["path"]"
-if .bdebug=.true then say .line "(".context~name"): returning path=["resStr"]"
-   return resStr
-
-propCase: procedure
-   use strict arg op_sys, name
-   if op_sys="W" then return name~upper
-   return name
--- */
-
-
-
-::RESOURCE windows_rxenv
-@echo off
-@rem created: _HERE_DATETIME
-@rem purpose: run programs and have them use ooRexx from %OOREXX_HOME%'s _REXX_BIN_ folder
-@rem example: _CMD_RXENV rexx somePgm.rex someargs
+::RESOURCE windows_run
+@rem created: _HERE_DATETIME_
+@rem purpose: run a program such that ooRexx from "%OOREXX_HOME%" gets used
+@rem example: _HERE_SCRIPTNAME_ rexx somePgm.rex someargs
 setlocal
-set REXX_HOME=_HERE_REXX_HOME
-set OOREXX_HOME=_HERE_OOREXX_HOME
-_HERE_PORTABLE_OOREXX
+set "REXX_HOME=_HERE_REXX_HOME_"
+set "OOREXX_HOME=_HERE_OOREXX_HOME_"
+_HERE_PORTABLE_OOREXX_
+set "PORTABLE_HOME=_HERE_PORTABLE_HOME_"
 _HERE_PACKAGES_HOME_
-set PATH=%OOREXX_HOME%_REXX_BIN_;_HERE_PACKAGES_PATH_%PATH%
-set LIB=%OOREXX_HOME%_REXX_LIB_;_HERE_PACKAGES_LIB_%LIB%
-set INCLUDE=%OOREXX_HOME%_REXX_INC_;%INCLUDE%
-_HERE_JAVA_HOME_
-_HERE_PACKAGES_CLASSPATH_
 
-rem %0 is this script, %1 the program to run, %2 the first argument for it, ...
-%1 %2 %3 %4 %5 %6 %7 %8 %9
-endlocal
+_HERE_JAVA_
+
+set "PATH=_HERE_BIN_;_HERE_PACKAGES_PATH_%PATH%"
+set "LIB=_HERE_LIB_;_HERE_PACKAGES_LIB_%LIB%"
+set "INCLUDE=_HERE_INCLUDE_;%INCLUDE%"
+
+@rem all arguments, unchanged: the program to run, followed by its arguments
+%*
+@rem return its return code
+exit /b %errorlevel%
 ::END
 
-::RESOURCE windows_setenv2rxenv
-@echo off
-@rem created: _HERE_DATETIME
-@rem purpose: set environment to use ooRexx from %OOREXX_HOME%'s _REXX_BIN_ directory
+::RESOURCE windows_setenv
+@rem created: _HERE_DATETIME_
+@rem purpose: set the environment such that ooRexx from "%OOREXX_HOME%" gets used
 
 echo %~nx0: setting environment variables REXX_HOME, OOREXX_HOME, PATH, INCLUDE, LIB
-set  REXX_HOME=_HERE_REXX_HOME
-echo REXX_HOME=%REXX_HOME%
-
-set  OOREXX_HOME=_HERE_OOREXX_HOME
-echo OOREXX_HOME=%OOREXX_HOME%
-
-_HERE_PORTABLE_OOREXX
+set "REXX_HOME=_HERE_REXX_HOME_"
+set REXX_HOME
+set "OOREXX_HOME=_HERE_OOREXX_HOME_"
+set OOREXX_HOME
+_HERE_PORTABLE_OOREXX_
+set "PORTABLE_HOME=_HERE_PORTABLE_HOME_"
 _HERE_PACKAGES_HOME_
 
-_HERE_JAVA_HOME_
-_HERE_PACKAGES_CLASSPATH_
+_HERE_JAVA_
 
-set  PATH=%OOREXX_HOME%_REXX_BIN_;_HERE_PACKAGES_PATH_%PATH%
-echo PATH .. now points first to "%%OOREXX_HOME%%_REXX_BIN_"
+set "PATH=_HERE_BIN_;_HERE_PACKAGES_PATH_%PATH%"
+echo PATH .. now points first to "%OOREXX_HOME%"
 
-set  INCLUDE=%OOREXX_HOME%_REXX_INC_;%INCLUDE%
-echo INCLUDE now points first to "%%OOREXX_HOME%%_REXX_INC_"
+set "INCLUDE=_HERE_INCLUDE_;%INCLUDE%"
+echo INCLUDE now points first to "%OOREXX_HOME%"
 
-set  LIB=%OOREXX_HOME%_REXX_LIB_;_HERE_PACKAGES_LIB_%LIB%
-echo LIB ... now points first to "%%OOREXX_HOME%%_REXX_LIB_"
+set "LIB=_HERE_LIB_;_HERE_PACKAGES_LIB_%LIB%"
+echo LIB ... now points first to "%OOREXX_HOME%"
 
 echo done.
-
 ::END
 
-::RESOURCE unix_rxenv
-# created: _HERE_DATETIME
-# purpose: run programs and have them use ooRexx from %OOREXX_HOME%'s _REXX_BIN_ directory
-# example: _CMD_RXENV rexx somePgm.rex someargs
-export REXX_HOME=_HERE_REXX_HOME
-export OOREXX_HOME=_HERE_OOREXX_HOME
-_HERE_PORTABLE_OOREXX
+::RESOURCE unix_run
+# created: _HERE_DATETIME_
+# purpose: run a program such that ooRexx from "$OOREXX_HOME" gets used
+# example: _HERE_SCRIPTNAME_ rexx somePgm.rex someargs
+export REXX_HOME="_HERE_REXX_HOME_"
+export OOREXX_HOME="_HERE_OOREXX_HOME_"
+_HERE_PORTABLE_OOREXX_
+export PORTABLE_HOME="_HERE_PORTABLE_HOME_"
 _HERE_PACKAGES_HOME_
-_HERE_JAVA_HOME_
-_HERE_PACKAGES_CLASSPATH_
-export PATH=$OOREXX_HOME_REXX_BIN_:_HERE_PACKAGES_PATH_$PATH
-export PREPEND_LIBRARY_PATH=$OOREXX_HOME_REXX_LIB_:_HERE_PACKAGES_LIB_$_HERE_LD_LIBRARY_PATH
-export _HERE_LD_LIBRARY_PATH=$PREPEND_LIBRARY_PATH
-export CPATH=$OOREXX_HOME_REXX_INC_:$CPATH
 
-# Unix allows to prefix environment variables for the command
-# $0 is this script, $1 the program to run, $2 the first argument for it, ...
-_HERE_LD_LIBRARY_PATH="$_HERE_LD_LIBRARY_PATH" $1 $2 $3 $4 $5 $6 $7 $8 $9
+_HERE_JAVA_
+
+export PATH="_HERE_BIN_:_HERE_PACKAGES_PATH_$PATH"
+export CPATH="_HERE_INCLUDE_${CPATH:+:$CPATH}"
+export PREPEND_LIBRARY_PATH="_HERE_LIB_:_HERE_PACKAGES_LIB__HERE_PACKAGES_PATH__HERE_BIN_${_HERE_LIBRARY_PATH_:+:$_HERE_LIBRARY_PATH_}"
+export _HERE_LIBRARY_PATH_="$PREPEND_LIBRARY_PATH"
+
+# all arguments, unchanged: the program to run, followed by its arguments
+"$@"
 ::END
 
-::RESOURCE unix_setenv2rxenv
-# created: _HERE_DATETIME
-# purpose: set and export environment to use ooRexx from %OOREXX_HOME%'s _REXX_BIN_ directory
-# example: source _HERE_SCRIPTNAME
+::RESOURCE unix_setenv
+# created: _HERE_DATETIME_
+# purpose: set the environment such that ooRexx from "$OOREXX_HOME" gets used
+# example: source ./_HERE_SCRIPTNAME_
 
-echo $0: setting environment variables REXX_HOME, OOREXX_HOME, PATH, CPATH , _HERE_LD_LIBRARY_PATH
-export REXX_HOME=_HERE_REXX_HOME
-echo REXX_HOME=$REXX_HOME
-
-export OOREXX_HOME=_HERE_OOREXX_HOME
-echo OOREXX_HOME=$OOREXX_HOME
-
-_HERE_PORTABLE_OOREXX
+echo "_HERE_SCRIPTNAME_: setting environment variables REXX_HOME, OOREXX_HOME, PATH, CPATH, _HERE_LIBRARY_PATH_"
+export REXX_HOME="_HERE_REXX_HOME_"
+echo "REXX_HOME=$REXX_HOME"
+export OOREXX_HOME="_HERE_OOREXX_HOME_"
+echo "OOREXX_HOME=$OOREXX_HOME"
+_HERE_PORTABLE_OOREXX_
+export PORTABLE_HOME="_HERE_PORTABLE_HOME_"
 _HERE_PACKAGES_HOME_
-_HERE_JAVA_HOME_
-_HERE_PACKAGES_CLASSPATH_
 
-export PATH=$OOREXX_HOME_REXX_BIN_:_HERE_PACKAGES_PATH_$PATH
-echo PATH _HERE_FILLER.......... now points first to "\$OOREXX_HOME_REXX_BIN_"
+_HERE_JAVA_
 
-export CPATH=$OOREXX_HOME_REXX_INC_:$CPATH
-echo CPATH _HERE_FILLER......... now points first to "\$OOREXX_HOME_REXX_INC_"
+export PATH="_HERE_BIN_:_HERE_PACKAGES_PATH_$PATH"
+echo "PATH now points first to \"_HERE_BIN_\""
 
-# on Apple important to allow assigning to DYLD_LIBRARY_PATH in a new shell
-# (DYLD_LIBRARY_PATH may be deleted in a new shell due to Apple's SID)
-export PREPEND_LIBRARY_PATH=$OOREXX_HOME_REXX_LIB_:_HERE_PACKAGES_LIB_$_HERE_LD_LIBRARY_PATH
-export _HERE_LD_LIBRARY_PATH=$PREPEND_LIBRARY_PATH
-echo _HERE_LD_LIBRARY_PATH now points first to "\$OOREXX_HOME_REXX_LIB_"
+export CPATH="_HERE_INCLUDE_${CPATH:+:$CPATH}"
+echo "CPATH now points first to \"_HERE_INCLUDE_\""
 
-echo done.
+# PREPEND_LIBRARY_PATH: Apple may delete DYLD_LIBRARY_PATH in a new shell (due to SIP), then
+# it can be assigned again
+export PREPEND_LIBRARY_PATH="_HERE_LIB_:_HERE_PACKAGES_LIB__HERE_PACKAGES_PATH__HERE_BIN_${_HERE_LIBRARY_PATH_:+:$_HERE_LIBRARY_PATH_}"
+export _HERE_LIBRARY_PATH_="$PREPEND_LIBRARY_PATH"
+echo "_HERE_LIBRARY_PATH_ now points first to \"_HERE_LIB_\""
 
+echo "done."
 ::END
 
 
 ::RESOURCE windows_leadin     -- CPL license
+@echo off
 @rem ----------------------------------------------------------------------------
 @rem
-@rem Copyright (c) 2021-2024 Rexx Language Association. All rights reserved.
+@rem Copyright (c) 2021-2026 Rexx Language Association. All rights reserved.
 @rem
 @rem This program and the accompanying materials are made available under
 @rem the terms of the Common Public License v1.0 which accompanies this
 @rem distribution. A copy is also available at the following address:
-@rem https://www.oorexx.org/license.html                         */
+@rem https://www.oorexx.org/license.html
 @rem
 @rem Redistribution and use in source and binary forms, with or
 @rem without modification, are permitted provided that the following
@@ -656,12 +686,12 @@ echo done.
 #!/bin/sh
 # ----------------------------------------------------------------------------
 #
-# Copyright (c) 2021-2024 Rexx Language Association. All rights reserved.
+# Copyright (c) 2021-2026 Rexx Language Association. All rights reserved.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Common Public License v1.0 which accompanies this
 # distribution. A copy is also available at the following address:
-# https://www.oorexx.org/license.html                         */
+# https://www.oorexx.org/license.html
 #
 # Redistribution and use in source and binary forms, with or
 # without modification, are permitted provided that the following
