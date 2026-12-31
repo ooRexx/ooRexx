@@ -286,8 +286,6 @@ int InterpreterInstance::attachThread(RexxThreadContext *&attachedContext)
     }
 
     // we need to get a new activity set up for this particular thread
-    // NB: The activity manager handles the special case of an activity
-    // on the dispatch queue.
     activityCreated = true;
     Activity *activity = ActivityManager::attachThread();
 
@@ -487,7 +485,7 @@ Activity* InterpreterInstance::enterOnCurrentThread(bool &newActivity)
     // method waiting for a guard, would then leave it locked (bug #1650).
     if (!newActivity)
     {
-        activity->requestApiAccess();
+        activity->requestAccess();
     }
     // return the activity for use
     return activity;
@@ -607,8 +605,8 @@ bool InterpreterInstance::terminate()
         Interpreter::terminateInterpreterInstance(this);
 
         // ok, deactivate this again...this will return the activity because the terminating
-        // flag is on. Don't nudge the dispatch queue yet
-        current->exitCurrentThread(false);
+        // flag is on.
+        current->exitCurrentThread();
     }
     // do the release in a catch block to ensure we really release this
     catch (NativeActivation *)
@@ -617,8 +615,8 @@ bool InterpreterInstance::terminate()
         Interpreter::terminateInterpreterInstance(this);
 
         // ok, deactivate this again...this will return the activity because the terminating
-        // flag is on. Don't nudge the dispatch queue yet
-        current->exitCurrentThread(false);
+        // flag is on.
+        current->exitCurrentThread();
 
     }
 
@@ -656,17 +654,6 @@ bool InterpreterInstance::terminate()
     if (root != OREF_NULL)
     {
         ActivityManager::returnRootActivity(root);
-    }
-
-    // the kernel lock was released by exitCurrentThread() above, also when a
-    // new activity was created for the termination (enterOnCurrentThread()
-    // does not lock it twice any more, bug #1650), so just nudge the dispatch
-    // queue. Nudging the queue requires the dispatch lock. This used to be
-    // done without it, which is an unguarded access to the dispatch queue.
-    // See bug #2072.
-    {
-        DispatchSection lock;
-        ActivityManager::dispatchNext(lock);
     }
 
     // NOTE: the interpreter controller was told we are gone above, while this

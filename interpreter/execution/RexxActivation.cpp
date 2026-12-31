@@ -680,26 +680,7 @@ RexxObject* RexxActivation::run(RexxObject *_receiver, RexxString *name, RexxObj
                 if (++instructionCount > yieldInstructions)
                 {
                     instructionCount = 0;   // reset the instruction counter even if we didn't yield.
-                    // Another thread may have asked us to give up control. Note that
-                    // the flag is only tested here, once every yieldInstructions, and
-                    // not on every instruction: reading it in the loop condition costs
-                    // about 2% of dispatch, and arriving here is already frequent
-                    // enough that the extra latency is a few microseconds.
-                    if (activity->isYieldRequested())
-                    {
-                        activity->clearYieldRequest();
-                        // A request means "check now", as it did before r13188, not
-                        // "give up now": relinquishIfNeeded() already gives up at once
-                        // when an API caller is waiting, and otherwise keeps to the time
-                        // slice.  Forcing relinquish() here made an activity that had just
-                        // got the lock give it up again (bug #2221).
-                        ActivityManager::relinquishIfNeeded(activity);
-                    }
-                    else
-                    {
-                        // no request, so let the activity manager decide
-                        ActivityManager::relinquishIfNeeded(activity);
-                    }
+                    ActivityManager::relinquishIfNeeded(activity);
                 }
                 // set the current instruction and prefetch the next one.  Control
                 // instructions may change next on us.

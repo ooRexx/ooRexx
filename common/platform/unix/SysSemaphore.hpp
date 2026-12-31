@@ -64,6 +64,10 @@ public:
      void reset();
      inline bool posted() { return postedCount != 0; }
      static void createTimeOut(uint32_t t, timespec &ts);
+     // there are no window messages here (see the Windows version)
+     static inline bool processesMessages() { return false; }
+     static inline bool processMessage() { return false; }
+     inline bool waitOrMessage() { wait(); return true; }
 
 protected:
      pthread_cond_t  semCond;

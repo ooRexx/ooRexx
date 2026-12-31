@@ -73,6 +73,37 @@ class SysSemaphore
          return waitHandle(sem, timeout, SysSemaphore::noMessageLoop());
      }
 
+     // For a caller that must know when messages are being processed, because
+     // a message can call into Rexx again on this thread: these are the parts
+     // of the message loop in waitHandle().
+
+     // true if a wait on this thread has to process window messages
+     static inline bool processesMessages() { return !noMessageLoop(); }
+
+     // process one message, if there is any
+     static inline bool processMessage()
+     {
+         MSG msg = { 0 };
+         if (!PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
+         {
+             return false;
+         }
+         TranslateMessage(&msg);
+         DispatchMessage(&msg);
+         return true;
+     }
+
+     // wait until posted (true), or until a new message arrives (false)
+     inline bool waitOrMessage()
+     {
+         if (noMessageLoop())
+         {
+             WaitForSingleObject(sem, INFINITE);
+             return true;
+         }
+         return MsgWaitForMultipleObjects(1, &sem, FALSE, INFINITE, QS_ALLINPUT) != WAIT_OBJECT_0 + 1;
+     }
+
      inline void reset() { ResetEvent(sem); }
      inline bool posted() { return WaitForSingleObject(sem, 0) == WAIT_OBJECT_0; }
 

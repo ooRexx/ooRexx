@@ -180,8 +180,6 @@ protected:
     static bool        unloadingLibraries;     // a thread is unloading the libraries...
     static thread_id_t unloadingThread;        // ...and this is the thread
     static size_t      startingInstances;      // the number of threads that are creating an instance
-    // NOTE: the lock for the activity dispatch queue is owned by WaitingActivityQueue,
-    // which is the only thing that can reach the queue it protects.
     static int    initializations;   // indicates whether we're terminated or not
     static QueueClass *interpreterInstances;  // the set of interpreter instances
     static std::atomic<bool> active; // indicates whether the interpreter is initialized
@@ -262,10 +260,6 @@ private:
 
     bool terminated;       // we can release these as needed
 };
-
-
-// NOTE: DispatchSection is declared in ActivityManager.hpp, next to the dispatch
-// queue it guards.
 
 
 class InstanceBlock

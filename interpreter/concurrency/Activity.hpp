@@ -196,7 +196,6 @@ class Activity : public RexxInternalObject
     void        checkDeadLock(Activity *);
     Activity   *getWaitedActivity();
     bool        isWaitingFor(Activity *);
-    void        postDispatch();
     void        kill(DirectoryClass *);
     void        joinKernelQueue();
     void        relinquish();
@@ -238,13 +237,8 @@ class Activity : public RexxInternalObject
     }
     bool        setTrace(bool);
     inline void yieldControl() { releaseAccess(); requestAccess(); }
-    void        yield();
-    // read on the interpreter's hot path, so keep this a relaxed load
-    inline bool isYieldRequested() { return yieldRequested.load(std::memory_order_relaxed); }
-    inline void clearYieldRequest() { yieldRequested.store(false, std::memory_order_relaxed); }
-    void        releaseAccess(bool dispatch = true);
-    void        requestApiAccess();
-    void        requestAccess();
+    void        releaseAccess();
+    void        requestAccess(bool newActivity = false);
     void        setupCurrentActivity();
     void        checkStackSpace();
 #if defined(ORX_WASM)
@@ -312,14 +306,8 @@ class Activity : public RexxInternalObject
     inline size_t getActivationLevel() { return nestedCount.load(std::memory_order_relaxed); }
     inline void restoreActivationLevel(size_t l) { nestedCount.store(l, std::memory_order_relaxed); }
     inline bool isSuspended() { return suspended; }
-    inline void clearWaitingForDispatch() { waitingForDispatch = false; }
-    inline void setWaitingForDispatch() { waitingForDispatch = true; }
-    inline bool isWaitingForDispatch() { return waitingForDispatch; }
-    inline void clearWaitingForApiAccess() { waitingForApiAccess = false; }
-    inline void setWaitingForApiAccess() { waitingForApiAccess = true; }
-    inline bool isWaitingForApiAccess() { return waitingForApiAccess; }
     inline bool isNestable() { return waitingOnSemaphore; }
-    inline bool isWaiting() { return waitingForDispatch || waitingOnSemaphore; }
+    inline void setWaitingOnSemaphore(bool w) { waitingOnSemaphore = w; }
     inline void setSuspended(bool s) { suspended = s; }
     inline bool isRaisingResources() { return raisingResources; }
     inline bool isInterpreterRoot() { return interpreterRoot; }
@@ -335,33 +323,15 @@ class Activity : public RexxInternalObject
     void inheritSettings(Activity *parent);
     void setupExits();
     void enterCurrentThread();
-    void exitCurrentThread(bool dispatch = true);
+    void exitCurrentThread();
     void run(ActivityDispatcher &target);
     void run(CallbackDispatcher &target);
     void run(TrappingDispatcher &target);
 
-    inline bool  waitForDispatch()
-    {
-        waitingOnSemaphore = true;
-        bool timedOut = false;
-        // we wait for a small interval, then post the semaphore
-        // ourselves if we time out so the dispatcher knows we're no longer
-        // waiting.
-        if (!runSem.wait(MaxDispatchWait))
-        {
-            // our return indicates we timed out and are still in the wait queue
-            timedOut = true;
-            postDispatch();
-        }
-        waitingOnSemaphore = false;
-        return timedOut;
-    }
-
     inline void        waitForRunPermission() { waitingOnSemaphore = true; runSem.wait(); waitingOnSemaphore = false; }
-    inline bool        hasRunPermission() { return dispatchPosted; }
     inline void        waitForGuardPermission() { waitingOnSemaphore = true; guardSem.wait(); waitingOnSemaphore = false; }
     inline void        waitForReservePermission() { waitingOnSemaphore = true; reserveSem.wait(); waitingOnSemaphore = false; }
-           void        waitForKernel();
+           void        waitForKernel(bool newActivity);
 
     inline RexxActivation *getCurrentRexxFrame() {return currentRexxFrame;}
     inline void setCallbackParent(RexxActivation *a) {callbackParent = a;}
@@ -384,7 +354,6 @@ class Activity : public RexxInternalObject
     inline void        addRunningRequires(RexxString *program) { requiresTable->put(program, program);}
     inline void        removeRunningRequires(RexxInternalObject *program) { requiresTable->remove(program);}
            void        checkRequires(RexxString *n);
-    inline void        clearRunWait()  { runSem.reset(); dispatchPosted = false; }
     inline void        clearGuardWait()  { guardSem.reset(); }
     inline void        clearReserveWait() { reserveSem.reset(); }
            uint64_t    getRandomSeed();
@@ -436,8 +405,6 @@ class Activity : public RexxInternalObject
 
  protected:
 
-    // the maximum time we'll wait while waiting for dispatch permission, in milliseconds.
-    static const uint32_t MaxDispatchWait = 50;
     // how many activities, each waiting for the next one, isWaitingFor() follows
     static const size_t MaxWaitChain = 1000;
 
@@ -498,19 +465,7 @@ class Activity : public RexxInternalObject
     size_t   runningTraceCode;          // > 0 while a trace line runs Rexx code (TraceObject, its collector...)
     bool     suspended;                 // the suspension flag
     bool     interpreterRoot;           // This is the root activity for an interpreter instance
-    bool     waitingForApiAccess;       // This activity is waiting for access for an API callback
-    bool     waitingForDispatch;        // This activity is waiting for the kernel lock (in addWaitingActivity() or
-                                        // addWaitingApiActivity()), whether or not it is in the dispatch queue.
     bool     waitingOnSemaphore;        // activity is blocked while waiting for any semaphore
-    // atomic: read by hasRunPermission() from other threads while the owner
-    // clears/sets it -- TSan flags this, and it is the exact crash site.  bug #2074
-    std::atomic<bool> dispatchPosted;   // we have been given permission to run
-    // Set by a thread that wants this activity to give up control at its next
-    // instruction boundary.  This must be atomic: it is written by the thread
-    // requesting access and read by the thread running Rexx code, and those two
-    // hold no lock in common.  Relaxed ordering is enough, since this only
-    // requests a yield -- the kernel lock provides the actual ordering.
-    std::atomic<bool> yieldRequested;
     std::atomic<size_t> nestedCount;    // extent of the nesting, read by other threads
     size_t   attachCount;               // extent of nested attaches
     bool     newThreadAttached;         // Indicates this thread was a "side door" attach.

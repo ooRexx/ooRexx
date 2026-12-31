@@ -227,7 +227,7 @@ void Activity::runThread()
             }
 
             // we need to have the kernel lock before we can really start working
-            requestAccess();
+            requestAccess(true);
             activityLevel = getActivationLevel();
 
             // if we have a dispatch message set, send it send message to kick everything off
@@ -327,7 +327,7 @@ void Activity::clearLocalReferences()
  * We're leaving the current thread.  So we need to deactivate
  * this.
  */
-void Activity::exitCurrentThread(bool dispatch)
+void Activity::exitCurrentThread()
 {
     // deactivate the nesting level
     deactivate();
@@ -338,7 +338,7 @@ void Activity::exitCurrentThread(bool dispatch)
     }
     // this activity owned the kernel semaphore before entering here...release it
     // now.
-    releaseAccess(dispatch);
+    releaseAccess();
 }
 
 
@@ -349,7 +349,7 @@ void Activity::enterCurrentThread()
 {
     // the activity already existed for this thread, we're reentering,
     // so get the interpreter lock.
-    requestApiAccess();
+    requestAccess();
     activate();        // let the activity know it's in use, potentially nested
 }
 
@@ -2170,12 +2170,10 @@ void Activity::displayDebug(DirectoryClass *exobj)
 void Activity::run()
 {
     // post all of the semaphores.  The activity will be waiting
-    // on one of these on another thread, so we yield control to
-    // give the other thread a chance to run.
+    // on one of these on another thread.
     guardSem.post();
     reserveSem.post();
     runSem.post();
-    yield();
 }
 
 
@@ -2828,16 +2826,6 @@ void Activity::guardSet()
 
 
 /**
- * Post an activities run semaphore
- */
-void Activity::postDispatch()
-{
-    runSem.post();
-    dispatchPosted = true;
-}
-
-
-/**
  * Kill a running activity,
  *
  * @param conditionObj
@@ -2858,24 +2846,6 @@ void Activity::relinquish()
 {
     ActivityManager::relinquish(this);
 }
-
-/**
- * Tap the current running activation on this activity to
- * give up control at the next reasonsable boundary.
- */
-void Activity::yield()
-{
-    // Just flag the request.  This is called from a thread other than the one
-    // running this activity, so it must NOT follow currentRexxFrame: the owning
-    // thread rewrites that pointer in updateFrameMarkers() as it pushes and pops
-    // activations, and it is not synchronised with us. Reading it here could hand
-    // back a frame that has already been popped, and writing into that frame
-    // writes into storage the collector may have handed to another object.
-    // The Activity itself is stable, so the request goes here instead, and the
-    // run loop picks it up at the next instruction boundary.
-    yieldRequested.store(true, std::memory_order_relaxed);
-}
-
 
 /**
  * Tap the current running activation on this activity to halt
@@ -2949,64 +2919,44 @@ bool Activity::setTrace(bool on)
 /**
  * Release exclusive access to the kernel
  */
-void Activity::releaseAccess(bool dispatch)
+void Activity::releaseAccess()
 {
     // make sure we're really the holder on this
     if (ActivityManager::currentActivity == this)
     {
         // reset the numeric settings
         Numerics::setDefaultSettings();
-        ActivityManager::releaseAccess(dispatch);
+        ActivityManager::releaseAccess();
     }
 }
 
 
 /**
  * Acquire exclusive access to the kernel
+ *
+ * @param newActivity
+ *               true if this activity has just been started (see KernelLock).
  */
-void Activity::requestAccess()
+void Activity::requestAccess(bool newActivity)
 {
-    // try the fast version first
-    if (ActivityManager::lockKernelImmediate())
-    {
-        setupCurrentActivity();
-        return;
-    }
-    // can't get it, go stand in line
-    ActivityManager::addWaitingActivity(this, false);
-}
-
-
-/**
- * Acquire priority API exclusive access to the kernel
- */
-void Activity::requestApiAccess()
-{
-    // try the fast version first
-    if (ActivityManager::lockKernelImmediate())
-    {
-        setupCurrentActivity();
-        return;
-    }
-    // indicate we're waiting with priority
-    setWaitingForApiAccess();
-    // can't get it, go stand in line
-    ActivityManager::addWaitingApiActivity(this);
-    // and clear that waiting state
-    clearWaitingForApiAccess();
+    waitForKernel(newActivity);
+    setupCurrentActivity();
 }
 
 
 /**
  * Perform the actual wait for kernel access for this activity;
+ *
+ * @param newActivity
+ *               true if this activity has just been started.
  */
-void Activity::waitForKernel()
+void Activity::waitForKernel(bool newActivity)
 {
     // we need to set a semaphore to flag that we are waiting
     // on a semaphore in case there is a Windows message queue recursive
     // reentry.
     waitingOnSemaphore = true;
-    ActivityManager::lockKernel();
+    ActivityManager::lockKernel(newActivity);
     waitingOnSemaphore = false;
 }
 
@@ -3017,8 +2967,6 @@ void Activity::waitForKernel()
  */
 void Activity::setupCurrentActivity()
 {
-    DispatchSection lock;
-
     // update the current activity pointer and the global numeric settings.
     ActivityManager::currentActivity = this;
     Numerics::setCurrentSettings(numericSettings);
