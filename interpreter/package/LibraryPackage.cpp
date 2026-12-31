@@ -51,6 +51,8 @@
 #include "RoutineClass.hpp"
 #include "ProtectedObject.hpp"
 #include "ActivityManager.hpp"
+#include "Activity.hpp"
+#include "ArrayClass.hpp"
 
 /**
  * Create a new LibraryPackage object instance.
@@ -103,6 +105,7 @@ void LibraryPackage::live(size_t liveMark)
     memory_mark(routines);
     memory_mark(publicRoutines);
     memory_mark(methods);
+    memory_mark(waitingActivities);
 }
 
 
@@ -115,6 +118,7 @@ void LibraryPackage::liveGeneral(MarkReason reason)
     memory_mark_general(routines);
     memory_mark_general(publicRoutines);
     memory_mark_general(methods);
+    memory_mark_general(waitingActivities);
 
     // if saving the image, clear all library information.
     if (reason == SAVINGIMAGE)
@@ -158,6 +162,56 @@ bool LibraryPackage::load()
     return true;
 }
 
+
+
+/**
+ * The library has been loaded, or could not be loaded: wake up the activities
+ * that are waiting for it.
+ */
+void LibraryPackage::endLoading()
+{
+    loadingActivity = OREF_NULL;
+    if (waitingActivities != OREF_NULL)
+    {
+        size_t count = waitingActivities->items();
+        for (size_t i = 1; i <= count; i++)
+        {
+            ((Activity *)waitingActivities->get(i))->reservePost();
+        }
+        waitingActivities = OREF_NULL;
+    }
+}
+
+
+/**
+ * If another thread is loading this library, wait until it has finished.  The
+ * loader is native code, and runs without the kernel lock.
+ *
+ * @param activity The activity that wants to use the library.
+ *
+ * @return true if we have waited.  The load may have failed, so the caller must
+ *         look for the library again.  false if the library can be used now:
+ *         it is not being loaded, or it is being loaded by this very thread (the
+ *         loader is using its own library), or the thread that loads it is
+ *         waiting for us (two loaders that need each other's library), and
+ *         waiting would never end.
+ */
+bool LibraryPackage::waitForLoading(Activity *activity)
+{
+    if (loadingActivity == OREF_NULL || activity->isSameActivityStack(loadingActivity) ||
+        loadingActivity->isWaitingFor(activity))
+    {
+        return false;
+    }
+
+    if (waitingActivities == OREF_NULL)
+    {
+        setField(waitingActivities, new_array());
+    }
+    waitingActivities->append(activity);
+    activity->waitReserve(this);
+    return true;
+}
 
 
 /**

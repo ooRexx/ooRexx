@@ -83,6 +83,7 @@ public:
     static PNATIVEMETHOD resolveMethodEntry(RexxString *package, RexxString *name);
     static PNATIVEROUTINE resolveRoutineEntry(RexxString *package, RexxString *name);
     static PREGISTEREDROUTINE resolveRegisteredRoutineEntry(RexxString *package, RexxString *name);
+    static RoutineClass *getPackageRoutine(RexxString *name);
     static void        addPackageRoutine(RexxString *name, RoutineClass *func);
     static void        loadInternalPackage(RexxString *name, RexxPackageEntry *p);
     static bool        registerPackage(RexxString *name, RexxPackageEntry *p);
@@ -101,6 +102,7 @@ public:
 protected:
 
     static PackageClass *checkRequiresCache(RexxString *name, Protected<PackageClass> &package);
+    static bool waitForRoutine(RexxString *name, RoutineClass *routine);
     static void addToRequiresCache(RexxString *name, PackageClass *package, bool weak = true);
 
     enum
@@ -122,6 +124,18 @@ protected:
     static StringTable    *packageRoutines;     // table of functions loaded from packages
     static StringTable    *registeredRoutines;  // table of functions resolved by older registration mechanisms
     static StringTable    *loadedRequires;      // table of previously loaded requires files
+
+    static size_t          loadingLibraries;    // number of libraries being loaded now
+
+    // marks a library as being loaded until the end of the block (bug #2303)
+    class LoadingBlock
+    {
+    public:
+        LoadingBlock(LibraryPackage *p);
+        ~LoadingBlock();
+    protected:
+        LibraryPackage *package;
+    };
 
     static RexxPackageEntry *rexxPackage;       // internal generated REXX package
     static RexxPackageEntry *rexxutilPackage;   // internal generated REXXUTIL package

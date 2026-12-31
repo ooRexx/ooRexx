@@ -91,6 +91,13 @@ public:
     inline StringTable *getRoutines() { return publicRoutines; }
     inline RexxPackageEntry *getPackageEntry() { return package; }
     inline bool isPackage(RexxString *n) { return n->strCaselessCompare(libraryName); }
+    // Until its loader has ended, a library can only be used by the thread that
+    // loads it (bug #2303).
+    inline bool isLoading() { return loadingActivity != OREF_NULL; }
+    inline Activity *getLoadingActivity() { return loadingActivity; }
+    inline void startLoading(Activity *a) { loadingActivity = a; }
+    void endLoading();
+    bool waitForLoading(Activity *activity);
 
 protected:
 
@@ -99,6 +106,9 @@ protected:
     StringTable    *routines;   // loaded routines
     StringTable    *publicRoutines;   // loaded routines table
     StringTable    *methods;    // loaded methods
+    ArrayClass     *waitingActivities;  // activities waiting until the loader has ended
+    // Not marked: an activity is safe from garbage collection while it runs.
+    Activity       *loadingActivity;    // the activity that is loading the library
     SysLibrary  lib;            // the library management handle
     bool        loaded;         // we've at least been able to load the library
     bool        internal;       // this is an internal package...no library load required.

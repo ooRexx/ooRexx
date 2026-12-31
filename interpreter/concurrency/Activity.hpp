@@ -194,6 +194,8 @@ class Activity : public RexxInternalObject
     void        guardSet();
     void        reservePost();
     void        checkDeadLock(Activity *);
+    Activity   *getWaitedActivity();
+    bool        isWaitingFor(Activity *);
     void        postDispatch();
     void        kill(DirectoryClass *);
     void        joinKernelQueue();
@@ -436,6 +438,8 @@ class Activity : public RexxInternalObject
 
     // the maximum time we'll wait while waiting for dispatch permission, in milliseconds.
     static const uint32_t MaxDispatchWait = 50;
+    // how many activities, each waiting for the next one, isWaitingFor() follows
+    static const size_t MaxWaitChain = 1000;
 
     ExitHandler &getExitHandler(int exitNum) {  return instance->getExitHandler(exitNum); }
     inline bool isExitEnabled(int exitNum) { return getExitHandler(exitNum).isEnabled(); }

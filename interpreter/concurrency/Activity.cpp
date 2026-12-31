@@ -69,6 +69,7 @@
 #include "ConditionTrappingDispatcher.hpp"
 #include "Interpreter.hpp"
 #include "PackageClass.hpp"
+#include "LibraryPackage.hpp"
 #include "SystemInterpreter.hpp"
 #include "ActivationFrame.hpp"
 #include "StackFrameClass.hpp"
@@ -2679,6 +2680,62 @@ bool Activity::isSameActivityStack(Activity *target)
 
 
 /**
+ * Get the activity that has the object this one is waiting for.
+ *
+ * @return The other activity, or OREF_NULL if we are not waiting for an object, or
+ *         no activity has it.
+ */
+Activity *Activity::getWaitedActivity()
+{
+    if (waitingObject == OREF_NULL)
+    {
+        return OREF_NULL;
+    }
+    // there are only a few object types we can wait on.  Each
+    // holds the activity that currently holds the lock
+    if (isOfClass(Message, waitingObject))
+    {
+        return ((MessageClass *)waitingObject)->getActivity();
+    }
+    if (isOfClass(LibraryPackage, waitingObject))
+    {
+        return ((LibraryPackage *)waitingObject)->getLoadingActivity();
+    }
+    return ((VariableDictionary *)waitingObject)->getReservingActivity();
+}
+
+
+/**
+ * Test whether the thread of this activity is waiting, directly or through
+ * other activities, for something that the thread of another one has.
+ *
+ * @param target The other activity.
+ *
+ * @return true if this thread cannot go on until the other one does.
+ */
+bool Activity::isWaitingFor(Activity *target)
+{
+    Activity *activity = this;
+    // a chain longer than this can only be a circular wait of other activities
+    for (size_t i = 0; i < MaxWaitChain; i++)
+    {
+        // the one that waits is the last one nested on its thread
+        Activity *top = ActivityManager::findActivity(activity->threadIdMethod());
+        activity = (top != OREF_NULL ? top : activity)->getWaitedActivity();
+        if (activity == OREF_NULL)
+        {
+            return false;
+        }
+        if (target->isSameActivityStack(activity))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+/**
  * Check for a circular wait dead lock error
  *
  * @param targetActivity
@@ -2686,20 +2743,10 @@ bool Activity::isSameActivityStack(Activity *target)
  */
 void Activity::checkDeadLock(Activity *targetActivity)
 {
-    Activity *owningActivity;
     // are we currently waiting on something?
     if (waitingObject != OREF_NULL)
     {
-        // there are only a few object types we can wait on.  Each
-        // holds the activity that currently holds the lock
-        if (isOfClass(Message, waitingObject))
-        {
-            owningActivity = ((MessageClass *)waitingObject)->getActivity();
-        }
-        else
-        {
-            owningActivity = ((VariableDictionary *)waitingObject)->getReservingActivity();
-        }
+        Activity *owningActivity = getWaitedActivity();
         // do we have a curcular wait?
         if (owningActivity == targetActivity)
         {

@@ -73,6 +73,8 @@ StringTable *PackageManager::packageRoutines = OREF_NULL;     // table of functi
 StringTable *PackageManager::registeredRoutines = OREF_NULL;
 StringTable *PackageManager::loadedRequires = OREF_NULL;
 
+size_t PackageManager::loadingLibraries = 0;
+
 #if defined(ORX_WASM)
 extern RexxPackageEntry rxsock_package_entry;
 extern RexxPackageEntry rxregexp_package_entry;
@@ -257,6 +259,30 @@ void PackageManager::liveGeneral(MarkReason reason)
 
 
 /**
+ * Mark a library as being loaded.  Its loader runs without the kernel lock, so
+ * other activities can run before it ends: they must wait until this block ends,
+ * also if it ends with an error.
+ *
+ * @param p      The library.
+ */
+PackageManager::LoadingBlock::LoadingBlock(LibraryPackage *p) : package(p)
+{
+    loadingLibraries++;
+    package->startLoading(ActivityManager::currentActivity);
+}
+
+
+/**
+ * The library is not being loaded any more.  We have the kernel lock.
+ */
+PackageManager::LoadingBlock::~LoadingBlock()
+{
+    loadingLibraries--;
+    package->endLoading();
+}
+
+
+/**
  * Resolve a named package, dynamically loading the package
  * if not already in the table.
  *
@@ -293,6 +319,15 @@ LibraryPackage *PackageManager::loadLibrary(RexxString *name)
     // have we already loaded this package?
     // may need to bootstrap it up first.
     LibraryPackage *package = (LibraryPackage *)packages->get(name);
+    if (package != OREF_NULL && package->isLoading())
+    {
+        // the other activity may fail to load it, and then it is our turn
+        ProtectedObject p(name);
+        while (package != OREF_NULL && package->waitForLoading(ActivityManager::currentActivity))
+        {
+            package = (LibraryPackage *)packages->get(name);
+        }
+    }
 #if defined(ORX_WASM)
     // an embedded package that is loaded on first request?
     if (package == NULL)
@@ -312,6 +347,7 @@ LibraryPackage *PackageManager::loadLibrary(RexxString *name)
         package = new LibraryPackage(name);
         // add this to our package list.
         packages->put(package, name);
+        LoadingBlock loading(package);
         // now force the package to load.
         if (!package->load())
         {
@@ -545,7 +581,7 @@ RoutineClass *PackageManager::getLoadedRoutine(RexxString *function)
 {
     // see if we have this one already as a package function (the retired
     // routines of the REXX package are not reported: see isRetiredRoutine())
-    RoutineClass *func = (RoutineClass *)packageRoutines->get(function);
+    RoutineClass *func = getPackageRoutine(function);
 
     // if we have this, then we can return it directly.
     if (func != OREF_NULL && !isRetiredRoutine(function))
@@ -669,6 +705,7 @@ void PackageManager::loadInternalPackage(RexxString *name, RexxPackageEntry *p)
     LibraryPackage *package = new LibraryPackage(name, p);
     // have we already loaded this package?
     packages->put(package, name);
+    LoadingBlock loading(package);
     // now process the package loading after we add this to the table.
     // This avoids a multi-threaded race condition resulting from the fact
     // we release the global resource lock when we call out to the package loader.
@@ -697,6 +734,52 @@ bool PackageManager::registerPackage(RexxString *name, RexxPackageEntry *p)
     return true;
 }
 
+
+
+/**
+ * Get a function from the package-defined functions table.  If its library
+ * is being loaded by another thread, wait until it is ready.
+ *
+ * @param name   The uppercase name of the function.
+ *
+ * @return The routine, or OREF_NULL if no package defines it.
+ */
+RoutineClass *PackageManager::getPackageRoutine(RexxString *name)
+{
+    RoutineClass *routine = (RoutineClass *)packageRoutines->get(name);
+    if (routine != OREF_NULL && loadingLibraries != 0)
+    {
+        ProtectedObject p(name);
+        while (routine != OREF_NULL && waitForRoutine(name, routine))
+        {
+            routine = (RoutineClass *)packageRoutines->get(name);
+        }
+    }
+    return routine;
+}
+
+
+/**
+ * If a routine belongs to a library that is being loaded by another thread,
+ * wait until it has been loaded.
+ *
+ * @param name    The uppercase name of the routine.
+ * @param routine The routine.
+ *
+ * @return true if we have waited, and the routine must be looked for again.
+ */
+bool PackageManager::waitForRoutine(RexxString *name, RoutineClass *routine)
+{
+    for (HashContents::TableIterator iterator = packages->iterator(); iterator.isAvailable(); iterator.next())
+    {
+        LibraryPackage *package = (LibraryPackage *)iterator.value();
+        if (package->isLoading() && package->getRoutines() != OREF_NULL && package->getRoutines()->get(name) == routine)
+        {
+            return package->waitForLoading(ActivityManager::currentActivity);
+        }
+    }
+    return false;
+}
 
 
 /**
@@ -863,7 +946,7 @@ bool PackageManager::callNativeRoutine(Activity *activity, RexxString *name,
 
     // package functions come first (the retired routines of the REXX package
     // included: only programs compiled by older releases get here for them)
-    RoutineClass *function = (RoutineClass *)packageRoutines->get(name);
+    RoutineClass *function = getPackageRoutine(name);
     if (function != OREF_NULL)
     {
         function->call(activity, name, arguments, argcount, result);

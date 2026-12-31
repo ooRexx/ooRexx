@@ -148,3 +148,15 @@ target_include_directories(detach_root_terminate PUBLIC
 # Extra link library definitions
 target_link_libraries(detach_root_terminate rexx rexxapi ${CMAKE_THREAD_LIBS_INIT})
 
+# The loader and the unloader of a library (bug #2303). Run by
+# ProcessInvocation.testGroup as its own process, with a watchdog, like
+# detach_root_terminate.
+add_executable(library_loading
+   ${PROJECT_SOURCE_DIR}/library_loading.cpp)
+# Include file definition
+target_include_directories(library_loading PUBLIC
+            ${build_api_dir}
+            ${build_api_platform_dir})
+# Extra link library definitions
+target_link_libraries(library_loading rexx rexxapi ${CMAKE_THREAD_LIBS_INIT})
+

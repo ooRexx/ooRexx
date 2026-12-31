@@ -97,6 +97,21 @@ SysMutex &Interpreter::startupLock()
     return theLock;
 }
 
+
+/**
+ * The semaphore on which threads wait to create an instance while another one
+ * unloads the libraries.  A function-local static, as above.
+ */
+SysSemaphore &Interpreter::unloadedSemaphore()
+{
+    static SysSemaphore theSem;
+    return theSem;
+}
+
+bool Interpreter::unloadingLibraries = false;
+thread_id_t Interpreter::unloadingThread;
+size_t Interpreter::startingInstances = 0;
+
 QueueClass *Interpreter::interpreterInstances = OREF_NULL;
 
 // the local server object
@@ -273,6 +288,87 @@ void Interpreter::initLocal()
 
 
 /**
+ * Test whether the current thread is the one that is unloading the libraries.
+ */
+bool Interpreter::isUnloadingThread()
+{
+    SysActivity current;
+    current.useCurrentThread();
+    return current.equals(unloadingThread);
+}
+
+
+/**
+ * Wait until no other thread is unloading the libraries, and count this thread
+ * as creating an instance.  The unloaders are native code and run without the
+ * kernel lock, and then the libraries are removed from storage: a program that
+ * ran meanwhile would use a library that is not ready, or not there any more.
+ *
+ * An unloader can create an instance itself, on its own thread.
+ */
+Interpreter::CreationBlock::CreationBlock()
+{
+    for (;;)
+    {
+        {
+            ResourceSection lock;
+            if (!unloadingLibraries || isUnloadingThread())
+            {
+                startingInstances++;
+                return;
+            }
+        }
+        unloadedSemaphore().wait();
+    }
+}
+
+
+/**
+ * The instance is in the list now, or could not be created.
+ */
+Interpreter::CreationBlock::~CreationBlock()
+{
+    ResourceSection lock;
+    startingInstances--;
+}
+
+
+/**
+ * Mark the libraries as being unloaded by this thread, if they can be unloaded.
+ * The caller holds the resource lock.
+ *
+ * @return false if there is an instance, or a thread is creating one, or
+ *         the libraries are already being unloaded.
+ */
+bool Interpreter::UnloadBlock::start()
+{
+    if (interpreterInstances->items() != 0 || startingInstances != 0 || unloadingLibraries)
+    {
+        return false;
+    }
+    unloadingThread = SysActivity::queryThreadID();
+    unloadedSemaphore().reset();
+    unloadingLibraries = true;
+    unloading = true;
+    return true;
+}
+
+
+/**
+ * Let the other threads create instances again.
+ */
+Interpreter::UnloadBlock::~UnloadBlock()
+{
+    if (unloading)
+    {
+        ResourceSection lock;
+        unloadingLibraries = false;
+        unloadedSemaphore().post();
+    }
+}
+
+
+/**
  * Terminate the global interpreter environment, shutting down
  * all of the interpreter instances that we can and releasing
  * the object heap memory.
@@ -282,6 +378,8 @@ void Interpreter::initLocal()
  */
 bool Interpreter::terminateInterpreter()
 {
+    // no other thread can create an instance from the check below until we return
+    UnloadBlock unloader;
     {
         ResourceSection lock;   // lock in this section
         // if never even started up, then we've got a quick return
@@ -293,7 +391,7 @@ bool Interpreter::terminateInterpreter()
         // we can only shutdown interpreter instances from the
         // threads that created them.  If we have active instances,
         // this is a "no can do" situation
-        if (interpreterInstances->items() != 0)
+        if (!unloader.start())
         {
             return false;
         }
@@ -413,6 +511,9 @@ InterpreterInstance *Interpreter::createInterpreterInstance(RexxOption *options)
         }
     }
 
+    // the libraries may be being unloaded by another thread: wait for it, and
+    // do not let them be unloaded until our instance is in the list
+    CreationBlock creation;
 
     // get a new root activity for this instance.  This might result in pushing a prior level down the
     // stack

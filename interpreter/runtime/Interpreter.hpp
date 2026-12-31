@@ -83,10 +83,13 @@ public:
         startupLock().create();
         // this is a critical-time lock, which involves special processing on Windows
         resourceLock().create(true);
+        // posted when no thread is unloading the libraries
+        unloadedSemaphore().create();
     }
 
     static inline void closeLocks()
     {
+        unloadedSemaphore().close();
         resourceLock().close();
         startupLock().close();
     }
@@ -138,6 +141,28 @@ public:
 
 protected:
 
+    // Counts a thread as creating an instance until the end of the block.  If
+    // another thread is unloading the libraries, waits first until it has finished.
+    // See bug #2303.
+    class CreationBlock
+    {
+    public:
+        CreationBlock();
+        ~CreationBlock();
+    };
+
+    // Marks the libraries as being unloaded by this thread until the end of the
+    // block, unless an instance exists or is being created.
+    class UnloadBlock
+    {
+    public:
+        UnloadBlock() : unloading(false) { }
+        ~UnloadBlock();
+        bool start();
+    protected:
+        bool unloading;
+    };
+
     // IMPORTANT NOTE: To avoid deadlocks, never request the kernel lock while holding the resourceLock,
     // otherwise deadlocks are possible. It is permissible to request the resource lock while holding the
     // kernel lock, but this ordering must be strictly observed.
@@ -149,6 +174,12 @@ protected:
     // NOTE: this is a function returning a reference to a function-local static, not
     // a namespace-scope object.  See the definition in Interpreter.cpp for why (bug #2078).
     static SysMutex &resourceLock();  // use to lock resources accessed outside of kernel global lock
+    static SysSemaphore &unloadedSemaphore();  // instance creation waits on this while the libraries are unloaded
+    // the resource lock protects these
+    static bool        isUnloadingThread();
+    static bool        unloadingLibraries;     // a thread is unloading the libraries...
+    static thread_id_t unloadingThread;        // ...and this is the thread
+    static size_t      startingInstances;      // the number of threads that are creating an instance
     // NOTE: the lock for the activity dispatch queue is owned by WaitingActivityQueue,
     // which is the only thing that can reach the queue it protects.
     static int    initializations;   // indicates whether we're terminated or not
