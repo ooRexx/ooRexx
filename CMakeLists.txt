@@ -691,6 +691,15 @@ macro(create_install_symlink target)
                  DESTINATION ${INSTALL_LIB_DIR}
          )
       endforeach(loop_var)
+
+      # On OpenBSD CMake does not install the unversioned link, which is the target
+      # of the links above, and which the "portable" build target looks for
+      if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
+         install(FILES ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/${targetName}
+                 COMPONENT Core
+                 DESTINATION ${INSTALL_LIB_DIR}
+         )
+      endif ()
    endif ()
 endmacro(create_install_symlink)
 
