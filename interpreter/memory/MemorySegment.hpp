@@ -475,6 +475,8 @@ class NormalSegmentSet : public MemorySegmentSet
     static const double NormalMemoryExpansionThreshold;
     // allocation request for the recovery segment
     static const size_t RecoverSegmentSize = ((MemorySegment::SegmentSize/2) - MemorySegment::MemorySegmentOverhead);
+    // the size of the blocks given to the large segment set.
+    static const size_t DonationSize;
     // initial allocation size for normal space.
     static const size_t InitialNormalSegmentSpace;
 

@@ -66,6 +66,8 @@ const size_t MemorySegmentSet::LargeSegmentSize = (MemorySegment::SegmentSize * 
 const size_t MemorySegmentSet::SegmentDeadSpace = (MemorySegment::SegmentSize - MemorySegment::MemorySegmentOverhead);
 // space available in a larger allocation.
 const size_t MemorySegmentSet::LargeSegmentDeadSpace = (LargeSegmentSize - MemorySegment::MemorySegmentOverhead);
+// how much the normal set gives to the large one, if it has it, when there is no more memory
+const size_t NormalSegmentSet::DonationSize = MemorySegment::SegmentSize;
 const size_t NormalSegmentSet::InitialNormalSegmentSpace = ((MemorySegment::SegmentSize * 12) - MemorySegment::MemorySegmentOverhead);
 const size_t LargeSegmentSet::InitialLargeSegmentSpace = (LargeSegmentSize - MemorySegment::MemorySegmentOverhead);
 
@@ -211,7 +213,7 @@ void NormalSegmentSet::checkObjectOverlap(DeadObject *obj)
  * @param mem    The hosting memory object.
  */
 LargeSegmentSet::LargeSegmentSet(MemoryObject *mem) :
-    MemorySegmentSet(mem, SET_NORMAL, "Large Allocation Segments"),
+    MemorySegmentSet(mem, SET_LARGEBLOCK, "Large Allocation Segments"),
     deadCache("Large Block Allocation Pool"), requests(0), smallestObject(0), largestObject(0) { }
 
 
@@ -605,20 +607,30 @@ DeadObject *MemorySegmentSet::donateObject(size_t allocationLength)
 /**
  * Search the cache of dead objects for an object of sufficient
  * size to fulfill this request.  This just uses normal large block
- * allocation strategy to decide on the block to donate, give a best fit
- * for the allocation.
+ * allocation strategy to decide on the block to donate.
  *
  * @param allocationLength
  *               The required object size
  *
- * @return A DeadObject of the required size.
+ * @return A DeadObject of at least the required size.
  */
 DeadObject *NormalSegmentSet::donateObject(size_t allocationLength)
 {
     // If we're being asked to donate an object, then the request is larger
     // than the threshold for objects we manage. Therefore, we can look directly
     // in our large object cache.
-    return (DeadObject *)findLargeDeadObject(allocationLength);
+    DeadObject *block = largeDead.findFit(allocationLength);
+    if (block != NULL)
+    {
+        // Each donation costs the requestor a whole collection, so we give more
+        // than this request needs, but we keep the rest of a very large block.
+        size_t donation = std::max(allocationLength, DonationSize);
+        if (block->getObjectSize() > donation)
+        {
+            splitDeadObject(block, donation, Memory::MinimumObjectSize);
+        }
+    }
+    return block;
 }
 
 
