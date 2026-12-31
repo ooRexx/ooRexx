@@ -245,26 +245,12 @@ bool SysNamedPipeConnection::connect(const char *pipeName)
  */
 ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
 {
-    // because daemon process is launched from a running rexx process, it
-    // inherits the security profile of launching process. If that process has
-    // elevated priviledges, non-priviledged processes cannot connect to the daemon
-    // named pipe because of the default security profile. We need to override
-    // this so all connections can be accepted. This profile will allow any connections,
-    // which is not really ideal. Better would be to have a security profile that allows
-    // connections only from the same logged in user, but have two months of wrestling
-    // with trying to understand the Windows security APIs, I gave up and implemented
-    // something that works. I welcome anybody to take a stab at doing this.
-
+    // the access control was built by bind(), and is the same for all of the instances
     SECURITY_ATTRIBUTES sa = {0};
-    SECURITY_DESCRIPTOR sd = { 0 };
 
-    InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-
-    SetSecurityDescriptorDacl(&sd, TRUE, NULL, FALSE);
-
-    sa.bInheritHandle = false;
-    sa.lpSecurityDescriptor = &sd;
     sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = &pipeSecurity;
+    sa.bInheritHandle = FALSE;
 
     // We need to create a new named pipe instance for each inbound connection
     HANDLE clientHandle = CreateNamedPipe(userPipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE |
@@ -295,6 +281,51 @@ ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
 
 
 /**
+ * Build the access control for the named pipe: only the user running this
+ * process can use it.
+ *
+ * The daemon process is launched from a running rexx process and inherits its
+ * security profile. If that process is elevated, the default access control of a
+ * pipe lets only the system and the administrators write to it, and the processes
+ * of the same user that are not elevated cannot connect (bug #1641). The user is
+ * the same with and without elevation, so we grant the access to the user explicitly.
+ *
+ * @return true if the access control could be built, false otherwise.
+ */
+bool SysServerNamedPipeConnectionManager::createPipeSecurity()
+{
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return false;
+    }
+
+    // the user information is followed by the SID it points to
+    union
+    {
+        TOKEN_USER user;
+        BYTE       space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD length = 0;
+
+    BOOL haveUser = GetTokenInformation(token, TokenUser, &info, sizeof(info), &length);
+    CloseHandle(token);
+    if (!haveUser)
+    {
+        return false;
+    }
+
+    // Reading and writing is what the clients need. FILE_GENERIC_WRITE also has
+    // FILE_CREATE_PIPE_INSTANCE, which we need ourselves: each instance after the
+    // first is checked against the access control of the pipe.
+    return InitializeAcl(&pipeAcl.acl, sizeof(pipeAcl), ACL_REVISION) &&
+        AddAccessAllowedAce(&pipeAcl.acl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE, info.user.User.Sid) &&
+        InitializeSecurityDescriptor(&pipeSecurity, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorDacl(&pipeSecurity, TRUE, &pipeAcl.acl, FALSE);
+}
+
+
+/**
  * Bind to the named pipe by creating the first instance of the
  * pipe with the given name.
  *
@@ -304,6 +335,13 @@ bool SysServerNamedPipeConnectionManager::bind()
 {
     // generate the unique name for this user.
     generatePipeName();
+    // Without its access control, the pipe would be open to every user of the machine,
+    // or closed to some processes of this one. Don't start: the clients get an error.
+    if (!createPipeSecurity())
+    {
+        errcode = CSERROR_CONNX_FAILED;
+        return false;
+    }
     // Try to create our unique named mutex. If this fails, there must be another instance running,
     // so we'll just shutdown right now.
     // we are the first creator of this pipe. We use this to detect if we have more

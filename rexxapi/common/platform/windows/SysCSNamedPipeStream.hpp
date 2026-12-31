@@ -83,10 +83,19 @@ public:
     static const char *generatePipeName();
 
 protected:
+    bool createPipeSecurity();
+
     static const char *userPipeName;  // the standard pipe name generated for each user.
     static const char *serverMutexName;  // the standard pipe name generated for each user.
 
     HANDLE serverMutexHandle;         // the handle of the mutex we create to ensure a single instance
+
+    SECURITY_DESCRIPTOR pipeSecurity; // the access control of the pipe, which points to pipeAcl
+    union
+    {
+        ACL  acl;
+        BYTE space[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+    } pipeAcl;                        // room for one entry, with a SID of any size
 };
 
 #endif
