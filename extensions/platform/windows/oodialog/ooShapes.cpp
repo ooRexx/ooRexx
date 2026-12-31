@@ -173,6 +173,12 @@ RexxMethod2(RexxObjectPtr, ooShapes_version_cls, OPTIONAL_CSTRING, type, OSELF, 
 RexxMethod2(RexxObjectPtr, point_init, OPTIONAL_int32_t,  x, OPTIONAL_int32_t, y)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(POINT));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     ORXPOINT *p = (ORXPOINT *)context->BufferData(obj);
@@ -338,6 +344,12 @@ RexxMethod1(RexxStringObject, point_print, CSELF, p)
 RexxMethod2(RexxObjectPtr, size_init, OPTIONAL_int32_t, cx, OPTIONAL_int32_t, cy)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(ORXSIZE));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     ORXSIZE *s = (ORXSIZE *)context->BufferData(obj);
@@ -458,6 +470,12 @@ RexxMethod4(RexxObjectPtr, rect_init, OPTIONAL_int32_t, left, OPTIONAL_int32_t, 
             OPTIONAL_int32_t, right, OPTIONAL_int32_t, bottom)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(ORXRECT));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     ORXRECT *r = (ORXRECT *)context->BufferData(obj);

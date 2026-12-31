@@ -1257,6 +1257,12 @@ RexxMethod4(RexxObjectPtr, bff_init, OPTIONAL_RexxObjectPtr, title, OPTIONAL_Rex
             OPTIONAL_RexxObjectPtr, startDir)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(CBrowseForFolder));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     pCBrowseForFolder pcbff = (pCBrowseForFolder)context->BufferData(obj);
@@ -3318,6 +3324,11 @@ RexxObjectPtr commonFileDialogInit(RexxMethodContext *c, RexxClassObject super, 
     }
 
     RexxBufferObject bufObj = c->NewBuffer(sizeof(CCommonItemDialog));
+    // no storage for the buffer: the error is raised on return
+    if ( bufObj == NULLOBJECT )
+    {
+        return result;
+    }
 
     pCCommonItemDialog pccid = (pCCommonItemDialog)c->BufferData(bufObj);
     memset(pccid, 0, sizeof(CCommonItemDialog));
@@ -4248,9 +4259,14 @@ RexxMethod1(RexxObjectPtr, cde_init, OSELF, self)
         return TheOneObj;
     }
 
-    CommonDialogEvents *pcde = new (std::nothrow) CommonDialogEvents(self, context->threadContext->instance);
-
     RexxBufferObject bufObj = context->NewBuffer(sizeof(CCommonDialogEvents));
+    // no storage for the buffer: the error is raised on return
+    if ( bufObj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
+    CommonDialogEvents *pcde = new (std::nothrow) CommonDialogEvents(self, context->threadContext->instance);
 
     pCCommonDialogEvents pccde = (pCCommonDialogEvents)context->BufferData(bufObj);
     memset(pccde, 0, sizeof(CCommonDialogEvents));
@@ -4743,9 +4759,14 @@ HRESULT CommonDialogEvents::OnItemSelected(IFileDialogCustomize *pfdc, DWORD ctl
  */
 RexxMethod1(RexxObjectPtr, sif_init, OSELF, self)
 {
-    ShellItemFilter *psif = new (std::nothrow) ShellItemFilter(self, context->threadContext->instance);
-
     RexxBufferObject bufObj = context->NewBuffer(sizeof(CShellItemFilter));
+    // no storage for the buffer: the error is raised on return
+    if ( bufObj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
+    ShellItemFilter *psif = new (std::nothrow) ShellItemFilter(self, context->threadContext->instance);
 
     pCShellItemFilter pcsif = (pCShellItemFilter)context->BufferData(bufObj);
     memset(pcsif, 0, sizeof(CShellItemFilter));

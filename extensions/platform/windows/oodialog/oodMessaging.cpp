@@ -3706,7 +3706,7 @@ bool initEventNotification(RexxMethodContext *c, pCPlainBaseDialog pcpbd, RexxOb
     }
 
     pCEventNotification pcen = (pCEventNotification)c->BufferData(obj);
-    memset(pcen, 0, sizeof(pCEventNotification));
+    memset(pcen, 0, sizeof(CEventNotification));
 
     pcen->magic     = EVENTNOTIFICATION_MAGIC;
     pcen->rexxSelf  = self;

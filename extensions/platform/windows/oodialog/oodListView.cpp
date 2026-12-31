@@ -6199,6 +6199,12 @@ RexxMethod10(RexxObjectPtr, lvi_init, OPTIONAL_RexxObjectPtr, _index, OPTIONAL_C
     }
 
     RexxBufferObject obj = context->NewBuffer(sizeof(LVITEM));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     LPLVITEM lvi = (LPLVITEM)context->BufferData(obj);
@@ -6620,6 +6626,12 @@ RexxMethod5(RexxObjectPtr, lvsi_init, RexxObjectPtr, _item, uint32_t, subItem, O
 
     RexxMethodContext *c = context;
     RexxBufferObject obj = context->NewBuffer(sizeof(LVITEM));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     LPLVITEM lvi = (LPLVITEM)context->BufferData(obj);
@@ -7247,6 +7259,12 @@ RexxMethod2(RexxObjectPtr, lvfr_init, ARGLIST, args, OSELF, self)
             }
 
             RexxBufferObject buf = context->NewBuffer(sizeof(CLvFullRow));
+            // no storage for the buffer: the error is raised on return
+            if ( buf == NULLOBJECT )
+            {
+                goto err_out;
+            }
+
             context->SetObjectVariable("CSELF", buf);
 
             pclvfr = (pCLvFullRow)context->BufferData(buf);

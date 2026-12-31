@@ -1179,6 +1179,12 @@ RexxObjectPtr rxNewImageObject(RexxMethodContext *c, RexxBufferObject bufferObj)
 RexxObjectPtr rxNewValidImage(RexxMethodContext *c, HANDLE hImage, uint8_t type, PSIZE s, uint32_t flags, bool src)
 {
     RexxBufferObject bufferObj = c->NewBuffer(sizeof(OODIMAGE));
+    // no storage for the buffer: the error is raised on return
+    if ( bufferObj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     POODIMAGE cself = (POODIMAGE)c->BufferData(bufferObj);
 
     cself->hImage = hImage;
@@ -1421,6 +1427,12 @@ POODIMAGE rxGetImageBitmap(RexxMethodContext *c, RexxObjectPtr o, size_t pos)
 RexxObjectPtr rxNewEmptyImage(RexxMethodContext *c, DWORD rc)
 {
     RexxBufferObject bufferObj = c->NewBuffer(sizeof(OODIMAGE));
+    // no storage for the buffer: the error is raised on return
+    if ( bufferObj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     POODIMAGE cself = (POODIMAGE)c->BufferData(bufferObj);
 
     // Set everything to invalid.
@@ -2025,6 +2037,12 @@ RexxMethod2(RexxObjectPtr, ri_init, RexxObjectPtr, fileOrDlg, OPTIONAL_RexxObjec
     oodResetSysErrCode(context->threadContext);
 
     RexxBufferObject cself = context->NewBuffer(sizeof(RESOURCEIMAGE));
+    // no storage for the buffer: the error is raised on return
+    if ( cself == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", cself);
 
     PRESOURCEIMAGE ri = (PRESOURCEIMAGE)context->BufferData(cself);

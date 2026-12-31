@@ -2740,7 +2740,7 @@ RexxMethod2(RexxObjectPtr, cd_init, OSELF, self, CSELF, pCSelf)
     }
 
     pCCustomDraw pccd = (pCCustomDraw)context->BufferData(obj);
-    memset(pccd, 0, sizeof(pCCustomDraw));
+    memset(pccd, 0, sizeof(CCustomDraw));
 
     pccd->magic    = CUSTOMDRAW_MAGIC;
     pccd->enCSelf  = pcen;

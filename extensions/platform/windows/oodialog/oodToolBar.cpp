@@ -510,6 +510,12 @@ RexxMethod6(RexxObjectPtr, tbb_init, OPTIONAL_RexxObjectPtr, rxCmdID, OPTIONAL_R
     }
 
     RexxBufferObject obj = context->NewBuffer(sizeof(TBBUTTON));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     LPTBBUTTON ptbb = (LPTBBUTTON)context->BufferData(obj);

@@ -1075,6 +1075,12 @@ RexxMethod0(RexxObjectPtr, dlgutil_init_cls)
         RexxMethodContext *c = context;
 
         RexxBufferObject m = c->NewBuffer(sizeof(uint32_t *));
+        // no storage for the buffer: the error is raised on return
+        if ( m == NULLOBJECT )
+        {
+            return NULLOBJECT;
+        }
+
         *((uint32_t *)c->BufferData(m)) = APPLICATION_MANAGER_MAGIC;
 
         TheApplicationObj = context->SendMessage1(appClass, "NEW", m);
@@ -1639,6 +1645,12 @@ RexxMethod0(RexxObjectPtr, dlgutil_test_cls)
 RexxMethod1(RexxObjectPtr, spi_init_cls, OSELF, self)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(CSpi));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     pCSpi spi = (pCSpi)context->BufferData(obj);
@@ -2412,6 +2424,12 @@ typedef struct _dayState
 RexxMethod1(RexxObjectPtr, ds_init, ARGLIST, args)
 {
     RexxBufferObject obj = context->NewBuffer(sizeof(DAYSTATE));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     PDAYSTATE dayState = (PDAYSTATE)context->BufferData(obj);

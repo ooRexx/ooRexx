@@ -369,6 +369,12 @@ RexxMethod7(RexxObjectPtr , rbbi_init
     }
 
     RexxBufferObject obj = context->NewBuffer(sizeof(REBARBANDINFO));
+    // no storage for the buffer: the error is raised on return
+    if ( obj == NULLOBJECT )
+    {
+        return NULLOBJECT;
+    }
+
     context->SetObjectVariable("CSELF", obj);
 
     LPREBARBANDINFO prbbi = (LPREBARBANDINFO)context->BufferData(obj);
