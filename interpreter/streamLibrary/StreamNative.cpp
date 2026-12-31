@@ -3886,6 +3886,11 @@ RexxMethod2(RexxObjectPtr, stream_init, OSELF, self, CSTRING, name)
 {
     // create a new stream info member
     RexxBufferObject buffer = context->NewBuffer(sizeof(StreamInfo));
+    // no storage for the buffer: the error is raised on return
+    if (buffer == NULLOBJECT)
+    {
+        return NULLOBJECT;
+    }
     StreamInfo *stream_info = new ((void *)context->BufferData(buffer)) StreamInfo(self, name);
     context->SetObjectVariable("CSELF", buffer);
 
