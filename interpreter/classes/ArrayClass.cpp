@@ -443,11 +443,11 @@ void ArrayClass::checkMultiDimensional(const char *methodName)
 
 
 /**
- * INSERT and DELETE work only on single-dimensional arrays, so
- * their index must be a single subscript.  The array's own index
+ * INSERT, DELETE and SECTION work only on single-dimensional arrays,
+ * so their index must be a single subscript.  The array's own index
  * validation would accept more for an array that has no dimensions
  * yet (.Array~new): INSERT then turned it into a multi-dimensional
- * array, and DELETE went on without a position.
+ * array, and DELETE and SECTION went on without a position.
  *
  * @param index The index argument (a number, or an array of subscripts).
  */
@@ -1545,6 +1545,7 @@ ArrayClass* ArrayClass::sectionRexx(RexxObject *start, RexxObject *end)
 
     // the index is required
     requiredArgument(start, ARG_ONE);
+    requireSingleSubscript(start);
 
     size_t nstart;
     // validate the index
@@ -1772,7 +1773,15 @@ RexxObject* ArrayClass::previousRexx(RexxObject **arguments, size_t argCount)
     // go validate the index...just ignore if out of bounds
     validateIndex(arguments, argCount, ARG_ONE, IndexAccess, position);
 
-    // go locate the next item
+    // nothing precedes any index of an empty array.  This also covers several
+    // subscripts for an array that has no dimensions yet (.Array~new), which
+    // are accepted, but leave the position unset.
+    if (items() == 0)
+    {
+        return TheNilObject;
+    }
+
+    // go locate the previous item
     return convertIndex(previousIndex(position));
 }
 
