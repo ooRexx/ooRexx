@@ -50,7 +50,10 @@ pkgLocal~shortNames=.stringTable~of(("bugs"            ,"BUG"), -
                                     ("patches"         ,"PAT"))
 proj   ="p/oorexx/"
 host   ="https://sourceforge.net/"
-query  ="/search/?q=status%3Aaccepted+or+status%3Apending"
+/* tickets with the milestone of the next version are fixed in trunk only, not in
+   the release: leave them out (change it for each release) */
+nextMilestone="5.4.0"
+query  ="/search/?q=%28status%3Aaccepted+or+status%3Apending%29+AND+%21_milestone%3A"nextMilestone
 
 outArr=.array~new    -- array for redirected results
 
