@@ -332,6 +332,7 @@ Section "${LONGNAME} Core (required)" SecMain
   ${File} "${BINDIR}\" "socket.cls"
   ${File} "${BINDIR}\" "streamsocket.cls"
   ${File} "${BINDIR}\" "oosockets.cls"
+  ${File} "${BINDIR}\" "pac.cls"
   ${File} "${BINDIR}\" "mime.cls"
   ${File} "${BINDIR}\" "smtp.cls"
   ${File} "${BINDIR}\" "rxregexp.cls"

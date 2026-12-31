@@ -487,6 +487,7 @@ ERROR_MAP Message_map_table[] = {     /* table of major and minor errors   */
       MINOR(Error_System_service_tls)
       MINOR(Error_System_service_attribute_unknown)
       MINOR(Error_System_service_attribute_not_set)
+      MINOR(Error_System_service_proxy_script)
       MINOR(Error_System_service_user_defined)
   MAJOR(Error_Interpretation)
       MINOR(Error_Interpretation_initialization)

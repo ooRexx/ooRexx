@@ -488,6 +488,7 @@ ERROR_MESSAGE Message_table[] = {      /* table of major and minor errors   */
     MESSAGE(Error_System_service_tls, "TLS error: &1.")
     MESSAGE(Error_System_service_attribute_unknown, "Failure in system service: unable to determine the &1 attribute of \"&2\".")
     MESSAGE(Error_System_service_attribute_not_set, "Failure in system service: unable to set the &1 attribute of \"&2\".")
+    MESSAGE(Error_System_service_proxy_script, "Proxy script error: &1.")
     MESSAGE(Error_System_service_user_defined, "&1.")
     MESSAGE(Error_Interpretation, "Interpretation error.")
     MESSAGE(Error_Interpretation_initialization, "Interpretation error: unexpected failure initializing the interpreter.")

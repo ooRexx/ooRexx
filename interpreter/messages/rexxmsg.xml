@@ -4185,6 +4185,15 @@ Say Enter A, B, or C
       </SubMessage>
       <SubMessage>
         <Code>48</Code>
+        <Subcode>007</Subcode>
+        <MessageNumber>905</MessageNumber>
+        <Component>Rexx</Component>
+        <Severity>Warning</Severity>
+        <SymbolicName>Error_System_service_proxy_script</SymbolicName>
+        <Text>Proxy script error: <Sub position="1" name="description"/>.</Text>
+      </SubMessage>
+      <SubMessage>
+        <Code>48</Code>
         <Subcode>900</Subcode>
         <MessageNumber>640</MessageNumber>
         <Component>Rexx</Component>

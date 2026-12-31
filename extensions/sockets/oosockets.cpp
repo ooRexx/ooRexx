@@ -87,8 +87,8 @@
 
 #ifdef _WIN32
   // Schannel's SCH_CREDENTIALS and TLS 1.3 are declared for Windows 10 and
-  // later only; ooRexx's own build asks for Vista's API (_WIN32_WINNT
-  // 0x0600).
+  // later only, and whoever builds may ask for less (ooRexx's own build asked
+  // for Vista's API, _WIN32_WINNT 0x0600, until 5.4.0).
   #if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
     #undef _WIN32_WINNT
     #define _WIN32_WINNT 0x0A00
@@ -2520,23 +2520,17 @@ RexxMethod0(RexxObjectPtr, tls_openssl_version)
     return (RexxObjectPtr)context->String(osslVersionText.c_str());
 }
 
-// The error for a way into TLS when OpenSSL is not there.
-static RexxArrayObject opensslMissing(RexxMethodContext *context)
-{
-    std::string why;
-    osslLoad(why);
-    return errorArray(context, why, "OPENSSL", 0);
-}
-
-// TLS and DTLS need Windows 10 or Windows Server 2016: on an older Windows
-// every way into them says so, as it does on a system without OpenSSL, and
-// all the rest works (Rony, 30/12/2026; Schannel's errors there point
-// elsewhere, such as "wrong password for the PKCS#12 file"). NULLOBJECT on
-// any other system. RtlGetVersion, since GetVersionEx says 6.2 to a program
-// whose manifest does not name the later ones.
+// The version of a Windows before Windows 10 and Windows Server 2016, "6.2"
+// for instance (Windows 8); "" for any other system. Its own TLS and its
+// reading of certificate files do not do what ooSockets needs (a PKCS#12
+// file of today is "wrong password" there), so OpenSSL does all of it, as
+// with OOSOCKETS_TLS=openssl, whatever that says; without OpenSSL, every way
+// into TLS and DTLS says so, and all the rest works (Rony, 30/12/2026).
+// RtlGetVersion, since GetVersionEx says 6.2 to a program whose manifest
+// does not name the later ones.
 // OOSOCKETS_TEST_WINDOWS_VERSION: for the tests only, on every system, the
 // version times ten (63 is 6.3, Windows 8.1).
-static RexxArrayObject windowsTooOld(RexxMethodContext *context)
+static std::string olderWindows()
 {
     unsigned long major = 10, minor = 0;
 #ifdef _WIN32
@@ -2559,12 +2553,20 @@ static RexxArrayObject windowsTooOld(RexxMethodContext *context)
         major = (unsigned long)(test / 10);
         minor = (unsigned long)(test % 10);
     }
-    if (major >= 10)
+    return major >= 10 ? "" : std::to_string(major) + "." + std::to_string(minor);
+}
+
+// The error for a way into TLS when OpenSSL is not there.
+static RexxArrayObject opensslMissing(RexxMethodContext *context)
+{
+    std::string why;
+    osslLoad(why);
+    std::string older = olderWindows();
+    if (!older.empty())
     {
-        return NULLOBJECT;
+        why = "TLS and DTLS need OpenSSL before Windows 10 (this is Windows version " + older + "): " + why;
     }
-    return errorArray(context, "TLS and DTLS need Windows 10, Windows Server 2016 or later (this is Windows version " +
-                      std::to_string(major) + "." + std::to_string(minor) + ")", "WINDOWS", 0);
+    return errorArray(context, why, "OPENSSL", 0);
 }
 
 // OpenSSL's reason for an error, without its library prefix.
@@ -7759,15 +7761,11 @@ static bool useSchannel();
 
 // TLSOptions~nLoad(file, password): "OK" and the certificates in the file,
 // each as DER bytes; or an error ("ERROR", text, "", 0). Windows reads the
-// file itself (OpenSSL is not needed for it there).
+// file itself (OpenSSL is not needed for it there), but not an older one.
 RexxMethod2(RexxArrayObject, tls_load_certificates, CSTRING, file, OPTIONAL_CSTRING, password)
 {
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
 #ifdef _WIN32
+    if (olderWindows().empty())
     {
         std::string data, why;
         std::vector<std::string> ders;
@@ -7955,10 +7953,14 @@ static RexxArrayObject handshakeStep(RexxMethodContext *context, Sock *s, double
 /* to write; the waiting is done outside the lock, a slice at a time.         */
 /*----------------------------------------------------------------------------*/
 
-// OOSOCKETS_TLS, lowercase ("" when not set). Read each time a connection
-// starts TLS.
+// OOSOCKETS_TLS, lowercase ("" when not set); "openssl" on an older Windows,
+// whatever it says. Read each time a connection starts TLS.
 static std::string tlsChoice()
 {
+    if (!olderWindows().empty())
+    {
+        return "openssl";
+    }
     char buf[32] = "";
     DWORD n = GetEnvironmentVariableA("OOSOCKETS_TLS", buf, sizeof(buf));
     std::string v = n > 0 && n < sizeof(buf) ? buf : "";
@@ -7970,7 +7972,7 @@ static std::string tlsChoice()
 }
 
 // Whether Windows does TLS with Schannel: yes, unless OOSOCKETS_TLS is
-// "openssl".
+// "openssl", or Windows is an older one (olderWindows).
 static bool useSchannel()
 {
     return tlsChoice() != "openssl";
@@ -11105,11 +11107,6 @@ RexxMethod4(RexxArrayObject, socket_starttls, CSELF, cself, CSTRING, host, RexxA
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
 #ifdef _WIN32
     if (useSchannel())
     {
@@ -11877,11 +11874,6 @@ static bool clientIdentities(SSL_CTX *ctx, const TlsSettings &t, std::string &wh
 // and its key; else "ERROR", why. On Windows with Schannel, read by Windows.
 RexxMethod3(RexxArrayObject, tls_check_identity, CSTRING, file, CSTRING, password, RexxStringObject, bytes)
 {
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
     TlsIdentity one;
     one.file = file;
     one.password = password;
@@ -12147,11 +12139,6 @@ RexxMethod3(RexxArrayObject, socket_starttls_server, CSELF, cself, RexxArrayObje
     {
         return errorArray(context, "TLS has already started on this connection", "", 0);
     }
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
     std::string why;
 #ifdef _WIN32
     if (useSchannel())
@@ -12202,11 +12189,6 @@ RexxMethod2(RexxArrayObject, server_tls, CSELF, cself, RexxArrayObject, settings
     if (s == nullptr || (s->fd == BAD_SOCKET && !s->through))
     {
         return closedResult(context);
-    }
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
     }
     std::string why;
 #ifdef _WIN32
@@ -15984,9 +15966,9 @@ RexxMethod3(RexxArrayObject, network_system_proxy, CSTRING, url, int, ms, logica
 #if defined(_WIN32) || defined(__APPLE__)
         std::string key = std::string(discover ? "1" : "0") + std::to_string(ms) + " " + url;
 #else
-        // a desktop's settings are the same for every URL: one thread at most,
-        // even if it never ends
-        std::string key;
+        // a desktop's settings are the same for every URL: two threads at most
+        // (with discovery and without it), even if they never end
+        std::string key = discover ? "1" : "0";
 #endif
         std::shared_ptr<ProxyAsked> p;
         {
@@ -24020,11 +24002,6 @@ RexxMethod9(RexxArrayObject, dtls_connect, CSTRING, host, CSTRING, port, RexxArr
         sock_t &fd;
         ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
     } adoptedGuard{adopted};
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
 #ifdef _WIN32
@@ -24388,11 +24365,6 @@ RexxMethod5(RexxArrayObject, dtls_listen, CSTRING, port, CSTRING, address, RexxA
         sock_t &fd;
         ~AdoptedGuard() { if (fd != BAD_SOCKET) { closesock(fd); } }
     } adoptedGuard{adopted};
-    RexxArrayObject tooOld = windowsTooOld(context);
-    if (tooOld != NULLOBJECT)
-    {
-        return tooOld;
-    }
     TlsSettings t = tlsSettings(context, settings);
     const char *minVersion = t.minVersion.c_str();
     if (!opensslHere())

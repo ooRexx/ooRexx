@@ -55,12 +55,16 @@
                                   the port also after a blank; the hosts without a
                                   proxy, or, if reversed is "1", the only ones with
                                   it; and the http one's user, if it is apart
+     "SCRIPT", address            a desktop's script, for the program to fetch and
+                                  run: a URL or a path
+     "DISCOVER"                   a desktop's: ask the network for a script
    A URL is "http://", "https://" or, for both FTP and FTPS, "ftp://": the FTP
    proxy of the settings, or the HTTPS one if there is none (Rony, 22/12/2026).
    The settings may name a script (PAC), or say that the network is to be asked
-   for one (WPAD: not looked at if discover is false). The system finds it,
-   fetches it and runs it (Rony, 21/12/2026: no code of ours for that), in ms
-   at most. One that cannot be had counts as if there were none, as for the
+   for one (WPAD: not looked at if discover is false). Windows and macOS find it,
+   fetch it and run it (Rony, 21/12/2026: no code of ours for that), in ms at
+   most; the desktops leave that to each program (oosockets.cls, with pac.cls).
+   One that cannot be had counts as if there were none, as for the
    browsers: a portable computer has its company's settings at home too.
 
    Measured on GitHub (branch system-proxy-probe, 21/12/2026): on Windows
@@ -665,7 +669,17 @@ private:
     void *settings;
 };
 
-inline ProxyAnswer gnomeProxy()
+// A script's address, or, if there is none, that the network be asked for one.
+inline ProxyAnswer script(const std::string &address, bool discover)
+{
+    if (!address.empty())
+    {
+        return ProxyAnswer({"SCRIPT", address});
+    }
+    return ProxyAnswer(1, discover ? "DISCOVER" : "NONE");
+}
+
+inline ProxyAnswer gnomeProxy(bool discover)
 {
     static const Gio gio;
     ProxyAnswer none(1, "NONE");
@@ -674,9 +688,14 @@ inline ProxyAnswer gnomeProxy()
         return none;
     }
     // "none"; "auto", a script, named (autoconfig-url) or for the network to
-    // name: none of ours can run one yet, so it is as one that cannot be had
+    // name; "manual"
     GnomeSettings all(gio, "org.gnome.system.proxy");
-    if (all.text("mode") != "manual")
+    std::string mode = all.text("mode");
+    if (mode == "auto")
+    {
+        return script(all.text("autoconfig-url"), discover);
+    }
+    if (mode != "manual")
     {
         return none;
     }
@@ -725,7 +744,7 @@ inline void readKde(const std::string &path, std::map<std::string, std::string> 
     }
 }
 
-inline ProxyAnswer kdeProxy()
+inline ProxyAnswer kdeProxy(bool discover)
 {
     std::map<std::string, std::string> keys;
     std::string dir = environment("XDG_CONFIG_HOME");
@@ -749,8 +768,12 @@ inline ProxyAnswer kdeProxy()
         from = colon + 1;
     }
     // 1, proxies; 4, the names of the environment's variables that have them;
-    // 0, none; 2 and 3, a script, named or for the network to name (see gnomeProxy)
+    // 0, none; 2 and 3, a script, named or for the network to name
     std::string type = keys["ProxyType"];
+    if (type == "2" || type == "3")
+    {
+        return script(type == "2" ? keys["Proxy Config Script"] : "", discover);
+    }
     if (type != "1" && type != "4")
     {
         return ProxyAnswer(1, "NONE");
@@ -772,12 +795,12 @@ inline ProxyAnswer kdeProxy()
 
 } // namespace sysproxy
 
-inline ProxyAnswer systemProxy(const std::string &, int, bool)
+inline ProxyAnswer systemProxy(const std::string &, int, bool discover)
 {
     switch (sysproxy::desktop())
     {
-        case 'G': return sysproxy::gnomeProxy();
-        case 'K': return sysproxy::kdeProxy();
+        case 'G': return sysproxy::gnomeProxy(discover);
+        case 'K': return sysproxy::kdeProxy(discover);
         default:  return ProxyAnswer(1, "NONE");
     }
 }

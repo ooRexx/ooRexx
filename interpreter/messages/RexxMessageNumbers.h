@@ -822,6 +822,7 @@
 #define Error_System_service_attribute_not_set_msg                   902
 #define Error_Incorrect_method_collection_contains_itself_msg        903
 #define Error_Incorrect_method_argument_must_be_msg                  904
+#define Error_System_service_proxy_script_msg                        905
 
 
 #endif

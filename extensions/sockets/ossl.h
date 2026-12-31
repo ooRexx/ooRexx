@@ -60,7 +60,8 @@
  *            by its bare name (the current directory and the PATH would be
  *            searched: a planted DLL). Windows needs it only for DTLS and
  *            for OOSOCKETS_TLS=openssl: TLS is Schannel's (and the DTLS
- *            client too, without OpenSSL).
+ *            client too, without OpenSSL). Before Windows 10, OpenSSL does
+ *            all of it.
  *
  * Include it after ossl_decl.h (the declarations of OpenSSL's functions,
  * ours: no header of OpenSSL is needed to build): from here on, each name

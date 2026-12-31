@@ -9271,9 +9271,12 @@ halted:
 -- The class's own state: the limit of the lookups without a timeout of
 -- their own, and the name servers lookup asks, .nil the system's.
 ::method activate class
-  expose limit servers proxyDiscovery proxyBasic proxyLogon proxyService proxyProtection
+  expose limit servers proxyDiscovery proxyBasic proxyLogon proxyService proxyProtection proxyComputedNames scripts idle slow
   limit = .nil; servers = .nil; proxyDiscovery = .true; proxyBasic = .true; proxyLogon = "KERBEROS"; proxyService = .nil
-  proxyProtection = "NONE"
+  proxyProtection = "NONE"; proxyComputedNames = .false
+  scripts = .stringTable~new                 -- the proxy scripts fetched: see proxyScript
+  idle = .queue~new                          -- ... read by pac.cls, and free: see scriptAnswer
+  slow = .stringTable~new                    -- ... and what is known not to work: see scriptProxies
 
 /** lookupTimeout (P21): the seconds a lookup of a name may take when it has
     no timeout of its own; .nil, the default: as long as the system's
@@ -9737,6 +9740,19 @@ halted:
     raise syntax 88.927 array("proxyDiscovery", value)
   proxyDiscovery = value
 
+/** proxyComputedNames (class attribute): the names that a proxy script that
+    ooSockets runs itself (see proxyFor) may look up: .false (the default), the
+    target's host and those written in the script; .true, those that it makes
+    too ("dnsResolve(host + '.example')"), with which a script could tell
+    somebody which hosts are asked for. (Tom Dyer's rule; Rony, 26/12/2026.) */
+::attribute proxyComputedNames get class unguarded
+::attribute proxyComputedNames set class unguarded
+  expose proxyComputedNames
+  use strict arg value
+  if value \== .true & value \== .false then
+    raise syntax 88.927 array("proxyComputedNames", value)
+  proxyComputedNames = value
+
 /** proxyFor(target [, timeout]) (P19, R11): the proxy that this machine's
     settings give for a connection to target, a host or a URL: a URL, for
     viaProxy, or .nil, none. The settings are, first, the environment variables
@@ -9746,11 +9762,14 @@ halted:
     no_proxy, the hosts to connect to directly. In lowercase or in capitals, in
     this order. If none of them gives a proxy, the system's own settings, on
     Windows and macOS, and the desktop's elsewhere: GNOME's and KDE's (what
-    XDG_CURRENT_DESKTOP says), whose scripts are not run yet. This machine itself has never a proxy. What is not a
-    proxy's URL: 48.3.
+    XDG_CURRENT_DESKTOP says). This machine itself has never a proxy. What is
+    not a proxy's URL: 48.3.
     The system's settings may have a script to fetch: timeout, the seconds that
-    it may take (.nil, the default: lookupTimeout's, or 10); then, and if it
-    cannot be fetched, it is as if there were none; 0 is refused. A script may
+    it may take (.nil, the default: lookupTimeout's, or 10); if it cannot be
+    fetched, it is as if there were none; 0 is refused. Windows and macOS fetch
+    it and run it themselves; elsewhere ooSockets does, with pac.cls, and one that
+    pac.cls refuses, that fails or that takes too long is an error, 48.3: not a
+    direct connection in silence (Rony, 26/12/2026). A script may
     give several proxies: this is the first; proxiesFor gives them all. */
 ::method proxyFor class unguarded
   signal on halt name halted
@@ -9836,7 +9855,9 @@ halted:
       r = self~nSystemProxy(asked~string, trunc(min(timeout, 3600) * 1000), proxyDiscovery)
     end
     if r[1] \== "OK" then self~raiseLookup(r, "the system's proxy settings")
-    list = systemProxiesFrom(r[2], kind, host, port)
+    if wordPos(r[2][1], "SCRIPT DISCOVER") > 0 then
+      list = self~scriptProxies(r[2], asked~string, host, timeout, started~fullDate)
+    else list = systemProxiesFrom(r[2], kind, host, port)
     if list~items == 0 then return .array~of("")
     do proxy over list
       if proxy == "" then iterate
@@ -9850,6 +9871,144 @@ halted:
   r = urlParts(proxy)
   if r[1] == "OK" then return .array~of(proxy)
   raise syntax 48.3 additional (failureItems("the environment variable" name "is not a proxy's URL:" r[2] "(" || urlShown(proxy) || ")", "EINVAL", 0, "", "PROXY"))
+halted:
+  raise propagate
+
+-- What a script of the settings says for a URL (says: sysproxy.h's "SCRIPT" or
+-- "DISCOVER"), in seconds from started, its fetching included: as
+-- systemProxiesFrom. Empty if there is no such script. One that is refused or
+-- fails: 48.3, with the reason. That it is refused is known at once the next
+-- time, and for a minute that it took too long, for who would wait no longer:
+-- each proxyFor would cost that time again.
+::method scriptProxies class private unguarded
+  expose slow
+  signal on halt name halted
+  use arg says, url, host, seconds, started
+  -- The network is asked by name alone, with the domains that the system
+  -- adds to a name (as Chromium): never those above, which may be another's.
+  address = "http://wpad/wpad.dat"
+  if says[1] == "SCRIPT" then address = says[2]
+  text = self~proxyScript(address, seconds, started)
+  if text == .nil then return .array~new
+  numeric digits 20
+  r = .nil
+  was = slow[text]
+  if was \== .nil then do
+    age = (.DateTime~new~fullDate - was[1]) / 1000000
+    if age >= 0, age < 60, was[2] == .nil | seconds <= was[2] then r = was[3]
+  end
+  if r == .nil then do
+    r = self~scriptAnswer(text, url, host~strip("L", "[")~strip("T", "]"), seconds, started)
+    if r[1] == "REFUSED" | r[1] == "SLOW" then do
+      if slow~items > 20 then slow~empty
+      waited = .nil
+      if r[1] == "SLOW" then waited = seconds
+      slow[text] = .array~of(.DateTime~new~fullDate, waited, r)
+    end
+  end
+  list = .array~new
+  if r[1] == "ANSWER" then do
+    list = scriptProxiesFrom(r[2])
+    if list~items == 0 then r = .array~of("FAILED", "nothing in its answer is a proxy:" urlVisible(r[2]~left(200)~strip))
+  end
+  where = "the proxy script" urlShown(address)
+  select case r[1]
+    when "ANSWER" then return list
+    when "SLOW", "LATE" then
+      raise syntax 48.3 additional (failureItems("timed out ("where")", "ETIMEDOUT", 0, "", "PROXY"))
+    otherwise
+      raise syntax 48.3 additional (failureItems(where "cannot be used:" r[2], "EINVAL", 0, "", "PROXY"))
+  end
+halted:
+  raise propagate
+
+-- Runs a script (text) with pac.cls, within seconds from started: an Array,
+-- "ANSWER" and what it returns; "REFUSED" and why: pac.cls does not take it, for
+-- any URL; "FAILED" and why; "SLOW", its time was over; "LATE", so was it, but
+-- a name server had taken it. A script that has been read is kept (idle), each
+-- for one activity at a time: findProxy is guarded, and who waited for another's
+-- would not see a HALT.
+::method scriptAnswer class private unguarded
+  expose idle proxyComputedNames
+  signal on halt name halted
+  use arg text, url, host, seconds, started
+  resolver = .ScriptResolver~new(seconds, started)
+  pac = .nil; what = "REFUSED"; answer = .nil
+  do
+    -- (those of another script are of no more use)
+    do until pac \== .nil
+      kept = idle~pull
+      if kept == .nil then leave
+      if kept[1] == text then pac = kept[2]
+    end
+    if pac == .nil then pac = pacClass()~new(text, resolver, max(timeLeft(seconds, started), 0.001))
+    what = "FAILED"
+    pac~resolver = resolver
+    pac~computedNames = proxyComputedNames
+    pac~maxLookups = 11                        -- the host, and ten others (Rony, 25/12/2026)
+    pac~maxSeconds = max(timeLeft(seconds, started), 0.001)
+    answer = pac~findProxy(url, host)
+    pac~resolver = .nil
+    if idle~items < 4 then idle~queue(.array~of(text, pac))
+  catch c = syntax
+    -- a HALT inside pac.cls, whose methods have no label for it, is this
+    if c~code == "4.1" then what = "HALT"
+    else do
+      why = c~message
+      if why == .nil then why = c~errorText
+      kind = ""
+      if c~code == "48.7" then parse value c~additional[1] with kind ": " why    -- pac.cls's own
+      else if why~right(1) == "." then why = why~left(why~length - 1)
+      if kind == "PAC-LIMIT", why~pos("seconds") > 0 then do
+        what = "SLOW"
+        if resolver~late then what = "LATE"
+      end
+    end
+  end
+  if answer \== .nil then return .array~of("ANSWER", answer)
+  if what == "HALT" then raise halt
+  return .array~of(what, urlVisible(why))
+halted:
+  raise propagate
+
+-- The script at address, a URL or a path; .nil, it cannot be had. One that was
+-- fetched is kept five minutes; that it could not be, one, for who would wait
+-- no longer than was waited then. Only the last address's: when the settings
+-- name another script, what was kept is dropped at once (Rony, 22/12/2026).
+::method proxyScript class private unguarded
+  expose scripts
+  signal on halt name halted
+  use arg address, seconds, started
+  numeric digits 20
+  if \scripts~hasIndex(address) then scripts~empty
+  path = scriptPath(address)
+  if path \== .nil then return scriptFile(path, address)
+  left = timeLeft(seconds, started)
+  kept = scripts[address]
+  if kept \== .nil then do
+    age = (.DateTime~new~fullDate - kept[2]) / 1000000
+    if kept[4] \== "" then do                    -- it is there, but of no use
+      if age >= 0, age < 60 then call scriptUnusable address, kept[4]
+    end
+    else if kept[1] \== .nil then do
+      if age >= 0, age < 300 then return kept[1]
+    end
+    else if age >= 0, age < 60, left <= kept[3] then return .nil
+  end
+  r = httpFetch(address, "", left, "PAC")
+  text = .nil; why = ""
+  if r[1] == "OK" then do
+    text = scriptText(r[2])
+    -- (a page of HTML, or an empty one, as a hotel's network gives for any
+    -- address until one logs on, counts as not found; anything else that is
+    -- there, but of no use, is an error: Rony, 29/12/2026)
+    begin = text~strip("L", "EFBBBF090A0D20"x)
+    if begin == "" | begin~startsWith("<") then text = .nil
+  end
+  else if r[2]~startsWith("the answer is larger than") then why = r[2]
+  scripts[address] = .array~of(text, .DateTime~new~fullDate, seconds, why)
+  if why \== "" then call scriptUnusable address, why
+  return text
 halted:
   raise propagate
 
@@ -10789,6 +10948,7 @@ halted:
 
 -- Whether host is this machine: localhost, its name, or one of its addresses.
 ::routine thisMachine
+  signal on halt name halted
   use arg host
   b = addressBytes(host)
   if b == .nil then do
@@ -10796,7 +10956,8 @@ halted:
     if name == "localhost" | name~endsWith(".localhost") then return .true
     do
       return name == .Network~localHostName~lower
-    catch syntax
+    catch c = syntax
+      if c~code == 4.1 then raise halt
       return .false
     end
   end
@@ -10806,10 +10967,12 @@ halted:
     do a over .Network~localAddresses
       if addressBytes(a) == b then return .true
     end
-  catch syntax
-    nop
+  catch c = syntax
+    if c~code == 4.1 then raise halt
   end
   return .false
+halted:
+  raise propagate
 
 -- A proxy's URL as proxyFor gives it: a URL; "", .nil.
 ::routine proxyMade
@@ -10896,6 +11059,216 @@ halted:
       else if says[5] \== "" then list~append(desktopProxy(says[5], "socks5h", "", ""))
     end
     otherwise nop
+  end
+  return list
+halted:
+  raise propagate
+
+-- pac.cls's class PacScript. pac.cls (Tom Dyer's) is next to this file; it is
+-- read when the first script is to be run, as few programs need it, and by its
+-- path: "pac.cls" alone could be another's, in the program's directory.
+::routine pacClass
+  signal on halt name halted
+  class = .local["OOSOCKETS.PACSCRIPT"]
+  if class \== .nil then return class
+  me = .context~package~name
+  file = .File~new("pac.cls", .File~new(me)~absoluteFile~parent)~absolutePath
+  if \.File~new(file)~exists then
+    raise syntax 48.3 additional (failureItems("pac.cls, which runs proxy scripts, is not next to oosockets.cls ("file")", "ENOENT", 0, "", "PROXY"))
+  class = .Package~new(file)~findPublicClass("PACSCRIPT")
+  .local["OOSOCKETS.PACSCRIPT"] = class
+  return class
+halted:
+  raise propagate
+
+-- What a script may ask of the network (pac.cls's resolver).
+::class ScriptResolver private
+::attribute late get                           -- a lookup's time was over
+::method init
+  expose seconds started late
+  use strict arg seconds, started
+  late = .false
+-- A host's addresses, IPv4 and IPv6; none, an empty Array.
+::method dnsResolveEx unguarded
+  expose seconds started late
+  signal on halt name halted
+  use strict arg name
+  out = .array~new
+  if name == "" then return out
+  left = timeLeft(seconds, started)
+  if left <= 0 then return out
+  do
+    do a over .Network~resolve(name, left)
+      if a~pos("%") == 0 then out~append(a)    -- a link's, of no use to a script
+    end
+  catch c = syntax
+    if c~code == 4.1 then raise halt
+    if timeLeft(seconds, started) <= 0 then late = .true
+  end
+  return out
+halted:
+  raise propagate
+-- This machine's address, as Chromium gives it; and all of them.
+::method myIpAddress unguarded
+  signal on halt name halted
+  list = outsideAddresses()
+  if list~items == 0 then return "127.0.0.1"
+  return list[1]
+halted:
+  raise propagate
+::method myIpAddressEx unguarded
+  signal on halt name halted
+  return outsideAddresses()
+halted:
+  raise propagate
+
+-- The path of a script that is a file's: "/a/b" or "file:///a/b"; "", a file of
+-- another machine's; .nil, it is no file.
+::routine scriptPath
+  signal on halt name halted
+  use arg address
+  if address~left(1) == "/" then return address
+  if address~left(7)~lower \== "file://" then return .nil
+  parse value address~substr(8) with host "/" path
+  if host \== "", host~lower \== "localhost" then return ""
+  parse var path path "#"
+  path = urlDecoded(path)
+  if path == .nil then return ""
+  return "/"path
+halted:
+  raise propagate
+
+-- A file's script; .nil, there is none. One that is there, but cannot be read
+-- or is too large, is an error. Not what is no file: a pipe would wait for ever.
+::routine scriptFile
+  signal on halt name halted
+  use arg path, address
+  if path == "" | path~pos("00"x) > 0 then return .nil
+  f = .File~new(path)
+  if \f~exists then return .nil
+  if \f~isFile then call scriptUnusable address, "it is no file"
+  size = f~length
+  if size > 1048576 then call scriptUnusable address, "it is larger than 1048576 bytes"
+  if size == 0 then return ""
+  text = .nil
+  s = .Stream~new(path)
+  do
+    if s~open("READ SHARED") == "READY:" then text = s~charIn(1, size)
+  catch c = syntax
+    if c~code == 4.1 then raise halt           -- (a HALT inside a Stream's method)
+    text = .nil
+  catch notready
+    text = .nil
+  finally
+    s~close
+  end
+  if text == .nil then call scriptUnusable address, "it cannot be read"
+  return scriptText(text)
+halted:
+  raise propagate
+
+-- A script that is there, but cannot be used: 48.3 with the reason.
+::routine scriptUnusable
+  signal on halt name halted
+  use arg address, why
+  raise syntax 48.3 additional (failureItems("the proxy script" urlShown(address) "cannot be used:" why, "EINVAL", 0, "", "PROXY"))
+halted:
+  raise propagate
+
+-- A script's text: one in UTF-16 (its first two bytes, the byte order mark,
+-- say so) in UTF-8, as Chromium reads it; any other as it is.
+::routine scriptText
+  signal on halt name halted
+  use arg data
+  if wordPos(data~left(2)~c2x, "FFFE FEFF") == 0 then return data
+  low = 0; high = 1                            -- the least significant byte first
+  if data~left(2) == "FEFF"x then do; low = 1; high = 0; end
+  out = .mutableBuffer~new(, data~length)
+  first = 0                                    -- of a pair of surrogates
+  do i = 3 to data~length - 1 by 2
+    if data~subchar(i + high) == "00"x, data~subchar(i + low) < "80"x then do
+      out~append(data~subchar(i + low))
+      iterate
+    end
+    u = (data~subchar(i + high) || data~subchar(i + low))~c2d
+    if u >= 55296, u < 56320 then do; first = u; iterate; end
+    if u >= 56320, u < 57344, first > 0 then u = 65536 + (first - 55296) * 1024 + u - 56320
+    first = 0
+    select
+      when u < 2048 then out~append(d2c(192 + u % 64), d2c(128 + u // 64))
+      when u < 65536 then out~append(d2c(224 + u % 4096), d2c(128 + u % 64 // 64), d2c(128 + u // 64))
+      otherwise out~append(d2c(240 + u % 262144), d2c(128 + u % 4096 // 64), d2c(128 + u % 64 // 64), d2c(128 + u // 64))
+    end
+  end
+  return out~string
+halted:
+  raise propagate
+
+-- This machine's addresses towards the outside, IPv4 first: those that a
+-- datagram to a far address would leave from (none is sent: connect only
+-- chooses the way), or, without a way out, those that it has.
+::routine outsideAddresses
+  signal on halt name halted
+  out = .array~new
+  do to over .array~of("8.8.8.8", "2001:4860:4860::8888")
+    s = .nil
+    do
+      s = .UDPSocket~new
+      s~connect(to, 53)
+      a = s~localAddress
+      if a~pos("%") == 0, \outsideNone(a) then out~append(a)
+    catch c = syntax
+      if c~code == 4.1 then raise halt
+      nop                                      -- no way there
+    finally
+      if s \== .nil then s~close
+    end
+  end
+  if out~items > 0 then return out
+  do
+    all = .Network~localAddresses
+  catch c = syntax
+    if c~code == 4.1 then raise halt
+    return out
+  end
+  do six over .array~of(.false, .true)
+    do a over all
+      if a~pos(":") > 0 == six, a~pos("%") == 0, \outsideNone(a) then out~append(a)
+    end
+  end
+  return out
+halted:
+  raise propagate
+
+::routine outsideNone
+  signal on halt name halted
+  use arg a
+  return a == "" | a == "0.0.0.0" | a == "::" | a == "::1" | a~left(4) == "127."
+halted:
+  raise propagate
+
+-- What a script returned, "PROXY a:1; SOCKS b:2; DIRECT": as systemProxiesFrom.
+-- What is none of these, or no address, is passed over, as the browsers do.
+::routine scriptProxiesFrom
+  signal on halt name halted
+  use arg text
+  list = .array~new
+  do entry over text~translate(" ", "09"x)~makeArray(";")
+    parse var entry what name rest
+    if rest \= "" then iterate
+    select case what~upper
+      when "DIRECT" then do
+        if name == "" then list~append("")
+        iterate
+      end
+      when "PROXY", "HTTP" then scheme = "http"
+      when "HTTPS" then scheme = "https"
+      when "SOCKS", "SOCKS4" then scheme = "socks4"   -- see systemProxiesFrom
+      when "SOCKS5" then scheme = "socks5h"
+      otherwise iterate
+    end
+    if name == "" | name~verify("/?#@", "M") > 0 then iterate
+    if urlParts(scheme"://"name)[1] == "OK" then list~append(scheme"://"name)
   end
   return list
 halted:
@@ -12906,7 +13279,8 @@ halted:
 
 -- The bytes at url (http://), within seconds (.nil: no limit): an Array,
 -- "OK" and the data, or "ERROR" and why not. kind: "OCSP" (body, the
--- request), "CRL" (up to 64 MB), "CERT".
+-- request), "CRL" (up to 64 MB), "CERT"; "PAC", a proxy script, for which
+-- https:// is good too.
 ::routine httpFetch
   use arg url, body, seconds, kind
   signal on halt name halted
@@ -12933,7 +13307,8 @@ halted:
 halted:
   raise propagate
 
--- httpOnce, following up to three redirects to http://.
+-- httpOnce, following up to three redirects to http:// (a proxy script's: to
+-- https:// too, and from there not back to http://).
 ::routine httpFollow
   use arg url, method, body, kind, limit, seconds, started
   signal on halt name halted
@@ -12941,17 +13316,19 @@ halted:
   -- only what RFC 3986 allows: CR LF in a certificate's address would
   -- write a request of its own (Rony's F2, 13/12/2026)
   if \uriClean(url) then return .array~of("ERROR", "not a valid address:" uriShown(url))
-  if url~left(7)~lower \== "http://" then return .array~of("ERROR", "not an http:// address")
+  if url~left(7)~lower \== "http://", kind \== "PAC" | url~left(8)~lower \== "https://" then
+    return .array~of("ERROR", "not an http:// address")
   u = httpResolve(.nil, url)
   if u == .nil then return .array~of("ERROR", "not a valid address:" uriShown(url))
   do redirects = 0 to 3
     r = httpOnce(u, method, body, kind, limit, seconds, started)
     if r[1] \== "REDIRECT" then return r
     location = r[2]
+    from = u~scheme
     if uriClean(location) then u = httpResolve(u, location)
     else u = .nil
     if u == .nil then return .array~of("ERROR", "redirected to" uriShown(location)", not a valid address")
-    if u~scheme \== "http" then
+    if u~scheme \== "http" | from == "https", kind \== "PAC" | u~scheme \== "https" then
       return .array~of("ERROR", "redirected to" location", not an http:// address")
   end
   return .array~of("ERROR", "more than three redirects")
@@ -13007,9 +13384,12 @@ halted:
   do
     left = timeLeft(seconds, started)
     if left \== .nil, left <= 0 then return .array~of("ERROR", "timed out")
-    s = .TCPSocket~new(u~host, u~port, left)
+    if u~scheme == "https" then s = .TLSSocket~new(u~host, u~port, , left)
+    else s = .TCPSocket~new(u~host, u~port, left)
     request = method u~target "HTTP/1.1" || crlf || "Host:" u~authority || crlf || "User-Agent: ooSockets" || crlf -
               || "Connection: close" || crlf
+    -- (without it a server may send any coding: RFC 9110, 12.5.3)
+    if kind == "PAC" then request = request || "Accept-Encoding: identity" || crlf
     if method == "POST" then
       request = request || "Content-Type: application/ocsp-request" || crlf || "Content-Length:" body~length || crlf
     request = request || crlf
@@ -13073,6 +13453,7 @@ halted:
     if s \== .nil then s~close
   end
   if c \== .nil then do
+    if c~code == 4.1 then raise halt           -- (it is no fault of the server's)
     if c~code == 48.3 then return .array~of("ERROR", c~additional[1])
     return .array~of("ERROR", c~message)
   end
