@@ -1682,15 +1682,16 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
         return EEXIST;
     }
 
-    // the from file must exist
-    struct stat64 fromStat;
-    if (stat64(fromFile, &fromStat) == -1)
+    // the from file must exist and we must be able to open it for reading
+    AutoClose fromHandle = open64(fromFile, O_RDONLY);
+    if (fromHandle == -1)
     {
         return errno;
     }
-    // and we must be abl to open it for reading
-    AutoClose fromHandle = open64(fromFile, O_RDONLY);
-    if (fromHandle == -1)
+    // from here on, ask the open files and not their names: somebody else may
+    // give a name to another file while we are copying
+    struct stat64 fromStat;
+    if (fstat64(fromHandle, &fromStat) == -1)
     {
         return errno;
     }
@@ -1737,23 +1738,24 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
         }
     }
 
-    if (fromHandle.close() == -1)
-    {
-        return errno;
-    }
-    if (toHandle.close() == -1)
-    {
-        return errno;
-    }
     // if asked to preserve the timestamps, then
     // copy the stat information from the from file.
     // NB, the access time is the last access before this copy operation.
     if (preserveTimestamps)
     {
+#if defined(ORX_WASM)
         struct utimbuf timebuf;
         timebuf.actime = fromStat.st_atime;
         timebuf.modtime = fromStat.st_mtime;
         utime(toFile, &timebuf);
+#else
+        struct timespec times[2];
+        times[0].tv_sec = fromStat.st_atime;
+        times[0].tv_nsec = 0;
+        times[1].tv_sec = fromStat.st_mtime;
+        times[1].tv_nsec = 0;
+        futimens(toHandle, times);
+#endif
     }
 
     // if we created this file or preserveMode was specified,
@@ -1762,7 +1764,20 @@ int copyFileDereferenceSymbolicLinks(const char *fromFile, const char *toFile, b
     // program that runs as that user.
     if (toFileCreated || preserveMode)
     {
+#if defined(ORX_WASM)
         chmod(toFile, fromStat.st_mode & ~(S_ISUID | S_ISGID));
+#else
+        fchmod(toHandle, fromStat.st_mode & ~(S_ISUID | S_ISGID));
+#endif
+    }
+
+    if (fromHandle.close() == -1)
+    {
+        return errno;
+    }
+    if (toHandle.close() == -1)
+    {
+        return errno;
     }
     return 0;
 }
