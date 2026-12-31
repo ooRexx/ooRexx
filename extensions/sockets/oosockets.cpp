@@ -2739,6 +2739,17 @@ static TrustError opensslTrustError(long v)
             t.name = "X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE"; t.text = CERT_UNTRUSTED; break;
         case X509_V_ERR_CERT_UNTRUSTED:
             t.name = "X509_V_ERR_CERT_UNTRUSTED"; t.text = CERT_UNTRUSTED; break;
+        // OpenSSL 3.0's first releases (3.0.2: Ubuntu 22.04) say why a trusted
+        // certificate with the issuer's name is not the issuer: another of
+        // selfSigned's, which all have the same name
+        case X509_V_ERR_SUBJECT_ISSUER_MISMATCH:
+            t.name = "X509_V_ERR_SUBJECT_ISSUER_MISMATCH"; t.text = CERT_UNTRUSTED; break;
+        case X509_V_ERR_AKID_SKID_MISMATCH:
+            t.name = "X509_V_ERR_AKID_SKID_MISMATCH"; t.text = CERT_UNTRUSTED; break;
+        case X509_V_ERR_AKID_ISSUER_SERIAL_MISMATCH:
+            t.name = "X509_V_ERR_AKID_ISSUER_SERIAL_MISMATCH"; t.text = CERT_UNTRUSTED; break;
+        case X509_V_ERR_KEYUSAGE_NO_CERTSIGN:
+            t.name = "X509_V_ERR_KEYUSAGE_NO_CERTSIGN"; t.text = CERT_UNTRUSTED; break;
         case X509_V_ERR_CERT_REVOKED:
             t.name = "X509_V_ERR_CERT_REVOKED"; t.text = CERT_REVOKED; break;
         case X509_V_ERR_INVALID_PURPOSE:
@@ -12672,6 +12683,288 @@ RexxMethod1(RexxArrayObject, tls_sha256, RexxStringObject, data)
     }
     return statusResult(context, "OK", context->NewString((const char *)md, size));
 #endif
+}
+
+/* ---- making a certificate (R8) ------------------------------------------- */
+
+// Certificate~selfSigned puts the certificate together in Rexx, so that it is
+// the same on every system; here is what Rexx cannot do: the key, the
+// signature, and a file only its owner can read. OpenSSL makes them, and on
+// Windows its own CNG, whichever does TLS (no OpenSSL is needed there).
+
+static const int RSA_BITS = 3072;      // as strong as P-256; no shorter ones (Rony, 31/12/2026)
+
+#ifdef _WIN32
+
+static RexxArrayObject cngError(RexxMethodContext *context, const char *what, NTSTATUS status)
+{
+    return errorArray(context, what, "", (long long)(unsigned long)status);
+}
+
+// A CNG algorithm, key and hash, closed at the end.
+struct CngWork
+{
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_KEY_HANDLE key = nullptr;
+    ~CngWork()
+    {
+        if (key != nullptr) BCryptDestroyKey(key);
+        if (alg != nullptr) BCryptCloseAlgorithmProvider(alg, 0);
+    }
+};
+
+#else
+
+static RexxArrayObject keyError(RexxMethodContext *context, const char *what)
+{
+    unsigned long e = ERR_peek_last_error();
+    const char *reason = e != 0 ? ERR_reason_error_string(e) : nullptr;
+    RexxArrayObject r = errorArray(context, what, "", (long long)e, reason != nullptr ? reason : "");
+    ERR_clear_error();
+    return r;
+}
+
+// What one of OpenSSL's i2d functions writes.
+static std::string keyDer(int (*i2d)(const EVP_PKEY *, unsigned char **), const EVP_PKEY *key)
+{
+    int n = i2d(key, nullptr);
+    if (n <= 0)
+    {
+        return "";
+    }
+    std::string out((size_t)n, '\0');
+    unsigned char *p = (unsigned char *)&out[0];
+    return i2d(key, &p) == n ? out : "";
+}
+
+#endif
+
+// nMakeKey(rsa): "OK", the key as nSign takes it, 16 random bytes, and
+//   "DER": the public key (SubjectPublicKeyInfo) and the private one (SEC1's
+//     ECPrivateKey, PKCS#1's RSAPrivateKey); or
+//   "RAW" (Windows), numbers: X and Y together, and d; for RSA e, n, p, q,
+//     d mod p-1, d mod q-1, the coefficient and d.
+RexxMethod1(RexxArrayObject, tls_make_key, logical_t, rsa)
+{
+    const char *cannot = "cannot make a key";
+    unsigned char random[16];
+    if (!systemRandom(random, sizeof(random)))
+    {
+        return errorArray(context, "cannot make a key: the system gives no random numbers", "", 0);
+    }
+    RexxArrayObject r = statusResult(context, "OK");
+#ifdef _WIN32
+    CngWork w;
+    NTSTATUS s = BCryptOpenAlgorithmProvider(&w.alg, rsa ? BCRYPT_RSA_ALGORITHM : BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0);
+    if (s >= 0) s = BCryptGenerateKeyPair(w.alg, &w.key, rsa ? RSA_BITS : 256, 0);
+    if (s >= 0) s = BCryptFinalizeKeyPair(w.key, 0);
+    LPCWSTR type = rsa ? BCRYPT_RSAFULLPRIVATE_BLOB : BCRYPT_ECCPRIVATE_BLOB;
+    ULONG n = 0;
+    if (s >= 0) s = BCryptExportKey(w.key, nullptr, type, nullptr, 0, &n, 0);
+    std::vector<UCHAR> blob(n);
+    if (s >= 0) s = BCryptExportKey(w.key, nullptr, type, blob.data(), n, &n, 0);
+    if (s < 0)
+    {
+        return cngError(context, cannot, s);
+    }
+    std::vector<ULONG> sizes;
+    size_t at;
+    if (rsa)
+    {
+        const BCRYPT_RSAKEY_BLOB *h = (const BCRYPT_RSAKEY_BLOB *)blob.data();
+        at = sizeof(*h);
+        sizes = {h->cbPublicExp, h->cbModulus, h->cbPrime1, h->cbPrime2, h->cbPrime1, h->cbPrime2, h->cbPrime1, h->cbModulus};
+    }
+    else
+    {
+        const BCRYPT_ECCKEY_BLOB *h = (const BCRYPT_ECCKEY_BLOB *)blob.data();
+        at = sizeof(*h);
+        sizes = {2 * h->cbKey, h->cbKey};
+    }
+    context->ArrayAppend(r, context->NewString((const char *)blob.data(), n));
+    context->ArrayAppend(r, context->NewString((const char *)random, sizeof(random)));
+    context->ArrayAppendString(r, "RAW", 3);
+    for (ULONG size : sizes)
+    {
+        if (at + size > n)
+        {
+            return errorArray(context, cannot, "", 0);
+        }
+        context->ArrayAppend(r, context->NewString((const char *)blob.data() + at, size));
+        at += size;
+    }
+    SecureZeroMemory(blob.data(), blob.size());
+#else
+    if (!opensslHere())
+    {
+        return opensslMissing(context);
+    }
+    EVP_PKEY *key = rsa ? EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", (size_t)RSA_BITS)
+                        : EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+    if (key == nullptr)
+    {
+        return keyError(context, cannot);
+    }
+    std::string pub = keyDer(i2d_PUBKEY, key);
+    std::string priv = keyDer(i2d_PrivateKey, key);
+    EVP_PKEY_free(key);
+    if (pub.empty() || priv.empty())
+    {
+        return keyError(context, cannot);
+    }
+    context->ArrayAppend(r, context->NewString(priv.data(), priv.size()));
+    context->ArrayAppend(r, context->NewString((const char *)random, sizeof(random)));
+    context->ArrayAppendString(r, "DER", 3);
+    context->ArrayAppend(r, context->NewString(pub.data(), pub.size()));
+    context->ArrayAppend(r, context->NewString(priv.data(), priv.size()));
+#endif
+    return r;
+}
+
+// nSign(key, rsa, data): "OK" and data's signature with nMakeKey's key and
+// SHA-256: RSA's (PKCS#1 v1.5) as it is; ECDSA's as DER, or on Windows the
+// two numbers, r and s.
+RexxMethod3(RexxArrayObject, tls_sign, RexxStringObject, key, logical_t, rsa, RexxStringObject, data)
+{
+    const char *cannot = "cannot sign the certificate";
+    const unsigned char *k = (const unsigned char *)context->StringData(key);
+    size_t kn = context->StringLength(key);
+    const unsigned char *d = (const unsigned char *)context->StringData(data);
+    size_t dn = context->StringLength(data);
+#ifdef _WIN32
+    BYTE md[32];
+    DWORD size = sizeof(md);
+    if (!CryptHashCertificate2(L"SHA256", 0, nullptr, d, (DWORD)dn, md, &size))
+    {
+        return errorArray(context, cannot, "", (long long)GetLastError());
+    }
+    CngWork w;
+    BCRYPT_PKCS1_PADDING_INFO pad = {BCRYPT_SHA256_ALGORITHM};
+    void *padding = rsa ? &pad : nullptr;
+    ULONG flags = rsa ? BCRYPT_PAD_PKCS1 : 0;
+    ULONG n = 0;
+    NTSTATUS s = BCryptOpenAlgorithmProvider(&w.alg, rsa ? BCRYPT_RSA_ALGORITHM : BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0);
+    if (s >= 0) s = BCryptImportKeyPair(w.alg, nullptr, rsa ? BCRYPT_RSAFULLPRIVATE_BLOB : BCRYPT_ECCPRIVATE_BLOB, &w.key,
+                                        (PUCHAR)k, (ULONG)kn, 0);
+    if (s >= 0) s = BCryptSignHash(w.key, padding, md, size, nullptr, 0, &n, flags);
+    std::vector<UCHAR> sig(n);
+    if (s >= 0) s = BCryptSignHash(w.key, padding, md, size, sig.data(), n, &n, flags);
+    if (s < 0)
+    {
+        return cngError(context, cannot, s);
+    }
+    return statusResult(context, "OK", context->NewString((const char *)sig.data(), n));
+#else
+    if (!opensslHere())
+    {
+        return opensslMissing(context);
+    }
+    (void)rsa;                         // the key says it
+    EVP_PKEY *pkey = d2i_AutoPrivateKey(nullptr, &k, (long)kn);
+    EVP_MD_CTX *ctx = pkey != nullptr ? EVP_MD_CTX_new() : nullptr;
+    std::string sig;
+    size_t n = 0;
+    bool ok = ctx != nullptr && EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, pkey) == 1 &&
+              EVP_DigestSign(ctx, nullptr, &n, d, dn) == 1;
+    if (ok)
+    {
+        sig.resize(n);
+        ok = EVP_DigestSign(ctx, (unsigned char *)&sig[0], &n, d, dn) == 1;
+    }
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    if (!ok)
+    {
+        return keyError(context, cannot);
+    }
+    return statusResult(context, "OK", context->NewString(sig.data(), n));
+#endif
+}
+
+// nWritePrivate(file, data): a new file that only its owner can read, from
+// the moment it exists (Rony, 31/12/2026): "OK"; one that exists is left as
+// it is, and one that cannot be written whole does not stay.
+RexxMethod2(RexxArrayObject, tls_write_private, CSTRING, file, RexxStringObject, data)
+{
+    const char *exists = "the file exists already";
+    const char *p = context->StringData(data);
+    size_t n = context->StringLength(data);
+#ifdef _WIN32
+    HANDLE token = nullptr;
+    DWORD need = 0;
+    std::vector<BYTE> info;
+    char *sid = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        GetTokenInformation(token, TokenUser, nullptr, 0, &need);
+        info.resize(need);
+        if (need > 0 && GetTokenInformation(token, TokenUser, info.data(), need, &need) &&
+            ConvertSidToStringSidA(((TOKEN_USER *)info.data())->User.Sid, &sid))
+        {
+            // the user owns it (an administrator's files are the group's
+            // otherwise), and nobody else has a right to it, nor inherits one
+            std::string sddl = std::string("O:") + sid + "D:P(A;;FA;;;" + sid + ")";
+            ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr);
+            LocalFree(sid);
+        }
+        CloseHandle(token);
+    }
+    if (sd == nullptr)
+    {
+        int code = (int)GetLastError();
+        return errorArray(context, errorText(code), "", code);
+    }
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), sd, FALSE};
+    HANDLE h = CreateFileA(file, GENERIC_WRITE | DELETE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    int code = h == INVALID_HANDLE_VALUE ? (int)GetLastError() : 0;
+    LocalFree(sd);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        return code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS ? errorArray(context, exists, "EEXIST", code)
+                                                                        : errorArray(context, errorText(code), "", code);
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(h, p, (DWORD)n, &written, nullptr) && written == n;
+    code = ok ? 0 : (int)GetLastError();
+    CloseHandle(h);
+    if (!ok)
+    {
+        DeleteFileA(file);
+        return errorArray(context, errorText(code), "", code);
+    }
+#else
+    int fd = open(file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    if (fd < 0)
+    {
+        int code = errno;
+        return code == EEXIST ? errorArray(context, exists, "EEXIST", code) : errorArray(context, errorText(code), "", code);
+    }
+    int code = 0;
+    while (n > 0 && code == 0)
+    {
+        ssize_t k = write(fd, p, n);
+        if (k > 0)
+        {
+            p += k;
+            n -= (size_t)k;
+        }
+        else if (k == 0 || errno != EINTR)
+        {
+            code = k == 0 ? EIO : errno;
+        }
+    }
+    if (close(fd) != 0 && code == 0)
+    {
+        code = errno;                  // a network's disk may say only now that it is full
+    }
+    if (code != 0)
+    {
+        unlink(file);
+        return errorArray(context, errorText(code), "", code);
+    }
+#endif
+    return statusResult(context, "OK");
 }
 
 // The application protocol (ALPN) and the name asked for (SNI) of an
@@ -28372,6 +28665,9 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_peer_certificates, socket_peer_certificates),
     REXX_METHOD(socket_accepted_issuers, socket_accepted_issuers),
     REXX_METHOD(tls_sha256,      tls_sha256),
+    REXX_METHOD(tls_make_key,    tls_make_key),
+    REXX_METHOD(tls_sign,        tls_sign),
+    REXX_METHOD(tls_write_private, tls_write_private),
     REXX_METHOD(proxy_digest,    proxy_digest),
     REXX_METHOD(proxy_logon_start, proxy_logon_start),
     REXX_METHOD(proxy_logon_step, proxy_logon_step),

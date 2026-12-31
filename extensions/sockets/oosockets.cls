@@ -4709,6 +4709,93 @@ plain:
 halted:
   raise propagate
 
+/** selfSigned(file [, names [, days [, key]]]) (class method): makes a
+    certificate to try things out with, signed by itself, and its private
+    key, and writes both to file (PEM), which only its owner can read: what
+    TLSOptions~certificate takes. Returns the Certificate, without the key:
+    its pem is what the other end trusts (TLSOptions~trust).
+      names: the DNS names ("*." and a name for any one label before it) and
+        IP addresses it is for, a string or an Array of them; localhost,
+        127.0.0.1 and ::1 if not given.
+      days: how long it is valid, 1 to 825 (macOS takes none that is valid
+        for longer), from an hour ago, for the clocks that are behind.
+      key: "P-256" or "RSA" (3,072 bits), in any case.
+    It is for servers and for clients, and is no authority: its key cannot
+    sign other certificates. A file that exists already, or cannot be
+    written, is a SYNTAX condition, 48.4; whatever fails, no file is left.
+    (Agreed with Rony, 31/12/2026.) */
+::method selfSigned class unguarded
+  signal on halt name halted
+  written = ""
+  use strict arg file, names = .nil, days = 365, key = "P-256"
+  file = file~string
+  if file == "" then raise syntax 88.908 array("file")
+  if file~pos("00"x) > 0 then
+    raise syntax 88.917 array("file", "must not have a NUL character")
+  if names == .nil then names = .array~of("localhost", "127.0.0.1", "::1")
+  names = certificateNames(names)
+  days = days~string
+  if \isWhole(days) then raise syntax 88.903 array("days", days)
+  if days < 1 | days > 825 then raise syntax 88.907 array("days", 1, 825, days)
+  rsa = key~string~upper
+  if wordPos(rsa, "P-256 RSA") == 0 then
+    raise syntax 88.916 array("key", '"P-256", "RSA"', key)
+  rsa = rsa == "RSA"
+  path = .File~new(file)~absolutePath
+  if .File~new(path)~exists then                    -- before a key is made for nothing
+    raise syntax 48.4 additional (failureItems("cannot write" file": the file exists already", "EEXIST", 0, "", "TLS"))
+
+  r = self~nMakeKey(rsa)
+  if r[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems(r[2], r[3], r[4], r[5], r[6]))
+  k = certificateKey(r, rsa)
+  spki = k[1]; private = k[2]
+  serial = "01"x || r[3]~substr(2)                   -- 15 random bytes; positive, and never shorter
+
+  algorithm = "300A06082A8648CE3D040302"x                            -- ecdsa-with-SHA256
+  if rsa then algorithm = "300D06092A864886F70D01010B0500"x          -- sha256WithRSAEncryption
+  -- a fixed name: it says what this is, and has no limit to go over (64)
+  name = derMade("30", derMade("31", derMade("30", "0603550403"x || derMade("0C", "ooSockets test certificate"))))
+  from = .DateTime~new~toUtcTime~addHours(-1)
+  until = from~addDays(days)~addSeconds(-1)          -- both ends count (RFC 5280, 4.1.2.5)
+  -- the key's own mark: two certificates with this same name are told apart by it
+  bits = derItems(spki, derItem(spki, 1)~start, derItem(spki, 1)~length)[2]~value(spki)~substr(2)
+  h = self~nSha256(bits)
+  if h[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems(h[2], h[3], h[4], h[5], h[6]))
+  mark = h[2]~left(20)                               -- RFC 7093, 2, method 1
+  usage = "03020780"x                                -- digitalSignature
+  if rsa then usage = "030205A0"x                    -- and keyEncipherment: NSS wants it
+  extensions = -
+    derExtension("551D13", .true, "3000"x) ||,                         -- basicConstraints: no authority
+    derExtension("551D0F", .true, usage) ||,                           -- keyUsage
+    derExtension("551D25", .false, "301406082B0601050507030106082B06010505070302"x) ||, -- serverAuth, clientAuth
+    derExtension("551D0E", .false, derMade("04", mark)) ||,            -- subjectKeyIdentifier
+    derExtension("551D23", .false, derMade("30", derMade("80", mark))) ||, -- authorityKeyIdentifier
+    derExtension("551D11", .false, derMade("30", names))               -- subjectAltName
+  tbs = derMade("30", "A003020102"x || derMade("02", serial) || algorithm || name ||,
+    derMade("30", derMadeTime(from) || derMadeTime(until)) || name || spki ||,
+    derMade("A3", derMade("30", extensions)))
+  s = self~nSign(r[2], rsa, tbs)
+  if s[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems(s[2], s[3], s[4], s[5], s[6]))
+  signature = s[2]
+  if r[4] == "RAW", \rsa then                        -- Windows: the two numbers
+    signature = derMade("30", derNumber(signature~left(32)) || derNumber(signature~substr(33)))
+  certificate = self~new(derMade("30", tbs || algorithm || derMade("03", "00"x || signature)))
+  text = certificate~pem || pemMade("PRIVATE KEY", private)
+  written = self~nWritePrivate(path, text)
+  if written[1] \== "OK" then
+    raise syntax 48.4 additional (failureItems("cannot write" file":" written[2], written[3], written[4], written[5], written[6]))
+  return certificate
+halted:
+  if written~isA(.Array) then                        -- a HALT before it could be returned
+    if written[1] == "OK" then call sysFileDelete path
+  raise propagate
+::method nMakeKey class private unguarded external "LIBRARY oosockets tls_make_key"
+::method nSign class private unguarded external "LIBRARY oosockets tls_sign"
+::method nWritePrivate class private unguarded external "LIBRARY oosockets tls_write_private"
+
 /** new(data): the certificate in data, a string: its DER bytes, or PEM
     (the first certificate of it). What is not a certificate is a SYNTAX
     condition, 88.917. */
@@ -4778,13 +4865,7 @@ halted:
 ::method pem
   expose der
   use strict arg
-  nl = "0a"x
-  b64 = der~encodeBase64~translate("", "0d0a"x)~space(0)
-  out = "-----BEGIN CERTIFICATE-----" || nl
-  do i = 1 to b64~length by 64
-    out = out || b64~substr(i, 64)~strip("T") || nl
-  end
-  return out || "-----END CERTIFICATE-----" || nl
+  return pemMade("CERTIFICATE", der)
 
 /** The subject, so that say c shows whom it is for. */
 ::method string
@@ -5669,6 +5750,125 @@ notOne:
   return .nil
 halted:
   raise propagate
+
+/*----------------------------------------------------------------------------*/
+/* DER written (Certificate~selfSigned)                                       */
+/*----------------------------------------------------------------------------*/
+
+-- An item: its tag (hexadecimal), its length and its value.
+::routine derMade
+  use arg tag, value
+  l = value~length
+  if l < 128 then return tag~x2c || l~d2c || value
+  l = l~d2c
+  return tag~x2c || (128 + l~length)~d2c || l || value
+
+-- A positive INTEGER from its bytes, which may begin with zeros: as few as
+-- it needs, and a zero before a first bit that would make it negative.
+::routine derNumber
+  use arg bytes
+  bytes = bytes~strip("L", "00"x)
+  if bytes == "" then bytes = "00"x
+  if bytes~subchar(1)~c2d >= 128 then bytes = "00"x || bytes
+  return derMade("02", bytes)
+
+::routine derExtension
+  use arg oid, critical, value
+  mark = ""
+  if critical then mark = "0101FF"x
+  return derMade("30", derMade("06", oid~x2c) || mark || derMade("04", value))
+
+-- A time (a .DateTime, UTC) as RFC 5280 wants it: UTCTime until 2049,
+-- GeneralizedTime from 2050 on.
+::routine derMadeTime
+  use arg t
+  s = t~year~right(4, 0)t~month~right(2, 0)t~day~right(2, 0)
+  s ||= t~hours~right(2, 0)t~minutes~right(2, 0)t~seconds~right(2, 0)"Z"
+  if t~year < 2050 then return derMade("17", s~substr(3))
+  return derMade("18", s)
+
+-- Bytes as PEM.
+::routine pemMade
+  use arg label, bytes
+  nl = "0a"x
+  b64 = bytes~encodeBase64~translate("", "0d0a"x)~space(0)
+  out = "-----BEGIN" label"-----" || nl
+  do i = 1 to b64~length by 64
+    out = out || b64~substr(i, 64)~strip("T") || nl
+  end
+  return out || "-----END" label"-----" || nl
+
+-- What nMakeKey gave, as an Array: the public key (SubjectPublicKeyInfo) and
+-- the private one (PKCS#8, RFC 5958).
+::routine certificateKey
+  use arg r, rsa
+  zero = "020100"x; one = "020101"x
+  algorithm = "301306072A8648CE3D020106082A8648CE3D030107"x          -- ecPublicKey, P-256
+  if rsa then algorithm = "300D06092A864886F70D0101010500"x          -- rsaEncryption
+  if r[4] == "DER" then do
+    public = r[5]; private = r[6]
+  end
+  else if rsa then do
+    numbers = r~section(5)~makeArray                -- e, n, p, q, dp, dq, the coefficient, d
+    do i = 1 to 8
+      numbers[i] = derNumber(numbers[i])
+    end
+    public = derMade("30", algorithm || derMade("03", "00"x || derMade("30", numbers[2] || numbers[1])))
+    private = derMade("30", zero || numbers[2] || numbers[1] || numbers[8] || numbers[3] || numbers[4] ||,
+      numbers[5] || numbers[6] || numbers[7])
+  end
+  else do                                           -- X and Y, 32 bytes each, zeros and all; d too
+    point = derMade("03", "0004"x || r[5])
+    public = derMade("30", algorithm || point)
+    private = derMade("30", one || derMade("04", r[6]) || derMade("A1", point))
+  end
+  return .array~of(public, derMade("30", zero || algorithm || derMade("04", private)))
+
+-- selfSigned's names as subjectAltName's entries: DNS names in their ASCII
+-- form (R3), as TCPSocket takes them, and addresses; each once.
+::routine certificateNames
+  signal on halt name halted
+  use arg value
+  if value~isA(.Array) then items = value~allItems
+  else items = .array~of(value)
+  entries = .array~new
+  do item over items
+    n = item~string
+    entry = .nil
+    address = ipv4Bytes(n)
+    if address == .nil, n~pos("%") == 0 then address = ipv6Bytes(n)
+    if address \== .nil then entry = derMade("87", address)
+    else do
+      rest = n; any = ""
+      if n~left(2) == "*." then parse var n any +2 rest
+      r = .Network~nToASCII(rest)
+      if r[1] == "OK" then do
+        rest = r[2]~lower
+        if rest~right(1) == "." then rest = rest~left(rest~length - 1)
+        if certificateName(rest), rest~length + any~length <= 253 then entry = derMade("82", any || rest)
+      end
+    end
+    if entry == .nil then
+      raise syntax 88.917 array("names", 'must be host names or IP addresses; found "'shownBytes(n)'"')
+    if \entries~hasItem(entry) then entries~append(entry)
+  end
+  if entries~isEmpty then raise syntax 88.917 array("names", "must have at least one name")
+  return entries~makeString("L", "")
+halted:
+  raise propagate
+
+-- Whether name, in its ASCII form, is one for a certificate: labels of 1 to
+-- 63 letters, digits, "-" and "_", the last not a number (which would be an
+-- address written wrong).
+::routine certificateName
+  use arg name
+  if name == "" then return .false
+  if name~verify("abcdefghijklmnopqrstuvwxyz0123456789-_.") > 0 then return .false
+  if name~right(1) == "." then return .false
+  do part over name~makeArray(".")
+    if part == "" | part~length > 63 then return .false
+  end
+  return part~verify("0123456789") > 0
 
 -- An address of a certificate's alternative names, 4 or 16 bytes, as text
 -- ("127.0.0.1", "::1": RFC 5952); "" for any other length.

@@ -69,6 +69,7 @@ typedef struct crypto_ex_data_st CRYPTO_EX_DATA;
 typedef struct engine_st ENGINE;
 typedef struct evp_md_st EVP_MD;
 typedef struct evp_pkey_st EVP_PKEY;
+typedef struct evp_md_ctx_st EVP_MD_CTX;
 typedef struct stack_st OPENSSL_STACK;
 typedef struct PKCS12_st PKCS12;
 typedef struct ssl_st SSL;
@@ -126,6 +127,14 @@ const char *ERR_reason_error_string(unsigned long e);
 int EVP_Digest(const void *data, size_t count, unsigned char *md, unsigned int *size, const EVP_MD *type,
                ENGINE *impl);
 void EVP_PKEY_free(EVP_PKEY *pkey);
+EVP_PKEY *EVP_PKEY_Q_keygen(struct ossl_lib_ctx_st *libctx, const char *propq, const char *type, ...);
+int i2d_PrivateKey(const EVP_PKEY *a, unsigned char **pp);
+int i2d_PUBKEY(const EVP_PKEY *a, unsigned char **pp);
+EVP_PKEY *d2i_AutoPrivateKey(EVP_PKEY **a, const unsigned char **pp, long length);
+EVP_MD_CTX *EVP_MD_CTX_new(void);
+void EVP_MD_CTX_free(EVP_MD_CTX *ctx);
+int EVP_DigestSignInit(EVP_MD_CTX *ctx, struct evp_pkey_ctx_st **pctx, const EVP_MD *type, struct engine_st *e, EVP_PKEY *pkey);
+int EVP_DigestSign(EVP_MD_CTX *ctx, unsigned char *sigret, size_t *siglen, const unsigned char *tbs, size_t tbslen);
 const EVP_MD *EVP_sha256(void);
 unsigned char *HMAC(const EVP_MD *evp_md, const void *key, int key_len, const unsigned char *data,
                     size_t data_len, unsigned char *md, unsigned int *md_len);
@@ -359,6 +368,10 @@ void OCSP_RESPONSE_free(struct ocsp_response_st *a);
 #define X509_V_ERR_INVALID_PURPOSE                   26
 #define X509_V_ERR_CERT_UNTRUSTED                    27
 #define X509_V_ERR_CERT_REJECTED                     28
+#define X509_V_ERR_SUBJECT_ISSUER_MISMATCH           29
+#define X509_V_ERR_AKID_SKID_MISMATCH                30
+#define X509_V_ERR_AKID_ISSUER_SERIAL_MISMATCH       31
+#define X509_V_ERR_KEYUSAGE_NO_CERTSIGN              32
 #define X509_V_ERR_APPLICATION_VERIFICATION          50
 #define X509_V_ERR_HOSTNAME_MISMATCH                 62
 #define X509_V_ERR_IP_ADDRESS_MISMATCH               64

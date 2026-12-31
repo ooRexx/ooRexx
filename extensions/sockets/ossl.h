@@ -131,7 +131,9 @@
     X(X509_STORE_CTX_set0_untrusted) X(X509_STORE_CTX_get_error) X(X509_STORE_CTX_get_current_cert) \
     X(X509_VERIFY_PARAM_set_time) \
     X(X509_STORE_CTX_new) X(X509_STORE_CTX_free) X(X509_STORE_CTX_init) X(X509_STORE_CTX_set_default) \
-    X(X509_STORE_CTX_get0_param) X(X509_VERIFY_PARAM_set1)
+    X(X509_STORE_CTX_get0_param) X(X509_VERIFY_PARAM_set1) \
+    X(EVP_PKEY_Q_keygen) X(i2d_PrivateKey) X(i2d_PUBKEY) X(d2i_AutoPrivateKey) \
+    X(EVP_MD_CTX_new) X(EVP_MD_CTX_free) X(EVP_DigestSignInit) X(EVP_DigestSign)
 
 struct OsslTable
 {
@@ -523,6 +525,14 @@ static bool osslLoad(std::string &why)
 #define EVP_Digest (ossl.EVP_Digest)
 #define EVP_PKEY_free (ossl.EVP_PKEY_free)
 #define EVP_sha256 (ossl.EVP_sha256)
+#define EVP_PKEY_Q_keygen (ossl.EVP_PKEY_Q_keygen)
+#define i2d_PrivateKey (ossl.i2d_PrivateKey)
+#define i2d_PUBKEY (ossl.i2d_PUBKEY)
+#define d2i_AutoPrivateKey (ossl.d2i_AutoPrivateKey)
+#define EVP_MD_CTX_new (ossl.EVP_MD_CTX_new)
+#define EVP_MD_CTX_free (ossl.EVP_MD_CTX_free)
+#define EVP_DigestSignInit (ossl.EVP_DigestSignInit)
+#define EVP_DigestSign (ossl.EVP_DigestSign)
 #define HMAC (ossl.HMAC)
 #define OPENSSL_sk_free (ossl.OPENSSL_sk_free)
 #define OPENSSL_sk_num (ossl.OPENSSL_sk_num)
