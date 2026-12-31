@@ -151,6 +151,11 @@ RexxInternalObject *MethodDictionary::copy()
     newObj->contents = (HashContents *)contents->copy();
     newObj->scopeList = (ArrayClass *)scopeList->copy();
     newObj->scopeOrders = (IdentityTable *)scopeOrders->copy();
+    // the copy adds and removes its own SETMETHOD methods from here on
+    if (instanceMethods != OREF_NULL)
+    {
+        newObj->instanceMethods = (StringTable *)instanceMethods->copy();
+    }
     return newObj;
 }
 
