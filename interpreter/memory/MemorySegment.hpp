@@ -366,14 +366,12 @@ class NormalSegmentSet : public MemorySegmentSet
             /* reduce the fragmentation. */
             while (currentDead < DeadPools)
             {
-                /* See if the chain has an object.  Once we get an */
-                /* object, we return this directly.  We accept over */
-                /* allocations when then come from the subpool chain. */
-                /* Since this is such a heavily hit path, we don't want */
-                /* to absorb the overhead of attempting to split the */
-                /* blocks.  For the majority of over allocations, we */
-                /* can't split anyway.  When we do split, the result is */
-                /* a very small fragment. */
+                /* See if the chain has an object.  A block from our own */
+                /* subpool has the size we need, and we return this */
+                /* directly.  One from a higher subpool is larger: we */
+                /* split it when what is left over can be a block. If we */
+                /* returned it whole, the rest would be lost for as long */
+                /* as the object lives. */
                 newObject = subpools[currentDead].getFirstSingle();
                 if (newObject != OREF_NULL)
                 {
@@ -383,6 +381,14 @@ class NormalSegmentSet : public MemorySegmentSet
                     /* we have a block.  Now see if we got this from a */
                     /* higher level chain and have enough room to */
                     /* subdivide into a small block. */
+                    if (currentDead != targetPool)
+                    {
+                        size_t deadLength = newObject->getObjectSize() - allocationLength;
+                        if (deadLength >= Memory::MinimumObjectSize)
+                        {
+                            return splitNormalDeadObject(newObject, allocationLength, deadLength);
+                        }
+                    }
                     /* Convert this from a dead object into a real one of the */
                     /* given size. */
                     return (RexxInternalObject *)newObject;

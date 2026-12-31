@@ -875,7 +875,7 @@ void NormalSegmentSet::completeSweepOperation()
             // scan all of the higher pools looking for the first hit
             for (j = i + 1; j < DeadPools; j++)
             {
-                if (!subpools[i].isEmptySingle())
+                if (!subpools[j].isEmptySingle())
                 {
                     usePool = j;
                     break;
