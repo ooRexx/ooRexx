@@ -55,6 +55,65 @@ const char *SysServerNamedPipeConnectionManager::serverMutexName = NULL;
 
 
 /**
+ * Get the SID of the user running this process.
+ *
+ * @param sid    The buffer for the SID, of SECURITY_MAX_SID_SIZE bytes.
+ *
+ * @return true if we have the SID, false otherwise.
+ */
+static bool getProcessUser(PSID sid)
+{
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return false;
+    }
+
+    // the user information is followed by the SID it points to
+    union
+    {
+        TOKEN_USER user;
+        BYTE       space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD length = 0;
+
+    BOOL haveUser = GetTokenInformation(token, TokenUser, &info, sizeof(info), &length);
+    CloseHandle(token);
+    return haveUser && CopySid(SECURITY_MAX_SID_SIZE, sid, info.user.User.Sid);
+}
+
+
+/**
+ * Check that a pipe belongs to the user running this process. Anybody can create
+ * a pipe with the name of ours, if rxapi has not done it yet, but the owner of
+ * that pipe is then another user (bug #2370).
+ *
+ * @param pipe   The handle of the pipe.
+ *
+ * @return true if this is the owner of the pipe, false if it is not, or if we
+ *         can't tell.
+ */
+static bool isOwnPipe(HANDLE pipe)
+{
+    BYTE user[SECURITY_MAX_SID_SIZE];
+    // the descriptor is followed by the SID of the owner
+    union
+    {
+        SECURITY_DESCRIPTOR descriptor;
+        BYTE                space[sizeof(SECURITY_DESCRIPTOR) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD length = 0;
+    PSID owner = NULL;
+    BOOL defaulted = FALSE;
+
+    return getProcessUser(user) &&
+        GetKernelObjectSecurity(pipe, OWNER_SECURITY_INFORMATION, &info, sizeof(info), &length) &&
+        GetSecurityDescriptorOwner(&info.descriptor, &owner, &defaulted) &&
+        owner != NULL && EqualSid(owner, user);
+}
+
+
+/**
  * Read from the connection.
  *
  * @param buf       Target buffer for the read operation.
@@ -211,11 +270,20 @@ bool SysNamedPipeConnection::connect(const char *pipeName)
     // we may need to retry this a few times if things are busy
     while (1)
     {
-        // try to get a handle for the pipe
-        pipeHandle = CreateFile(pipeName, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        // try to get a handle for the pipe. The server can find out who we are, but not act as us.
+        pipeHandle = CreateFile(pipeName, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
         // if we got a valid handle back, we're done.
         if (pipeHandle != INVALID_HANDLE_VALUE)
         {
+            // but don't talk to a server that is not ours
+            if (!isOwnPipe(pipeHandle))
+            {
+                CloseHandle(pipeHandle);
+                pipeHandle = INVALID_HANDLE_VALUE;
+                errcode = CSERROR_CONNX_FAILED;
+                return false;
+            }
             errcode = CSERROR_OK;
             return true;
         }
@@ -239,24 +307,34 @@ bool SysNamedPipeConnection::connect(const char *pipeName)
 
 
 /**
- * Accept a connection from a client.
+ * Create an instance of the named pipe. Each connection needs one.
  *
- * @return True on an error, otherwise false
+ * @param first  True for the first one, which fails if there is a pipe with this name.
+ *
+ * @return The handle of the instance, or INVALID_HANDLE_VALUE.
  */
-ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
+HANDLE SysServerNamedPipeConnectionManager::createPipeInstance(bool first)
 {
-    // the access control was built by bind(), and is the same for all of the instances
     SECURITY_ATTRIBUTES sa = {0};
 
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = &pipeSecurity;
     sa.bInheritHandle = FALSE;
 
-    // We need to create a new named pipe instance for each inbound connection
-    HANDLE clientHandle = CreateNamedPipe(userPipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE |
-        PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1024, 1024, 0, &sa);
+    return CreateNamedPipe(userPipeName, PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1024, 1024, 0, &sa);
+}
 
-    if (clientHandle == INVALID_HANDLE_VALUE)
+
+/**
+ * Accept a connection from a client.
+ *
+ * @return True on an error, otherwise false
+ */
+ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
+{
+    // there is no instance if the last one could not be created
+    if (listeningHandle == INVALID_HANDLE_VALUE)
     {
         errcode = CSERROR_CONNX_FAILED;
         return NULL;
@@ -265,14 +343,25 @@ ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
     // Wait for the client to connect; if it succeeds,
     // the function returns a nonzero value. If the function
     // returns zero, GetLastError returns ERROR_PIPE_CONNECTED.
-    bool connected = ConnectNamedPipe(clientHandle, NULL) ? true : (GetLastError() == ERROR_PIPE_CONNECTED);
-
-    // we got a connection error
-    if (!connected)
+    while (!ConnectNamedPipe(listeningHandle, NULL))
     {
-        errcode = CSERROR_CONNX_FAILED;
-        return NULL;
+        DWORD error = GetLastError();
+        if (error == ERROR_PIPE_CONNECTED)
+        {
+            break;
+        }
+        // a client that has already gone is not a problem of ours: wait for the next one
+        if (error != ERROR_NO_DATA || !DisconnectNamedPipe(listeningHandle))
+        {
+            errcode = CSERROR_CONNX_FAILED;
+            return NULL;
+        }
     }
+
+    HANDLE clientHandle = listeningHandle;
+    // Create the instance for the next client while we still have this one: without any
+    // instance, the name would be free, and another user could take it (bug #2370).
+    listeningHandle = createPipeInstance(false);
 
     errcode = CSERROR_OK;
     // now make a connection object that can be used to read and write the client requests.
@@ -289,28 +378,13 @@ ApiConnection *SysServerNamedPipeConnectionManager::acceptConnection()
  * pipe lets only the system and the administrators write to it, and the processes
  * of the same user that are not elevated cannot connect (bug #1641). The user is
  * the same with and without elevation, so we grant the access to the user explicitly.
+ * For the same reason we name the user as the owner, which the clients check.
  *
  * @return true if the access control could be built, false otherwise.
  */
 bool SysServerNamedPipeConnectionManager::createPipeSecurity()
 {
-    HANDLE token;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-    {
-        return false;
-    }
-
-    // the user information is followed by the SID it points to
-    union
-    {
-        TOKEN_USER user;
-        BYTE       space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    } info;
-    DWORD length = 0;
-
-    BOOL haveUser = GetTokenInformation(token, TokenUser, &info, sizeof(info), &length);
-    CloseHandle(token);
-    if (!haveUser)
+    if (!getProcessUser(pipeUser))
     {
         return false;
     }
@@ -319,8 +393,9 @@ bool SysServerNamedPipeConnectionManager::createPipeSecurity()
     // FILE_CREATE_PIPE_INSTANCE, which we need ourselves: each instance after the
     // first is checked against the access control of the pipe.
     return InitializeAcl(&pipeAcl.acl, sizeof(pipeAcl), ACL_REVISION) &&
-        AddAccessAllowedAce(&pipeAcl.acl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE, info.user.User.Sid) &&
+        AddAccessAllowedAce(&pipeAcl.acl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE, pipeUser) &&
         InitializeSecurityDescriptor(&pipeSecurity, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorOwner(&pipeSecurity, pipeUser, FALSE) &&
         SetSecurityDescriptorDacl(&pipeSecurity, TRUE, &pipeAcl.acl, FALSE);
 }
 
@@ -354,6 +429,14 @@ bool SysServerNamedPipeConnectionManager::bind()
         errcode = CSERROR_CONNX_FAILED;
         return false;
     }
+    // The pipe must be ours from the first instance. If somebody else has created it, our
+    // instances would have the access control of that user, who could take our clients (bug #2370).
+    listeningHandle = createPipeInstance(true);
+    if (listeningHandle == INVALID_HANDLE_VALUE)
+    {
+        errcode = CSERROR_CONNX_FAILED;
+        return false;
+    }
     return true;
 }
 
@@ -365,6 +448,13 @@ bool SysServerNamedPipeConnectionManager::bind()
  */
 bool SysServerNamedPipeConnectionManager::disconnect()
 {
+    // no more clients
+    if (listeningHandle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(listeningHandle);
+        listeningHandle = INVALID_HANDLE_VALUE;
+    }
+
     // we don't use the initial instance, but do keep the handle open to
     // ensure a second instance can't start up
     if (serverMutexHandle != NULL)
