@@ -1425,9 +1425,11 @@ RexxStringObject StreamInfo::readVariableLine()
  * Read in a variable length line, searching for the eol marker
  * for the line.
  *
- * @return The read line.
+ * @param result   The array that the line is added to.
+ *
+ * @return false if there was nothing left to read.
  */
-void StreamInfo::appendVariableLine(RexxArrayObject result)
+bool StreamInfo::appendVariableLine(RexxArrayObject result)
 {
     // allocate a buffer for this line.  We get a pretty good size one, which will
     // most likely be sufficient for most file lines.
@@ -1448,12 +1450,14 @@ void StreamInfo::appendVariableLine(RexxArrayObject result)
             {
                 lineReadIncrement();
                 context->ArrayAppendString(result, buffer, currentLength - 1);
-                return;
+                return true;
             }
 
-            // this will raise a NOTREADY condition and throw an exception,
-            // so it will not return.
-            checkEof();
+            // the caller calls checkEof().  Called here, inside the loop, its exception
+            // breaks a register of the callers of arrayin(), as compiled by
+            // MSVC 19.52: the unwind information says that the register has
+            // been saved, and on this path it has not.
+            return false;
         }
 
         // update the size of the line now
@@ -1470,7 +1474,7 @@ void StreamInfo::appendVariableLine(RexxArrayObject result)
         {
             lineReadIncrement();
             context->ArrayAppendString(result, buffer, currentLength - 1);
-            return;
+            return true;
         }
 
         // No new line but we hit end of file reading this?  This will be the
@@ -1479,7 +1483,7 @@ void StreamInfo::appendVariableLine(RexxArrayObject result)
         {
             lineReadIncrement();
             context->ArrayAppendString(result, buffer, currentLength);
-            return;
+            return true;
         }
 
         buffer = extendBuffer(bufferSize);
@@ -1843,11 +1847,13 @@ int StreamInfo::arrayin(RexxArrayObject array)
     }
     else
     {
-        while (true)
+        // we need to read variable length lines
+        while (appendVariableLine(array))
         {
-            // we need to read a variable length line
-            appendVariableLine(array);
         }
+        // this will raise a NOTREADY condition and throw an exception,
+        // so it will not return.
+        checkEof();
     }
     return 0;
 }
