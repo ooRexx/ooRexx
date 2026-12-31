@@ -375,8 +375,8 @@ RexxString *SysFileSystem::extractDirectory(RexxString *file)
     // be fully qualified, so we don't have to deal with drive letters
     while (pathName < endPtr)
     {
-        // find the first directory element?
-        if (*endPtr == '\\')
+        // find the first directory element?  Windows takes either slash
+        if (*endPtr == '\\' || *endPtr == '/')
         {
             // extract the directory information, including the final delimiter
             // and return as a string object.
@@ -407,8 +407,8 @@ RexxString *SysFileSystem::extractExtension(RexxString *file)
     // be fully qualified, so we don't have to deal with drive letters
     while (pathName < endPtr)
     {
-        // find the first directory element?
-        if (*endPtr == '\\')
+        // find the first directory element?  Windows takes either slash
+        if (*endPtr == '\\' || *endPtr == '/')
         {
             return OREF_NULL;    // found a directory portion before an extension...we're extensionless
         }
@@ -443,8 +443,8 @@ RexxString *SysFileSystem::extractFile(RexxString *file)
     // be fully qualified, so we don't have to deal with drive letters
     while (pathName < endPtr)
     {
-        // find the first directory element?
-        if (*endPtr == '\\')
+        // find the first directory element?  Windows takes either slash
+        if (*endPtr == '\\' || *endPtr == '/')
         {
             // extract the directory information, including the final delimiter
             // and return as a string object.
