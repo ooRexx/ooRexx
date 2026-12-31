@@ -21,7 +21,7 @@ For more information on Rexx, visit   https://www.rexxla.org/
 
 How To install ooRexx 5 on a USB Stick for use with macOS
 
-1. Copy the latest ooRexx5 image (.dmg file) from Sourceforge to the desktop
+1. Copy the latest oorexx image (.dmg file) from Sourceforge to the desktop
    or to a folder. The image name will show version and revision such as
    oorexx-5.2.0-13156.macos.arm64.x86_64.dmg. This installer will work on both
    Intel (x86_64) and Apple Silicon M1/M2/M3/M4 etc (arm64) hardware.
@@ -30,7 +30,7 @@ How To install ooRexx 5 on a USB Stick for use with macOS
 
 3. format a USB Stick and give it the name OOREXX
 
-4. Copy the ooRexx5 folder from the mounted image to the USB Stick using
+4. Copy the oorexx5 folder from the mounted image to the USB Stick using
    drag & drop.
 
 To use the USB installation:
@@ -43,18 +43,18 @@ To use the USB installation:
    Use the process monitor to check that no rexx or rxapi processes
    are still running. Kill them using kill <PID> if they are still running.
 
-6. Open a Terminal and enter: export PATH=/Volumes/OOREXX/ooRexx5/bin:$PATH
+6. Open a Terminal and enter: export PATH=/Volumes/OOREXX/oorexx5/bin:$PATH
 
 7. On at least Mojave and beyond Apple has decided to set a "Quarantine"
 extended attribute on files downloaded from the Internet. Check if
 this is the case from the terminal (/Applications/Utilities/Terminal.app):
 
-xattr -r /Volumes/OOREXX/ooRexx5
+xattr -r /Volumes/OOREXX/oorexx5
 
 If you see any "com.apple.quarantine" you need to remove them manually
 from the commandline:
 
-xattr -dr com.apple.quarantine /Volumes/OOREXX/ooRexx5
+xattr -dr com.apple.quarantine /Volumes/OOREXX/oorexx5
 
 8. Confirm that the installation is working by entering one of:
 
@@ -62,7 +62,7 @@ rexx -v (display version of Rexx)
 
 rexx (show syntax)
 
-rexx /Volumes/OOREXX/ooRexx5/share/ooRexx/samples/rexxcps (benchmark)
+rexx /Volumes/OOREXX/oorexx5/share/oorexx/samples/rexxcps (benchmark)
 
 
 9. When done, to stop using ooRexx from USB Stick:
