@@ -106,6 +106,8 @@ class RexxBehaviour : public RexxInternalObject
            RexxClass  *immediateSuperScope();
            bool        hasScope(RexxClass *scope);
            void        addInstanceMethods(MethodDictionary *source);
+           StringTable *getInstanceMethods();
+           void        restoreInstanceMethods(StringTable *source);
 
     inline void  setClassType(ClassTypeCode n) { classType = n; }
     inline ClassTypeCode getClassType()  { return classType; }

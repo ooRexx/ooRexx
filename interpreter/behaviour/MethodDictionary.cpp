@@ -408,9 +408,9 @@ void MethodDictionary::addInstanceMethod(RexxString *name, MethodClass *method)
  * Merge a collection of methods into our object instance
  * behaviour.
  *
- * @param source The source method dictionary.
+ * @param source The source method dictionary, or table of methods.
  */
-void MethodDictionary::addInstanceMethods(MethodDictionary *source)
+void MethodDictionary::addInstanceMethods(StringHashCollection *source)
 {
     HashContents::TableIterator iterator = source->iterator();
 

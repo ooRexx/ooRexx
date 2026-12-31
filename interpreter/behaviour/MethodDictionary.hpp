@@ -77,7 +77,7 @@ class MethodDictionary: public StringHashCollection
     void hideMethod(RexxString *methodName);
     void removeInstanceMethod(RexxString *name);
     void addInstanceMethod(RexxString *name, MethodClass *method);
-    void addInstanceMethods(MethodDictionary *source);
+    void addInstanceMethods(StringHashCollection *source);
     MethodClass *findSuperMethod(RexxString *name, RexxClass *startScope);
     void setMethodScope(RexxClass *scope);
     SupplierClass *getMethods(RexxClass *scope);
@@ -90,6 +90,7 @@ class MethodDictionary: public StringHashCollection
     ArrayClass *allScopes() { return scopeList; }
 
     inline bool hasInstanceMethods() { return instanceMethods != OREF_NULL; }
+    inline StringTable *getInstanceMethods() { return instanceMethods; }
 
  protected:
 

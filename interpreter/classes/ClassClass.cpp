@@ -1035,6 +1035,10 @@ SupplierClass *RexxClass::methods(RexxClass *class_object)
  */
 void  RexxClass::updateSubClasses()
 {
+    // the methods this class object added to itself with SETMETHOD are only in
+    // the dictionary we are about to drop, so keep them for the new one.
+    Protected<StringTable> ownMethods = behaviour->getInstanceMethods();
+
     // clear the method dictionary from our behaviour
     behaviour->clearMethodDictionary();
     // and also from our instance behaviour
@@ -1047,6 +1051,8 @@ void  RexxClass::updateSubClasses()
     // because the added methods may have an
     // impact on metaclasses.
     createClassBehaviour(behaviour);
+    // our own methods go in front of the ones just merged, as before.
+    behaviour->restoreInstanceMethods(ownMethods);
 
     // check to see if we have an uninit method.
     checkUninit();

@@ -753,6 +753,33 @@ void RexxBehaviour::addInstanceMethods(MethodDictionary *source)
 
 
 /**
+ * Get the methods added to the object with SETMETHOD.
+ *
+ * @return The table of methods, or OREF_NULL if there are none.
+ */
+StringTable *RexxBehaviour::getInstanceMethods()
+{
+    return methodDictionary == OREF_NULL ? OREF_NULL : methodDictionary->getInstanceMethods();
+}
+
+
+/**
+ * Add the methods that the object had from SETMETHOD to a
+ * rebuilt method dictionary.
+ *
+ * @param source The table that getInstanceMethods() returned
+ *               before the rebuild (can be OREF_NULL).
+ */
+void RexxBehaviour::restoreInstanceMethods(StringTable *source)
+{
+    if (source != OREF_NULL)
+    {
+        methodDictionary->addInstanceMethods(source);
+    }
+}
+
+
+/**
  * Add a full table of methods to a class definition.  This is
  * only used during the initial image build.
  *
