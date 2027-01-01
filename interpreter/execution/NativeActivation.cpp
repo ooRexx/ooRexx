@@ -1904,20 +1904,23 @@ void NativeActivation::checkConditions()
 
 
 /**
- * Clear any non-syntax conditions that have been trapped
- * so that they are not propagated to a caller.
+ * Put back the condition that was pending before some other
+ * processing, so that a condition raised by that processing is not
+ * propagated to a caller.  A syntax error still needs to be, so it
+ * replaces what was pending.
+ *
+ * @param name       The name of the condition, or OREF_NULL if none
+ *                   was pending.
+ * @param info       The condition object, or OREF_NULL.
+ * @param fromCallee true if Rexx code we called RAISEd it.
  */
-void NativeActivation::clearCondition()
+void NativeActivation::restoreCondition(RexxString *name, DirectoryClass *info, bool fromCallee)
 {
-    // if we have a stashed condition object, we need to see if this is a
-    // non-syntax condition
-    if (conditionObj != OREF_NULL)
+    // syntax errors need to be propagated, only replace other types
+    if (conditionObj == OREF_NULL || !Activity::isThrown(conditionName, conditionObj))
     {
-        // syntax errors need to be propagated, only clear other types
-        if (!Activity::isThrown(conditionName, conditionObj))
-        {
-            clearException();
-        }
+        setConditionInfo(name, info);
+        calleeCondition = fromCallee;
     }
 }
 

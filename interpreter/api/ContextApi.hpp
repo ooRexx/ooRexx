@@ -49,6 +49,9 @@
 #include "NativeActivation.hpp"
 #include "ActivationApiContexts.hpp"
 #include "Activity.hpp"
+#include "ProtectedObject.hpp"
+#include "StringClass.hpp"
+#include "DirectoryClass.hpp"
 
 /**
  * A stack-based API context object used for API stubs.
@@ -65,7 +68,6 @@ class ApiContext
      {
          // we need to cleanup on exit
          releaseLock = true;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = activity->getApiContext();
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -95,7 +97,6 @@ class ApiContext
 
          // we need to cleanup on exit
          releaseLock = blocking;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = activity->getApiContext();
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -111,7 +112,6 @@ class ApiContext
      {
          // we need to cleanup on exit
          releaseLock = true;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = contextToActivation(c);
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -140,7 +140,6 @@ class ApiContext
 
          // we need to cleanup on exit
          releaseLock = blocking;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = activity->getApiContext();
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -158,7 +157,6 @@ class ApiContext
      {
          // we need to cleanup on exit
          releaseLock = true;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = contextToActivation(c);
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -184,7 +182,6 @@ class ApiContext
          context = contextToActivation(c);
          trapsWereEnabled = context->conditionTrapsEnabled();
          context->enableConditionTraps();
-         clearConditions = true;
          activity->enterCurrentThread();
          // we need to validate the thread call context to ensure this
          // is the correct thread
@@ -201,7 +198,6 @@ class ApiContext
      {
          // we need to cleanup on exit
          releaseLock = blocking;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = contextToActivation(c);
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -219,7 +215,6 @@ class ApiContext
      {
          // we need to cleanup on exit
          releaseLock = true;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = contextToActivation(c);
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -249,7 +244,6 @@ class ApiContext
 
          // we need to cleanup on exit
          releaseLock = blocking;
-         clearConditions = false;
          activity = contextToActivity(c);
          context = activity->getApiContext();
          trapsWereEnabled = context->conditionTrapsEnabled();
@@ -263,12 +257,6 @@ class ApiContext
      */
     inline ~ApiContext()
     {
-        // clear the condition if we've been requested not to propagate
-        if (clearConditions)
-        {
-            context->clearCondition();
-        }
-
         // we only do this sort of cleanup if we really entered on the
         // activity
         if (releaseLock)
@@ -305,14 +293,43 @@ class ApiContext
     bool releaseLock;
 
     /**
-     * Indicates whether conditions should be cleared on return.
-     */
-    bool clearConditions;
-
-    /**
      * Whether the context was already trapping conditions when we started.
      */
     bool trapsWereEnabled;
+};
+
+
+/**
+ * The API context of a command handler's reads and writes of redirected I/O.
+ * A condition that the read or write raises is not propagated, unless it is an
+ * error, but one that the handler had already raised is still pending after it.
+ */
+class RedirectorApiContext : public ApiContext
+{
+ public:
+     /**
+      * Initialize the context, and hold the condition that is pending, if any.
+      *
+      * @param c      The source context.
+      */
+     inline RedirectorApiContext(RexxIORedirectorContext *c) : ApiContext(c),
+         pendingName(context->getConditionName(), activity),
+         pendingCondition(context->getConditionInfo(), activity),
+         pendingFromCallee(context->getCalleeConditionInfo() != OREF_NULL) { }
+
+     /**
+      * Put back what was pending.  This runs before the ApiContext destructor,
+      * so we still have the interpreter access lock.
+      */
+     inline ~RedirectorApiContext()
+     {
+         context->restoreCondition(pendingName, pendingCondition, pendingFromCallee);
+     }
+
+ protected:
+     Protected<RexxString> pendingName;          // the name of the pending condition
+     Protected<DirectoryClass> pendingCondition; // the pending condition object
+     bool pendingFromCallee;                     // it was RAISEd by Rexx code that the handler called
 };
 
 

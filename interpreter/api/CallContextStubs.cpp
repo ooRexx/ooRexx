@@ -444,7 +444,7 @@ RexxClassObject RexxEntry FindCallContextClass(RexxCallContext *c, CSTRING n)
 
 void RexxEntry ReadInput(RexxIORedirectorContext *c, CSTRING *data, size_t *length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
 
     // set the default
     *data = NULL;
@@ -479,7 +479,7 @@ void RexxEntry ReadInput(RexxIORedirectorContext *c, CSTRING *data, size_t *leng
 
 void RexxEntry ReadInputBuffer(RexxIORedirectorContext *c, CSTRING *data, size_t *length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
 
     // set the default
     *data = NULL;
@@ -507,7 +507,7 @@ void RexxEntry ReadInputBuffer(RexxIORedirectorContext *c, CSTRING *data, size_t
 
 void RexxEntry WriteOutput(RexxIORedirectorContext *c, const char *data, size_t length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
     try
     {
         CommandIOContext *ioContext = ((RedirectorContext *)c)->ioContext;
@@ -528,7 +528,7 @@ void RexxEntry WriteOutput(RexxIORedirectorContext *c, const char *data, size_t 
 
 void RexxEntry WriteError(RexxIORedirectorContext *c, const char *data, size_t length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
     try
     {
         CommandIOContext *ioContext = ((RedirectorContext *)c)->ioContext;
@@ -550,7 +550,7 @@ void RexxEntry WriteError(RexxIORedirectorContext *c, const char *data, size_t l
 
 void RexxEntry WriteOutputBuffer(RexxIORedirectorContext *c, const char *data, size_t length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
     try
     {
         CommandIOContext *ioContext = ((RedirectorContext *)c)->ioContext;
@@ -571,7 +571,7 @@ void RexxEntry WriteOutputBuffer(RexxIORedirectorContext *c, const char *data, s
 
 void RexxEntry WriteErrorBuffer(RexxIORedirectorContext *c, const char *data, size_t length)
 {
-    ApiContext context(c);
+    RedirectorApiContext context(c);
     try
     {
         CommandIOContext *ioContext = ((RedirectorContext *)c)->ioContext;

@@ -649,6 +649,70 @@ RexxObjectPtr RexxEntry tRHandler(RexxExitContext *context,
 }
 
 
+// is the text of this length the name of the function? (for pHandler)
+static bool isFunction(CSTRING text, size_t length, CSTRING name)
+{
+    return length == strlen(name) && memcmp(text, name, length) == 0;
+}
+
+
+// test REDIRECTING command handler for TestAddCommandEnvironment "pending" (bug
+// #2361): raises a condition and then uses the redirected I/O.  The command is
+// the name of an I/O function, a blank, and the condition to raise, with RC 8;
+// "SYNTAX" raises error 40.1 and "NONE" raises nothing.  Answers no result
+RexxObjectPtr RexxEntry pHandler(RexxExitContext *context,
+                                 RexxStringObject address,
+                                 RexxStringObject command,
+                                 RexxIORedirectorContext *ioContext)
+{
+    CSTRING function = context->CString(command);
+    CSTRING name = strchr(function, ' ');
+    if (name == NULL)
+    {
+        return NULLOBJECT;
+    }
+    size_t functionLength = name - function;
+    name++;
+
+    if (strcmp(name, "SYNTAX") == 0)
+    {
+        context->RaiseException0(Rexx_Error_Incorrect_call_external);
+    }
+    else if (strcmp(name, "NONE") != 0)
+    {
+        context->RaiseCondition(name, command, NULLOBJECT, context->WholeNumberToObject(8));
+    }
+
+    CSTRING data;
+    size_t length;
+    if (isFunction(function, functionLength, "READINPUT"))
+    {
+        ioContext->ReadInput(&data, &length);
+    }
+    else if (isFunction(function, functionLength, "READINPUTBUFFER"))
+    {
+        ioContext->ReadInputBuffer(&data, &length);
+    }
+    else if (isFunction(function, functionLength, "WRITEOUTPUT"))
+    {
+        ioContext->WriteOutput("line", 4);
+    }
+    else if (isFunction(function, functionLength, "WRITEOUTPUTBUFFER"))
+    {
+        ioContext->WriteOutputBuffer("line\n", 5);
+    }
+    else if (isFunction(function, functionLength, "WRITEERROR"))
+    {
+        ioContext->WriteError("line", 4);
+    }
+    else if (isFunction(function, functionLength, "WRITEERRORBUFFER"))
+    {
+        ioContext->WriteErrorBuffer("line\n", 5);
+    }
+    return NULLOBJECT;
+}
+
+
 // the exit context of the "nested" command handler while it runs (bug #2104)
 static RexxExitContext *nestedExitContext = NULL;
 
@@ -878,6 +942,10 @@ RexxRoutine2(RexxObjectPtr,
         {
             context->AddCommandEnvironment(name, (REXXPFN)rHandler, REDIRECTING_COMMAND_ENVIRONMENT);
         }
+    }
+    else if (type[0] == 'p' || type[0] == 'P')
+    {   // redirecting command handler that raises a condition, then does I/O
+        context->AddCommandEnvironment(name, (REXXPFN)pHandler, REDIRECTING_COMMAND_ENVIRONMENT);
     }
     else if (type[0] == 'c' || type[0] == 'C')
     {   // direct command handler that raises the condition named by the command

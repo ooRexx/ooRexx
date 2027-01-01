@@ -160,9 +160,10 @@ class NativeActivation : public ActivationBase
     void setConditionInfo(DirectoryClass *info);
     void setCalleeConditionInfo(DirectoryClass *info);
     inline DirectoryClass *getConditionInfo() { return conditionObj; }
+    inline RexxString *getConditionName() { return conditionName; }
     inline DirectoryClass *getCalleeConditionInfo() { return calleeCondition ? conditionObj : OREF_NULL; }
     inline void clearException() { conditionName = OREF_NULL; conditionObj = OREF_NULL; calleeCondition = false; }
-    void clearCondition();
+    void restoreCondition(RexxString *name, DirectoryClass *info, bool fromCallee);
     void checkConditions();
     bool checkCondition(RexxString *name);
     inline RexxObject *getSelf() { return receiver; }
