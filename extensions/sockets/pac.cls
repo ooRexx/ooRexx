@@ -39,22 +39,24 @@
 /*                                                                            */
 /* Architecture and direction: Tom Dyer                                       */
 /* Code: Claude (Opus 5.6). Review and gap list for 0.2.0: Josep Maria Blasco */
+/* 0.3.0: code by Claude (Sonnet 5.6). Gap list: Rony Flatscher.              */
 /*                                                                            */
 /* Not a JavaScript engine. It accepts the part of JavaScript that proxy      */
 /* selection needs and refuses anything else when the file is LOADED, with a  */
 /* line number. A refusal is an error: it is never turned into DIRECT.        */
 /*                                                                            */
 /* Why an accepted file cannot loop for ever:                                 */
-/*   1. while, do and free-form for are not in the language.                  */
-/*   2. A for loop is counted: the number of passes is fixed on entry and run */
-/*      by a Rexx DO n. If its body changes the counter, the bound or the     */
+/*   1. A counted for is counted: the number of passes is fixed on entry and  */
+/*      run by a Rexx DO n. If its body changes the counter, the bound or the */
 /*      size of the list, that is an error.                                   */
+/*   2. Every other loop (while, do, any other for) makes at most 1,000 passes */
+/*      each time it is entered, a constant. Wanting one more is an error.    */
 /*   3. Functions are not values, and a cycle in the call graph is refused at */
 /*      load, so there is no recursion.                                       */
 /*   4. Regular expressions run as a set of states, without backtracking.     */
-/* So every accepted script ends. The limits (steps, seconds, lookups, string */
-/* length, file size) only bound how long the finite work may take. An error  */
-/* from them cannot be caught by the script's own try.                        */
+/* So every accepted script ends; it may end with an error. The limits (steps, */
+/* seconds, lookups, string length, file size) only bound how long the finite */
+/* work may take. An error from them cannot be caught by the script's own try. */
 /*                                                                            */
 /* It has no file, network, import or eval operation. Names are looked up     */
 /* only through a resolver that the caller supplies, and only the host asked  */
@@ -73,20 +75,22 @@
 /*   - every findProxy starts from the state after loading: what one call     */
 /*     stores in a global is undone at its end                                */
 /*   - NaN is an error, not a value, and so is a number beyond 2 ** 53        */
-/*   - fractions are decimal: 0.1 + 0.2 is 0.3                                */
+/*   - a fraction that binary and decimal do not hold alike is an error, as   */
+/*     0.1 or 1 / 3; 1.5 is fine                                              */
 /*   - an answer in which nothing is known is an error, not DIRECT            */
 /*                                                                            */
 /* Errors: syntax 48.7, "Proxy script error: ...". additional[1] is the text, */
 /* which starts PAC-SYNTAX, PAC-UNSUPPORTED, PAC-LOOP, PAC-LIMIT, PAC-DNS or  */
 /* PAC-RUN; additional[2] is that word alone.                                 */
 /*----------------------------------------------------------------------------*/
-::options digits 16
+-- (ooSockets, 1/1/2027: 40, not 16: what is rounded to 16 digits may look exact)
+::options digits 40
 
 ::class PacModule mixinclass Object
 ::method module_version class
-  return "0.2.0"
+  return "0.3.0"
 ::method module_lastChanged class
-  return "2026-12-25"
+  return "2026-12-31"
 ::method module_version
   return self~class~module_version
 ::method module_lastChanged
@@ -269,6 +273,7 @@ undo:                                                -- not hidden: raised again
   if \v~datatype("N") then call pacFail "PAC-UNSUPPORTED", "not a number:" shown(v)
   if v > 9007199254740991 | v < -9007199254740991 then call pacFail "PAC-UNSUPPORTED", "a number beyond 9007199254740991, where JavaScript is not exact"
   v = v / 1                                          -- 3.0 is 3, as in JavaScript
+  call exactFraction v
 
 ::class PacBool inherit PacModule
 ::attribute v get
@@ -404,12 +409,13 @@ undo:                                                -- not hidden: raised again
 ::class PacParser inherit PacModule
 ::constant maxDepth 40
 ::constant maxFunctions 200
+::constant mathNames "floor ceil round abs min max random"
 ::constant maxTokens 100000                          -- 20,000 hosts in a list are 40,000
 ::attribute functions get
 ::attribute literals get
 
 ::method init
-  expose src functions literals types values starts ends p fn main depth loops switches scopes callNodes identNodes assigned seconds started work prec counted
+  expose src functions literals types values starts ends p fn main depth loops switches scopes callNodes identNodes assigned seconds started work prec counted exits usesObject
   use strict arg src, seconds
   started = time("F"); work = 0; counted = 0
   prec = .stringTable~new                            -- how tightly each operator binds
@@ -420,7 +426,7 @@ undo:                                                -- not hidden: raised again
   end
   functions = .stringTable~new; literals = .stringTable~new
   types = .array~new; values = .array~new; starts = .array~new; ends = .array~new
-  p = 1; depth = 0; loops = 0; switches = 0
+  p = 1; depth = 0; loops = 0; switches = 0; exits = 0; usesObject = .false
   main = .PacFunction~new("(top level)"); fn = main
   scopes = .array~of(.stringTable~new)
   callNodes = .array~new; identNodes = .array~new; assigned = .stringTable~new
@@ -496,11 +502,21 @@ undo:                                                -- not hidden: raised again
       e = src~verify(wordChars".", "N", i)
       if e == 0 then e = n + 1
       t = src~substr(i, e - i)
-      ok = t~datatype("N")
-      if ok then ok = (t~verify("0123456789.") == 0)
-      if ok then if t~length > 1 then if t~left(1) == "0" then ok = (t~substr(2, 1) == ".")
+      value = t
+      if t~left(2)~lower == "0x" then do             -- hexadecimal
+        value = hexNumber(t)
+        ok = (value \== .nil)
+      end
+      else do
+        ok = t~datatype("N")
+        if ok then ok = (t~verify("0123456789.") == 0)
+        if ok then if t~length > 1 then if t~left(1) == "0" then do
+          if t~verify("0") == 0 then value = 0       -- 00 is 0, but 010 is 8: refused
+          else ok = (t~substr(2, 1) == ".")
+        end
+      end
       if \ok then self~fail("PAC-UNSUPPORTED", "this kind of number:" shown(t), i)
-      self~token("num", t, i, e)
+      self~token("num", value, i, e)
       i = e
       iterate
     end
@@ -663,7 +679,7 @@ undo:                                                -- not hidden: raised again
   return s
 
 ::method oneStatement private
-  expose types values starts ends src p fn main loops switches scopes
+  expose types values starts ends src p fn main loops switches scopes exits
   if self~accept(";") then return .PacBlock~new(.array~new)
   if self~isOp("{") then return self~block
   if types[p] == "name" then do
@@ -687,6 +703,7 @@ undo:                                                -- not hidden: raised again
       when "return", "throw" then do
         if w == "return" then if fn == main then self~fail("PAC-SYNTAX", "return outside a function")
         p += 1
+        exits += 1
         if self~isOp(";") then value = .nil
         else if self~isOp("}") then value = .nil
         else do
@@ -698,7 +715,10 @@ undo:                                                -- not hidden: raised again
         if value == .nil then self~fail("PAC-SYNTAX", "throw without a value")
         return .PacThrow~new(value)
       end
+      when "while" then return self~whileStatement
+      when "do" then return self~doStatement
       when "break", "continue" then do
+        if w == "break" then exits += 1
         if w == "continue" then ok = (loops > 0)
         else ok = (loops + switches > 0)
         if \ok then self~fail("PAC-SYNTAX", w "outside a loop")
@@ -706,7 +726,6 @@ undo:                                                -- not hidden: raised again
         self~endStatement
         return .PacJump~new(w)
       end
-      when "while", "do" then self~fail("PAC-LOOP", w "loops are not in the language")
       otherwise
         if reserved(w) then if "true false null undefined new typeof"~wordPos(w) == 0 then self~fail("PAC-UNSUPPORTED", w)
         -- name = function (...) {...}, at the top level: a function's definition
@@ -929,9 +948,11 @@ undo:                                                -- not hidden: raised again
 -- where the step is a number. Nothing else: the number of passes is known on
 -- entry, and "&& more" can only end the loop sooner.
 ::method forStatement private
-  expose types values p loops scopes assigned fn identNodes
+  expose types values p loops scopes assigned fn identNodes depth exits
+  line = self~lineHere
   p += 1
   self~need("(")
+  opened = p; level = depth
   scopes~append(.stringTable~new)
   how = ""
   if types[p] == "name" then if "var let const"~wordPos(values[p]) > 0 then do
@@ -948,39 +969,104 @@ undo:                                                -- not hidden: raised again
     scopes~delete(scopes~last)
     return .PacForEach~new(target, kind, list, body)
   end
+  header = self~countedHeader(how)
+  if header \== .nil then do
+    loops += 1; body = self~statement; loops -= 1
+    scopes~delete(scopes~last)
+    return .PacForCount~new(header[1], header[2], header[3], header[4], header[5], header[6], header[7], body)
+  end
+  -- not counted: read the header again, as any loop's
+  p = opened; depth = level
+  scopes~delete(scopes~last)
+  scopes~append(.stringTable~new)
+  if types[p] == "name" then if "var let const"~wordPos(values[p]) > 0 then p += 1
   if how \== "" then inits = self~declaration(how)
   else if self~isOp(";") then inits = .array~new
   else inits = self~commaList
-  if \self~accept(";") then self~notCounted
-  if types[p] \== "name" then self~notCounted
+  self~need(";")
+  test = .nil; forever = self~isOp(";")
+  if \forever then do
+    forever = self~words(p, "true ;")
+    test = self~expression
+  end
+  self~need(";")
+  if self~isOp(")") then updates = .array~new
+  else updates = self~commaList
+  self~need(")")
+  before = exits
+  loops += 1; body = self~statement; loops -= 1
+  if forever then if exits == before then self~fail("PAC-LOOP", "a loop without an end")
+  scopes~delete(scopes~last)
+  return .PacLoop~new("for", inits, test, updates, body, .true, line)
+
+::method lineHere private
+  expose src starts p
+  return src~left(starts[p] - 1)~countStr("0a"x) + 1
+
+::method whileStatement private
+  expose p loops exits
+  line = self~lineHere
+  p += 1
+  self~need("(")
+  forever = self~words(p, "true )")
+  test = self~expression
+  self~need(")")
+  before = exits
+  loops += 1; body = self~statement; loops -= 1
+  if forever then if exits == before then self~fail("PAC-LOOP", "a loop without an end")
+  return .PacLoop~new("while", .array~new, test, .array~new, body, .true, line)
+
+::method doStatement private
+  expose types values p loops exits
+  line = self~lineHere
+  p += 1
+  before = exits
+  loops += 1; body = self~statement; loops -= 1
+  if \self~isName("while") then self~fail("PAC-SYNTAX", "do without while")
+  p += 1
+  self~need("(")
+  forever = self~words(p, "true )")
+  test = self~expression
+  self~need(")")
+  dropped = self~accept(";")
+  if forever then if exits == before then self~fail("PAC-LOOP", "a loop without an end")
+  return .PacLoop~new("do", .array~new, test, .array~new, body, .false, line)
+
+-- the parts of a counted for after "for (", or .nil if it is not one
+::method countedHeader private
+  expose types values p
+  use arg how
+  if how \== "" then inits = self~declaration(how)
+  else if self~isOp(";") then inits = .array~new
+  else inits = self~commaList
+  if \self~accept(";") then return .nil
+  if types[p] \== "name" then return .nil
   name = self~newName
   counter = self~assignable(self~identHere(name), .false)
   compare = values[p]
-  if types[p] \== "op" then self~notCounted
-  if "< <= > >= != !=="~wordPos(compare) == 0 then self~notCounted
+  if types[p] \== "op" then return .nil
+  if "< <= > >= != !=="~wordPos(compare) == 0 then return .nil
   p += 1
   bound = self~binary(6)
   more = .array~new
   do while self~accept("&&")                         -- every pass takes a token
     more~append(self~binary(1))
   end
-  if \self~accept(";") then self~notCounted
+  if \self~accept(";") then return .nil
   by = 0; updates = .array~new
   if \self~isOp(")") then do until \self~accept(",") -- every pass takes a token
     from = p
     updates~append(self~expression)
     step = self~stepOf(name, from, p - 1)
     if step == 0 then iterate
-    if by \== 0 then self~notCounted
+    if by \== 0 then return .nil
     by = step
   end
-  if \self~accept(")") then self~notCounted
-  if by == 0 then self~notCounted
-  if compare~left(1) == "<" & by < 0 then self~notCounted
-  if compare~left(1) == ">" & by > 0 then self~notCounted
-  loops += 1; body = self~statement; loops -= 1
-  scopes~delete(scopes~last)
-  return .PacForCount~new(counter, inits, compare, bound, more, by, updates, body)
+  if \self~accept(")") then return .nil
+  if by == 0 then return .nil
+  if compare~left(1) == "<" & by < 0 then return .nil
+  if compare~left(1) == ">" & by > 0 then return .nil
+  return .array~of(counter, inits, compare, bound, more, by, updates)
 
 -- the step if tokens a to b are i++, ++i, i += 2 or i = i + 2 (or with -); or 0
 ::method stepOf private
@@ -1005,9 +1091,6 @@ undo:                                                -- not hidden: raised again
   if \rest~datatype("W") then return 0
   if op~left(1) == "-" then return -rest
   return rest / 1
-
-::method notCounted private
-  self~fail("PAC-LOOP", "only a counted for is in the language: for (i = a; i < b; i++), for (x of list), for (x in list)")
 
 -- what stands left of = or by ++: a variable, a[b] or a.b
 ::method assignable private
@@ -1102,12 +1185,20 @@ undo:                                                -- not hidden: raised again
   if self~isName("typeof") then do
     p += 1
     self~deeper
-    simple = (types[p] == "name")
-    if simple then simple = \(types[p + 1] == "op" & "( . ["~wordPos(values[p + 1]) > 0)
-    if simple then simple = \reserved(values[p])
+    at = p
+    used = 1
+    if types[p] == "op" then if values[p] == "(" then do  -- typeof(name) is typeof name
+      if types[p + 1] == "name" then if types[p + 2] == "op" then if values[p + 2] == ")" then do
+        at = p + 1
+        used = 3
+      end
+    end
+    simple = (types[at] == "name")
+    if simple then if types[p + used] == "op" then simple = ("( . ["~wordPos(values[p + used]) == 0)
+    if simple then simple = \reserved(values[at])
     if simple then do                                -- a name that nothing sets is allowed here
-      e = .PacTypeof~new(.nil, values[p], fn, functions)
-      p += 1
+      e = .PacTypeof~new(.nil, values[at], fn, functions)
+      p += used
     end
     else e = .PacTypeof~new(self~unary)
     depth -= 1
@@ -1191,7 +1282,7 @@ undo:                                                -- not hidden: raised again
   return list
 
 ::method primary private
-  expose types values starts p fn callNodes identNodes literals depth
+  expose types values starts p fn callNodes identNodes literals depth usesObject
   t = types[p]; v = values[p]; at = starts[p]
   if t == "str" then do
     p += 1
@@ -1234,6 +1325,30 @@ undo:                                                -- not hidden: raised again
     when "null" then value = .nil
     when "undefined" then value = .PacUndefined~it
     when "new" then return self~newObject
+    when "Math" then do                              -- only the calls Math.floor(x) and so on
+      if types[p + 1] == "op" then if values[p + 1] == "." then if types[p + 2] == "name" then if self~mathNames~wordPos(values[p + 2]) > 0 then do
+        full = "Math." || values[p + 2]
+        p += 2
+        if self~peekCall then do
+          p += 1
+          node = .PacCall~new(full, self~arguments)
+          callNodes~append(.array~of(node, at, fn))
+          fn~calls[full] = at
+          return node
+        end
+      end
+      self~fail("PAC-UNSUPPORTED", "Math, other than a call of" self~mathNames)
+    end
+    when "Object" then do                            -- only hasOwnProperty, to use with .call
+      n = 0
+      if self~words(p, "Object . prototype . hasOwnProperty") then n = 5
+      else if self~words(p, "Object . hasOwnProperty") then n = 3
+      if n == 0 then self~fail("PAC-UNSUPPORTED", "Object, other than Object.prototype.hasOwnProperty.call")
+      p += n
+      if self~isOp("(") then self~fail("PAC-UNSUPPORTED", "hasOwnProperty without .call")
+      usesObject = .true
+      return .PacConstant~new(.PacHasOwn~it)
+    end
     when "function" then self~fail("PAC-UNSUPPORTED", "a function as a value")
     otherwise
       if v == "eval" | v == "Function" | v == "import" | v == "require" then self~fail("PAC-UNSUPPORTED", v)
@@ -1253,6 +1368,16 @@ undo:                                                -- not hidden: raised again
   end
   p += 1
   return .PacConstant~new(value)
+
+::method words private                               -- are the tokens at k these?
+  expose types values
+  use arg k, text
+  do counter i w over text~makeArray(" ")
+    j = k + i - 1
+    if types[j] == "str" then return .false
+    if values[j] \== w then return .false
+  end
+  return .true
 
 ::method objectLiteral private
   expose types values p literals
@@ -1320,9 +1445,16 @@ wrong:
   self~fail(kind, text~strip)
 
 /*-- after the whole file: names, functions and recursion --------------------*/
+::method ownName private                             -- a script may not set this one
+  expose functions assigned
+  use arg name
+  if assigned~hasIndex(name) | functions~hasIndex(name) then call pacFail "PAC-UNSUPPORTED", name "set by the script, and used as the language's"
+
 ::method link private
-  expose functions callNodes identNodes assigned main
+  expose functions callNodes identNodes assigned main usesObject
+  if usesObject == .true then self~ownName("Object")
   do c over callNodes
+    if c[1]~name~abbrev("Math.") then self~ownName("Math")
     name = c[1]~name
     if functions~hasIndex(name) then do
       c[1]~target = functions[name]; iterate
@@ -1490,6 +1622,36 @@ caught:                                              -- not hidden: raised again
   if e == .nil then return .PacReturn~new(.PacUndefined~it)
   return .PacReturn~new(e~ev(run))
 
+-- while, do and a for that is not counted: at most cap passes each time it is
+-- entered. A constant: no script, option or caller changes it.
+::class PacLoop subclass PacNode
+::constant cap 1000
+::method init
+  expose kind inits test updates body testFirst line
+  use strict arg kind, inits, test, updates, body, testFirst, line
+::method ex unguarded
+  expose kind inits test updates body testFirst line
+  use arg run
+  do e over inits
+    e~ev(run)
+  end
+  do self~cap
+    run~tick
+    if testFirst then if test \== .nil then if \truth(test~ev(run)) then return .nil
+    r = body~ex(run)
+    if r \== .nil then do
+      if r == "break" then return .nil
+      if r \== "continue" then return r
+    end
+    do e over updates
+      e~ev(run)
+    end
+    if \testFirst then if \truth(test~ev(run)) then return .nil
+  end
+  -- never on past the cap: that could give another answer than a browser's
+  if testFirst then if test \== .nil then if \truth(test~ev(run)) then return .nil
+  call pacFail "PAC-LOOP", "line" line": the" kind "loop wants more than" self~cap "passes"
+
 -- the passes are counted before the first, and Rexx's own DO n runs them
 ::class PacForCount subclass PacNode
 ::method init
@@ -1555,11 +1717,16 @@ caught:                                              -- not hidden: raised again
   v = list~ev(run)
   keys = .nil                                        -- of a list: its live items are read
   if v~isA(.PacTable) then do
-    if kind == "in" then if v~kind == "object" then keys = v~orderedKeys
+    if kind == "in" then do                          -- over a Map or a Set: no pass
+      if v~kind == "object" then keys = v~orderedKeys
+      else keys = .array~new
+    end
     if kind == "of" then if v~kind \== "object" then keys = v~keys~copy
   end
   if keys == .nil then if \v~isA(.PacList) then call pacFail "PAC-UNSUPPORTED", "for ..." kind "over this kind of value"
-  n = v~size
+  if keys == .nil then n = v~size
+  else n = keys~items
+  size = v~size
   run~tick(n % 8)
   -- "in" goes over the places that are filled now, not those filled meanwhile
   if keys == .nil then if kind == "in" then was = v~items~copy
@@ -1568,7 +1735,9 @@ caught:                                              -- not hidden: raised again
     if keys == .nil then do
       if kind == "of" then item = v~items[k]
       else do
-        if was[k]~isA(.PacUndefined) then iterate      -- a hole
+        -- a hole, which JavaScript passes over, or an undefined element, which
+        -- it does not: they look the same here
+        if was[k]~isA(.PacUndefined) then call pacFail "PAC-UNSUPPORTED", "for ... in over an array with a hole or an undefined element"
         item = (k - 1)~string
       end
     end
@@ -1582,7 +1751,7 @@ caught:                                              -- not hidden: raised again
       if r == "break" then return .nil
       if r \== "continue" then return r
     end
-    if v~size \== n then call pacFail "PAC-LOOP", "the list changes its size while a loop goes over it"
+    if v~size \== size then call pacFail "PAC-LOOP", "the list changes its size while a loop goes over it"
   end
   return .nil
 
@@ -1683,6 +1852,7 @@ caught:                                              -- not hidden: raised again
   if v~isA(.PacNum) then return "number"
   if v~isA(.PacBool) then return "boolean"
   if v~isA(.PacUndefined) then return "undefined"
+  if v~isA(.PacHasOwn) then return "function"
   return "object"
 
 ::class PacRegexNode subclass PacNode                -- a literal is a new object each time
@@ -1972,6 +2142,10 @@ caught:                                              -- not hidden: raised again
     a~append(x~ev(run))
   end
   run~tick
+  if v~isA(.PacHasOwn) then do
+    if name == "call" & a~items == 2 then return hasOwn(a[1], a[2])
+    call pacFail "PAC-UNSUPPORTED", "hasOwnProperty other than .call(object, name)"
+  end
   if v~isA(.String) then do
     run~tick(v~length % 64)
     return self~ofString(run, v, a)
@@ -1991,6 +2165,7 @@ caught:                                              -- not hidden: raised again
     end
     run~tick(v~size % 8)
     if a~items < 2 then if name == "indexOf" | name == "includes" then do
+      if name == "indexOf" then if given(a, 1)~isA(.PacUndefined) then call pacFail "PAC-UNSUPPORTED", "indexOf(undefined): a hole and an undefined element look the same here"
       at = -1
       do counter i x over v~items
         if sameStrict(x, given(a, 1)) then do
@@ -2140,7 +2315,7 @@ caught:                                              -- not hidden: raised again
 ::class PacLibrary inherit PacModule
 ::method knows class
   use strict arg name
-  return "isPlainHostName dnsDomainIs localHostOrDomainIs isResolvable isInNet dnsResolve convert_addr myIpAddress dnsDomainLevels shExpMatch weekdayRange dateRange timeRange alert parseInt String isInNetEx dnsResolveEx isResolvableEx myIpAddressEx sortIpAddressList getClientVersion"~wordPos(name) > 0
+  return "isPlainHostName dnsDomainIs localHostOrDomainIs isResolvable isInNet dnsResolve convert_addr myIpAddress dnsDomainLevels shExpMatch weekdayRange dateRange timeRange alert parseInt String isInNetEx dnsResolveEx isResolvableEx myIpAddressEx sortIpAddressList getClientVersion Math.floor Math.ceil Math.round Math.abs Math.min Math.max Math.random"~wordPos(name) > 0
 
 ::method call class unguarded
   use strict arg name, a, run
@@ -2227,14 +2402,43 @@ caught:                                              -- not hidden: raised again
       return .PacUndefined~it
     end
     when "String" then return textOf(given(a, 1))
+    when "Math.floor" then return .PacNum~new(floorOf(numberOf(given(a, 1))))
+    when "Math.ceil" then return .PacNum~new(-floorOf(-numberOf(given(a, 1))))
+    when "Math.round" then return .PacNum~new(floorOf(numberOf(given(a, 1)) + 0.5))
+    when "Math.abs" then return .PacNum~new(numberOf(given(a, 1))~abs)
+    when "Math.min", "Math.max" then do
+      if a~items == 0 then call pacFail "PAC-UNSUPPORTED", name "of nothing: Infinity"
+      m = numberOf(a[1])
+      do x over a
+        run~tick
+        y = numberOf(x)
+        if name == "Math.min" then m = min(m, y)
+        else m = max(m, y)
+      end
+      return .PacNum~new(m)
+    end
+    -- 1024 values, each exact in decimal and in binary
+    when "Math.random" then return .PacNum~new(random(0, 1023) / 1024)
     when "parseInt" then do
-      if a~items == 2 then if numberOf(a[2]) \= 10 then call pacFail "PAC-UNSUPPORTED", "parseInt in another base than 10"
-      t = textOf(given(a, 1))~strip
+      base = 0                                       -- 0: decimal, or hexadecimal after 0x
+      if a~items == 2 then base = numberOf(a[2])
+      if base \= 0 & base \= 10 & base \= 16 then call pacFail "PAC-UNSUPPORTED", "parseInt in another base than 10 or 16"
+      t = textOf(given(a, 1))~strip("Leading", "090a0b0c0d20"x)
       sign = ""
       if t \== "" then if "+-"~pos(t~left(1)) > 0 then parse var t sign 2 t
-      e = t~verify("0123456789")
+      allowed = "0123456789"
+      if base \= 10 then if t~left(2)~lower == "0x" then do
+        base = 16
+        t = t~substr(3)
+      end
+      if base = 16 then allowed = "0123456789abcdefABCDEF"
+      e = t~verify(allowed)
       if e == 1 | t == "" then call pacFail "PAC-UNSUPPORTED", "parseInt of what is not a number:" shown(t)
       if e > 0 then t = t~left(e - 1)
+      if base = 16 then do
+        if t~length > 13 then call pacFail "PAC-UNSUPPORTED", "parseInt of a number this long"
+        t = t~x2d
+      end
       if sign == "-" then t = "-"t
       return .PacNum~new(t)
     end
@@ -2814,8 +3018,31 @@ caught:                                              -- not hidden: raised again
   use strict arg w
   return "await async break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof let new null return static super switch this throw true try typeof undefined var void while with yield arguments"~wordPos(w) > 0
 
+::routine hasOwn                                     -- hasOwnProperty.call(v, key)
+  use strict arg v, key
+  if v~isA(.PacTable) then if v~kind == "object" then return .PacBool~of(v~has(key))
+  if v~isA(.PacList) then do
+    k = textOf(key)
+    if k == "length" then return .PacBool~of(.true)
+    if k~datatype("W") then if k >= 0 then if k < v~size then do
+      if k \== (k / 1)~string then return .PacBool~of(.false)
+      if v~items[k + 1]~isA(.PacUndefined) then call pacFail "PAC-UNSUPPORTED", "hasOwnProperty of an undefined element of an array"
+      return .PacBool~of(.true)
+    end
+    return .PacBool~of(.false)
+  end
+  if v == .nil | v~isA(.PacUndefined) then call pacFail "PAC-RUN", textOf(v) "has no properties"
+  call pacFail "PAC-UNSUPPORTED", "hasOwnProperty of this kind of value"
+
+::class PacHasOwn inherit PacModule                  -- one value, which can only be .call'ed
+::method it class
+  expose one
+  if \var("one") then one = self~new
+  return one
+
 ::routine knownMethod
   use strict arg name
+  if name == "call" then return .true                -- of hasOwnProperty only
   return "charAt concat endsWith get has hasOwnProperty includes indexOf join lastIndexOf match push add set exec charCodeAt replace search slice split startsWith substr substring test toLowerCase toString toUpperCase trim"~wordPos(name) > 0
 
 ::routine badProperty
@@ -2995,10 +3222,63 @@ caught:                                              -- not hidden: raised again
   if v~isA(.PacBool) then return v~v
   if v == .nil then return 0
   if v~isA(.String) then do
-    if v~strip == "" then return 0
-    if v~datatype("N") then return v / 1
+    x = jsNumber(v)
+    if x \== .nil then return x
   end
   call pacFail "PAC-UNSUPPORTED", "NaN: a number is needed here"
+
+-- Text as a number, the way JavaScript reads it: the number, or .nil for NaN.
+-- Rexx's own rules differ ("- 1" is a number to Rexx, "0x1f" is not).
+::routine hexNumber                                  -- "0x1f" as a number, or .nil
+  use strict arg t
+  if t~left(2)~lower \== "0x" then return .nil
+  digits = t~substr(3)
+  if digits == "" | digits~length > 13 then return .nil
+  if digits~verify("0123456789abcdefABCDEF") > 0 then return .nil
+  return digits~x2d
+
+::routine jsNumber
+  use strict arg s
+  t = s~strip("Both", "090a0b0c0d20"x)
+  if t == "" then return 0
+  if t~left(1) >>= "80"x | t~right(1) >>= "80"x then call pacFail "PAC-UNSUPPORTED", "a number with other than ASCII round it"
+  base = t~left(2)~lower
+  if base == "0x" | base == "0b" | base == "0o" then do
+    digits = t~substr(3)
+    if base == "0x" then allowed = "0123456789abcdefABCDEF"
+    else if base == "0b" then allowed = "01"
+    else allowed = "01234567"
+    if digits == "" then return .nil
+    if digits~verify(allowed) > 0 then return .nil
+    if base \== "0x" | digits~length > 13 then call pacFail "PAC-UNSUPPORTED", "this kind of number:" shown(t)
+    return digits~x2d
+  end
+  if t~verify("0123456789.+-eE") > 0 then return .nil
+  if \t~datatype("N") then return .nil
+  -- (ooSockets, 1/1/2027: these two: nothing is rounded in silence)
+  if t~length > 40 then call pacFail "PAC-UNSUPPORTED", "a number this long:" shown(t)
+  t = t / 1
+  if t~abs > 9007199254740991 then call pacFail "PAC-UNSUPPORTED", "a number beyond 9007199254740991, where JavaScript is not exact"
+  call exactFraction t
+  return t
+
+-- JavaScript counts in binary, this file in decimal. They agree on whole numbers
+-- and on multiples of 1/1024 of up to 15 digits; 0.1 or 1/3 would get another
+-- answer. (ooSockets, 1/1/2027: 15 digits, not 2**33: JavaScript writes no more than 17)
+::routine exactFraction
+  use strict arg v
+  if v - v~trunc = 0 then return
+  if v~abs~changeStr(".", "")~strip("L", 0)~length <= 15 then do
+    y = v * 1024
+    if y - y~trunc = 0 then return
+  end
+  call pacFail "PAC-UNSUPPORTED", "a fraction that JavaScript does not hold exactly:" v
+
+::routine floorOf
+  use strict arg x
+  t = x~trunc
+  if x < t then return t - 1
+  return t
 
 ::routine whole
   use strict arg v, what
@@ -3039,7 +3319,7 @@ caught:                                              -- not hidden: raised again
   if noA | noB then return noA & noB
   do v over .array~of(a, b)
     if v~isA(.String) then do
-      if v~strip \== "" then if \v~datatype("N") then return .false
+      if jsNumber(v) == .nil then return .false
     end
     else if \(v~isA(.PacNum) | v~isA(.PacBool)) then call pacFail "PAC-UNSUPPORTED", "== of these kinds of value"
   end
