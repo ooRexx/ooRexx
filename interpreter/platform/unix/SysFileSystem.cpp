@@ -64,6 +64,10 @@
 # include <linux/fs.h>
 # include <sys/ioctl.h>
 #endif
+#if defined(__APPLE__)
+# include <limits.h>
+# include <sys/attr.h>
+#endif
 #include "SysFileSystem.hpp"
 #include "Utilities.hpp"
 #include "ActivityManager.hpp"
@@ -88,9 +92,79 @@ static inline bool isPathDelimiter(char c)
     return c == '/';
 }
 
+#if defined(__APPLE__)
 /**
- * A qualified name found or made, with what exists of it as a host whose
- * file names are its own stores it (Windows: the case it was made with).
+ * Replace each part of a qualified name with the name it has on the disk
+ * (bug #2374). The disks of macOS normally ignore case, so that a file can be
+ * found by a name that is not its own, and a package asked for by two such
+ * names would be loaded twice.
+ *
+ * Symbolic links keep their own names: they are not resolved, as fcntl() with
+ * F_GETPATH and realpath() would do. From the first part that does not exist,
+ * or that the file system cannot name, the rest stays as it is.
+ *
+ * @param name   The qualified name, updated in place.
+ */
+static void nameOnDisk(FileNameBuffer &name)
+{
+    struct attrlist request;
+    memset(&request, 0, sizeof(request));
+    request.bitmapcount = ATTR_BIT_MAP_COUNT;
+    request.commonattr = ATTR_CMN_NAME;
+
+    // the name follows the reference to it; a character is at most 3 bytes
+    struct
+    {
+        uint32_t        length;
+        attrreference_t name;
+        char            space[NAME_MAX * 3 + 1];
+    } reply;
+
+    FileNameBuffer stored;               // the parts already done
+    char *path = name;                   // always starts with a slash
+    char *part = path;
+
+    // the root itself is never asked for: its name is the name of the volume.
+    // A trailing slash stops the loop, and is copied with the rest
+    while (part[0] == '/' && part[1] != '\0')
+    {
+        char *end = part + 1 + strcspn(part + 1, "/");
+        char next = *end;
+        *end = '\0';                     // ask for the path up to this part
+
+        size_t done = stored.length();
+        bool found = getattrlist(path, &request, &reply, sizeof(reply), FSOPT_NOFOLLOW) == 0;
+        if (found)
+        {
+            const char *diskName = (const char *)&reply.name + reply.name.attr_dataoffset;
+            stored += '/';
+            stored += diskName;
+            // a different name is only taken if it leads to the same file
+            if (strcmp(diskName, part + 1) != 0)
+            {
+                struct stat64 asked, given;
+                found = lstat64(path, &asked) == 0 && lstat64(stored, &given) == 0 &&
+                        asked.st_dev == given.st_dev && asked.st_ino == given.st_ino;
+            }
+        }
+        *end = next;
+        if (!found)
+        {
+            stored.truncate(done);
+            break;
+        }
+        part = end;
+    }
+    stored += part;
+    name = stored;
+}
+#endif
+
+
+/**
+ * A qualified name found or made, with what exists of it as it is stored:
+ * by macOS, or by a host whose file names are its own (Windows: the case it
+ * was made with).
  */
 static inline void storedName(FileNameBuffer &name)
 {
@@ -99,6 +173,8 @@ static inline void storedName(FileNameBuffer &name)
     {
         hostFileNames()->storedName(name);
     }
+#elif defined(__APPLE__)
+    nameOnDisk(name);
 #endif
 }
 
