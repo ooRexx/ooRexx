@@ -2558,10 +2558,12 @@ halted:
 ::method readyNow package unguarded
   expose buffer atEnd closed st inputShut late
   use arg mode
-  if atEnd | closed | inputShut | st == "ERROR" then return .true
+  if closed | st == "ERROR" then return .true
   if var("late"), late \== .nil then return .true
+  if mode == "W" then return .false          -- the system's to say, also when the input has ended
+  if atEnd | inputShut then return .true
   if mode == "U" then return .false          -- the system's to say (P5)
-  if mode \== "W", self~readBusy then return .false  -- what arrives is that read's
+  if self~readBusy then return .false        -- what arrives is that read's
   if mode == "R" then return buffer \== ""
   if mode == "L" then return buffer~pos("0a"x) > 0
   return .false
@@ -2912,12 +2914,13 @@ halted:
   raise propagate
 
 -- select: sends of what was kept what goes without waiting. nSend's
--- result; .nil while a write is under way (it sends what was kept).
+-- result; .nil while a write is under way (it sends what was kept). By
+-- pushKept: of much data, a tenth of a second at most, and the others wait no more.
 ::method sendKeptNow private unguarded
   signal on halt name halted
   if \self~tryEnterWrite(.context) then return .nil
   do
-    r = self~sendAllKept(0)
+    r = self~pushKept
   finally
     self~leaveWrite(.context)
   end

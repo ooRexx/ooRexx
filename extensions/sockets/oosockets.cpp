@@ -130,7 +130,7 @@
   typedef int socklen_type;
   #define BAD_SOCKET INVALID_SOCKET
   #define closesock closesocket
-  #define pollsock WSAPoll
+  #define pollsock pollWindows             // see "A half closed connection"
   static int lastError() { return WSAGetLastError(); }
   #define SEND_FLAGS 0
 #else
@@ -985,6 +985,95 @@ static bool interrupted(int code)
 }
 
 typedef std::chrono::steady_clock Clock;
+
+#ifdef _WIN32
+// A half closed connection. When the peer has shut its output, WSAPoll says
+// POLLHUP at once, whatever was asked, for as long as the socket is open: who
+// waits only to write, with no room to write, would never wait, but spin
+// (measured, Windows 2022 and 2025, TCP and Unix, 1/1/2027). select's
+// writefds do wait for the room. So where such a socket is all that WSAPoll
+// has to say, select waits for them all: an fd_set made here takes any number
+// of sockets (FD_SETSIZE is only the size of the one that is declared). A
+// connection that was cut is not such a case: that is POLLERR too.
+static int pollWindows(struct pollfd *p, size_t count, int ms)
+{
+    Clock::time_point begun = Clock::now();
+    // What WSAPoll says, without the sockets that only seem ready.
+    auto look = [&](int wait, bool &stuck) -> int
+    {
+        int rc = WSAPoll(p, (ULONG)count, wait);
+        stuck = false;
+        for (size_t i = 0; rc > 0 && i < count; i++)
+        {
+            if (p[i].events == POLLOUT && p[i].revents == POLLHUP)
+            {
+                p[i].revents = 0;
+                stuck = true;
+                rc--;
+            }
+        }
+        return rc;
+    };
+    bool stuck;
+    int rc = look(ms, stuck);
+    if (rc != 0 || !stuck || ms == 0)
+    {
+        return rc;
+    }
+    // Each set: how many, and the sockets (fd_set's own layout).
+    size_t size = offsetof(fd_set, fd_array) + count * sizeof(SOCKET);
+    std::vector<ULONG_PTR> sets[3];
+    for (std::vector<ULONG_PTR> &one : sets)
+    {
+        one.assign(size / sizeof(ULONG_PTR) + 1, 0);
+    }
+    fd_set *reading = (fd_set *)sets[0].data(), *writing = (fd_set *)sets[1].data(),
+           *urgent = (fd_set *)sets[2].data();
+    auto put = [](fd_set *set, SOCKET fd) { (&set->fd_array[0])[set->fd_count++] = fd; };
+    for (size_t i = 0; i < count; i++)
+    {
+        if (p[i].events & POLLRDNORM)
+        {
+            put(reading, p[i].fd);
+        }
+        if (p[i].events & POLLOUT)
+        {
+            put(writing, p[i].fd);
+        }
+        if (p[i].events == POLLRDBAND)
+        {
+            put(urgent, p[i].fd);
+        }
+    }
+    struct timeval tv;
+    if (ms > 0)
+    {
+        long long gone = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begun).count();
+        ms = gone < ms ? ms - (int)gone : 0;
+        tv.tv_sec = ms / 1000;
+        tv.tv_usec = ms % 1000 * 1000;
+    }
+    rc = select(0, reading, writing, urgent, ms < 0 ? nullptr : &tv);
+    if (rc < 0)
+    {
+        return look(0, stuck);                   // a socket closed meanwhile: POLLNVAL
+    }
+    auto in = [](fd_set *set, SOCKET fd)
+    {
+        SOCKET *first = &set->fd_array[0];
+        return std::find(first, first + set->fd_count, fd) != first + set->fd_count;
+    };
+    int ready = 0;
+    for (size_t i = 0; rc > 0 && i < count; i++)
+    {
+        p[i].revents = (short)((p[i].events & POLLRDNORM) && in(reading, p[i].fd) ? POLLRDNORM : 0);
+        p[i].revents |= (short)((p[i].events & POLLOUT) && in(writing, p[i].fd) ? POLLOUT : 0);
+        p[i].revents |= (short)(p[i].events == POLLRDBAND && in(urgent, p[i].fd) ? POLLRDBAND : 0);
+        ready += p[i].revents != 0 ? 1 : 0;
+    }
+    return ready;
+}
+#endif
 
 // Milliseconds left until the deadline, for poll: -1 means no deadline.
 static int msLeft(bool hasDeadline, Clock::time_point deadline)
