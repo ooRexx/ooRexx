@@ -304,7 +304,10 @@ ArrayClass *DirectoryClass::allItems()
             // run the method, using the directory as the receiver
             runMethod(method, name, NULL, 0, v);
 
-            itemArray->append(v);
+            // the method might not return a value: use .nil then, as AT and
+            // SUPPLIER do, because appending nothing leaves an empty slot
+            // that the array counts as an item
+            itemArray->append(resultOrNil(v));
         }
     }
     return itemArray;
