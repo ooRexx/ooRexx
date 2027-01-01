@@ -2557,13 +2557,13 @@ halted:
 -- select: ready without asking the system?
 ::method readyNow package unguarded
   expose buffer atEnd closed st inputShut late
-  use arg mode
+  use arg mode, inside = .false                -- inside: by who holds the read gate
   if closed | st == "ERROR" then return .true
   if var("late"), late \== .nil then return .true
   if mode == "W" then return .false          -- the system's to say, also when the input has ended
   if atEnd | inputShut then return .true
   if mode == "U" then return .false          -- the system's to say (P5)
-  if self~readBusy then return .false        -- what arrives is that read's
+  if \inside, self~readBusy then return .false   -- what arrives is that read's
   if mode == "R" then return buffer \== ""
   if mode == "L" then return buffer~pos("0a"x) > 0
   return .false
@@ -2572,32 +2572,39 @@ halted:
 -- before that (first), what was kept to send goes out, as much of it as
 -- goes without waiting (the rest, before the next read). Neither is done
 -- while another activity reads, or writes: that read or write does it.
+-- For a SocketLoop (mode: what it waits for), returns whether the socket is
+-- ready, or .nil if another activity reads it. Said before the gate is left:
+-- who comes next may take a line of the buffer, and the loop, that would only
+-- see a read under way, has to look again for the others.
 ::method fillNow package unguarded
   expose atEnd closed st byLoop
   signal on halt name halted
-  use arg first, mine = .false                 -- mine: a SocketLoop's own look
+  use arg first, mode = .nil
+  mine = mode \== .nil                         -- a SocketLoop's own look
   self~drainInput
-  if atEnd | closed | st == "ERROR" then return
+  if atEnd | closed | st == "ERROR" then return .true
   if first, self~keptLength > 0 then do
     r = self~sendKeptNow
     if r \== .nil then
       if r[1] \== "OK", r[1] \== "TIMEOUT" then do
         self~failed(r)
-        return
+        return .true
       end
   end
-  if \self~tryEnterRead(.context) then return
+  if \self~tryEnterRead(.context) then return .nil
+  isReady = .true
   do
     byLoop = mine
     -- again while TLS has more that has arrived: the system does not know of it
     do until r \== "OK" | \self~nHeld
       r = self~fill(0, .true)
     end
+    if mine then isReady = self~readyNow(mode, .true)
   finally
     byLoop = .false
     self~leaveRead(.context)
   end
-  return
+  return isReady
 halted:
   byLoop = .false
   self~leaveRead(.context)
@@ -10596,8 +10603,13 @@ halted:
       busyNow~append(i)                        -- another activity reads it: looked at again soon
       iterate
     end
-    if o~isA(.TCPSocket), pos(mode, "RL") > 0 then o~fillNow(.true, .true)
-    if o~loopReady(mode) then do
+    if o~isA(.TCPSocket), pos(mode, "RL") > 0 then isReady = o~fillNow(.true, mode)
+    else isReady = o~loopReady(mode)
+    if isReady == .nil then do                 -- another activity came first
+      busyNow~append(i)
+      iterate
+    end
+    if isReady then do
       ready~append(i); seen~put(i)
     end
     else watches[i]~fresh = .false
@@ -10648,9 +10660,15 @@ halted:
               if o~waitedOn \== o then isReady = .false     -- hearNow's, above
             when reading, o~isA(.TCPSocket) then do
               watches[i]~fresh = .true
-              o~fillNow(.false, .true)
-              isReady = o~readyNow(mode)
-              if \isReady then watches[i]~fresh = .false
+              isReady = o~fillNow(.false, mode)
+              if isReady == .nil then do       -- another activity came first: as above
+                isReady = .false
+                busy~append(i)
+                if busyNow~items == 0 then turn~fresh = ready~copy
+                busyNow~append(i); turn~fresh~append(i)
+                if left < 0 | left > 0.05 then left = 0.05
+              end
+              else if \isReady then watches[i]~fresh = .false
             end
             otherwise nop
           end
