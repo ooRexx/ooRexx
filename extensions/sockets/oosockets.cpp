@@ -688,6 +688,8 @@ static ErrInfo errInfo(int code)
         case WSAEMSGSIZE:      return {"EMSGSIZE",      "message too long"};
         case WSAENOPROTOOPT:   return {"ENOPROTOOPT",   "option not supported"};
         case WSAEOPNOTSUPP:    return {"EOPNOTSUPP",    "operation not supported"};
+        case WSAEMFILE:        return {"EMFILE",        "too many open files"};
+        case WSAENOBUFS:       return {"ENOBUFS",       "no buffer space available"};
     }
 #else
     switch (code)
@@ -711,6 +713,10 @@ static ErrInfo errInfo(int code)
         case ENOPROTOOPT:   return {"ENOPROTOOPT",   "option not supported"};
         case EOPNOTSUPP:    return {"EOPNOTSUPP",    "operation not supported"};
         case EPERM:         return {"EPERM",         "operation not permitted"};
+        case EMFILE:        return {"EMFILE",        "too many open files"};
+        case ENFILE:        return {"ENFILE",        "too many open files in the system"};
+        case ENOBUFS:       return {"ENOBUFS",       "no buffer space available"};
+        case ENOMEM:        return {"ENOMEM",        "out of memory"};
     }
 #endif
     return {"", nullptr};
@@ -25469,6 +25475,29 @@ RexxMethod1(RexxObjectPtr, dtls_close, CSELF, cself)
     return NULLOBJECT;
 }
 
+// overNow (SocketLoop): whether the connection has ended, or its handshake
+// failed, with nothing left to receive.
+RexxMethod2(logical_t, dtls_over, CSELF, cself, CSTRING, mode)
+{
+    (void)context;
+    (void)mode;                        // whether to read or to write: the same for datagrams
+    DtlsHandle *h = handleOf(cself);
+    if (h == nullptr || h->conn == nullptr)
+    {
+        return 0;
+    }
+    std::lock_guard<std::mutex> guard(h->ep->mu);
+    return h->conn->state > DtlsConn::OPEN && h->conn->app.empty() ? 1 : 0;
+}
+
+// nClock (SocketLoop's timers): microseconds of a clock that only goes forward,
+// whatever is done to the time of day.
+RexxMethod0(int64_t, loop_clock)
+{
+    (void)context;
+    return (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+}
+
 // nHandles (P13): the endpoint's sockets, fd first; none once closed. An
 // accepted DTLSSocket's are its server's.
 RexxMethod1(RexxArrayObject, dtls_handles, CSELF, cself)
@@ -25634,14 +25663,18 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
     }
     bool hasDeadline = timeout >= 0;
     Clock::time_point deadline = deadlineFrom(hasDeadline ? timeout : 0);
-    bool writing = mode[0] == 'W';
+    // One mode for all, or a letter for each object (SocketLoop's).
+    bool each = strlen(mode) == count && count > 1;
+    if (!each && strlen(mode) != 1)
+    {
+        return errorArray(context, "invalid argument", "EINVAL", 0, "", "SOCKET");
+    }
     // "U" (P5): a TCPSocket has urgent data to read. Windows' WSAPoll takes
     // POLLRDBAND for it, and refuses POLLPRI.
-    bool urgent = mode[0] == 'U';
 #ifdef _WIN32
-    short events = writing ? POLLOUT : urgent ? POLLRDBAND : POLLIN;
+    const short urgentEvents = POLLRDBAND;
 #else
-    short events = writing ? POLLOUT : urgent ? (short)(POLLPRI | POLLRDBAND) : POLLIN;
+    const short urgentEvents = (short)(POLLPRI | POLLRDBAND);
 #endif
 
     struct Item
@@ -25649,6 +25682,8 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         Sock *s = nullptr;
         DtlsHandle *h = nullptr;
         bool ready = false;
+        bool writing = false, urgent = false;
+        short events = POLLIN;
         int p1 = -1, p2 = -1;                    // its sockets in the poll
         std::vector<int> pl;                     // a TCPServerSocket's, or a UDPSocket's, other addresses (P15)
         std::shared_ptr<RawCapture> capture;     // a RawSocket's, read instead of its socket: pl too
@@ -25660,6 +25695,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         RexxObjectPtr o = context->ArrayAt(objects, i + 1);
         void *cself = o != NULLOBJECT ? context->ObjectToCSelf(o) : nullptr;
         Item &it = items[i];
+        char m = mode[each ? i : 0];
+        it.writing = m == 'W';
+        it.urgent = m == 'U';
+        it.events = it.writing ? POLLOUT : it.urgent ? urgentEvents : POLLIN;
         if (kinds[i] == 'D')
         {
             it.h = (DtlsHandle *)cself;
@@ -25679,12 +25718,12 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 it.ready = true;
             }
-            else if (it.s->relay != nullptr && !writing && !urgent)
+            else if (it.s->relay != nullptr && !it.writing && !it.urgent)
             {
                 it.ready = relayReady(it.s);
             }
 #ifdef RAW_NO_TCP_UDP
-            else if (!writing && !urgent && it.s->rawProtocol >= 0)
+            else if (!it.writing && !it.urgent && it.s->rawProtocol >= 0)
             {
                 it.capture = rawCaptureOf(it.s);
                 it.ready = it.capture && rawKeepsNext(it.s);   // also if it cannot: receive says why
@@ -25700,15 +25739,15 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         {
             return true;
         }
-        if (urgent)
+        if (it.urgent)
         {
             return false;                        // DTLS has no urgent data
         }
         if (it.h->conn != nullptr)
         {
-            return writing || !it.h->conn->app.empty() || it.h->conn->state > DtlsConn::OPEN;
+            return it.writing || !it.h->conn->app.empty() || it.h->conn->state > DtlsConn::OPEN;
         }
-        return !writing && !ep->ready.empty();
+        return !it.writing && !ep->ready.empty();
     };
     auto result = [&]() -> RexxArrayObject
     {
@@ -25776,22 +25815,22 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         {
             for (sock_t fd : it.capture->handles())
             {
-                it.pl.push_back(add(fd, events));
+                it.pl.push_back(add(fd, it.events));
             }
             continue;
         }
 #endif
         if (it.s != nullptr)
         {
-            it.p1 = add(peerSocket(it.s), events);
+            it.p1 = add(peerSocket(it.s), it.events);
             sock_t helper = it.s->helper;
-            if (helper != BAD_SOCKET && it.s->only == 0 && !writing)
+            if (helper != BAD_SOCKET && it.s->only == 0 && !it.writing)
             {
-                it.p2 = add(helper, events);
+                it.p2 = add(helper, it.events);
             }
-            if (it.s->relay != nullptr && events == POLLIN)
+            if (it.s->relay != nullptr && it.events == POLLIN)
             {
-                it.p2 = add(it.s->relay->control->fd, events);
+                it.p2 = add(it.s->relay->control->fd, it.events);
             }
             // the other addresses' sockets (a UDPSocket's: unless it is
             // connected, when only the peer's, p1, is read)
@@ -25799,7 +25838,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
             {
                 if (l != BAD_SOCKET && !it.s->connected)
                 {
-                    it.pl.push_back(add(l, events));
+                    it.pl.push_back(add(l, it.events));
                 }
             }
         }
@@ -25827,6 +25866,10 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
         }
     }
     int ms = msLeft(hasDeadline, deadline);
+    if (ms >= 0 && ms < SLICE_MS && deadline - Clock::now() > std::chrono::milliseconds(ms))
+    {
+        ms++;                                    // whole milliseconds, up: down, it would spin through the last one
+    }
     if (ms < 0 || ms > SLICE_MS)
     {
         ms = SLICE_MS;
@@ -25847,7 +25890,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
     else
     {
 #if defined(__APPLE__) || defined(OOSOCKETS_SELECT_URGENT)
-        if (urgent)
+        if (strchr(mode, 'U') != nullptr)
         {
             rc = pollBySelect(p, ms);  // macOS's poll does not report urgent data
         }
@@ -25885,9 +25928,9 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
     {
         return errorResult(context, e);
     }
-    short any = (short)(events | POLLERR | POLLHUP | POLLNVAL);
     for (Item &it : items)
     {
+        short any = (short)(it.events | POLLERR | POLLHUP | POLLNVAL);
         if (it.s != nullptr)
         {
             if (it.s->closing)
@@ -25902,16 +25945,16 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                     {
                         continue;
                     }
-                    if (it.s->relay != nullptr && events == POLLIN && !relayReady(it.s))
+                    if (it.s->relay != nullptr && it.events == POLLIN && !relayReady(it.s))
                     {
                         continue;                // another's, or none of the proxy's
                     }
-                    if (it.s->rawProtocol >= 0 && !writing && (p[index].revents & POLLIN) != 0 && !rawKeepsNext(it.s))
+                    if (it.s->rawProtocol >= 0 && !it.writing && (p[index].revents & POLLIN) != 0 && !rawKeepsNext(it.s))
                     {
                         continue;                // a RawSocket's: not from its peer
                     }
 #ifdef MCAST_FILTER
-                    if (it.s->filter && !writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
+                    if (it.s->filter && !it.writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
                     {
                         continue;
                     }
@@ -25929,7 +25972,7 @@ RexxMethod4(RexxArrayObject, sockets_poll, RexxArrayObject, objects, CSTRING, ki
                         continue;
                     }
 #ifdef MCAST_FILTER
-                    if (it.s->filter && !writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
+                    if (it.s->filter && !it.writing && (p[index].revents & POLLIN) != 0 && !keepsNext(it.s, p[index].fd))
                     {
                         continue;
                     }
@@ -28623,6 +28666,8 @@ static RexxMethodEntry oosockets_methods[] =
     REXX_METHOD(socket_at_mark,  socket_at_mark),
     REXX_METHOD(socket_urgent_inline, socket_urgent_inline),
     REXX_METHOD(dtls_handles,    dtls_handles),
+    REXX_METHOD(dtls_over,       dtls_over),
+    REXX_METHOD(loop_clock,      loop_clock),
     REXX_METHOD(socket_recv,     socket_recv),
     REXX_METHOD(socket_peek,     socket_peek),
     REXX_METHOD(socket_send,     socket_send),
