@@ -147,7 +147,7 @@ void KernelLock::lineChanged()
             count++;
         }
     }
-    leastUsed.store(least, std::memory_order_relaxed);
+    setLeastUsed(least);
     waiting.store(count, std::memory_order_relaxed);
 }
 
@@ -168,7 +168,7 @@ KernelLock::Waiter *KernelLock::choose(int64_t time, bool &overdue)
     // Half a turn is about the same: after each round, all those that take turns have
     // used the lock for the same time but for some microseconds, and those
     // must not change the order.
-    int64_t enough = leastUsed + TimeSlice / 2;
+    int64_t enough = getLeastUsed() + TimeSlice / 2;
     bool first = true;
     overdue = false;
     for (Waiter *w : line)
@@ -338,7 +338,7 @@ void KernelLock::request(bool newActivity)
 
     // the lock is free, and there is nobody else, or the first one in line has not
     // taken it yet and there is something left of the turn
-    if (!held && (!hasWaiters() || (time - turnStart < TimeSlice && used - leastUsed < TimeSlice)))
+    if (!held && (!hasWaiters() || (time - turnStart < TimeSlice && used - getLeastUsed() < TimeSlice)))
     {
         if (!hasWaiters())
         {

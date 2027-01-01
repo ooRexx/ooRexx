@@ -91,9 +91,23 @@ public:
     void release();
     void yield();
 
-    // the next two are for the holder of the lock, and are read without the guard
+    // the next two are for the holder of the lock, and need no guard
     inline bool hasWaiters() { return waiting.load(std::memory_order_relaxed) != 0; }
-    inline bool turnIsOver() { return isOver(now()); }
+    inline bool turnIsOver()
+    {
+#if ATOMIC_LLONG_LOCK_FREE == 2
+        return isOver(now());
+#else
+        // this processor cannot read leastUsed without the guard
+        if (!guard.request())
+        {
+            return false;
+        }
+        bool over = isOver(now());
+        guard.release();
+        return over;
+#endif
+    }
 
 protected:
     // Somebody who waits. These are never deleted, only reused, so a semaphore
@@ -116,10 +130,10 @@ protected:
 
     static int64_t now();
     // read by the holder without the guard: nobody else changes these while it has the lock
-    // (except leastUsed, which is atomic)
+    // (except leastUsed: see there)
     inline bool isOver(int64_t time)
     {
-        int64_t ahead = holderUsed + (time - heldSince) - leastUsed.load(std::memory_order_relaxed);
+        int64_t ahead = holderUsed + (time - heldSince) - getLeastUsed();
         return time - turnStart >= TimeSlice ? (protectedTurn || ahead >= 0) : (!protectedTurn && ahead >= TimeSlice);
     }
     Waiter *enqueue(int64_t used, int64_t time);
@@ -139,7 +153,19 @@ protected:
     size_t depth = 0;                        // the same thread can request it again
     std::deque<Waiter *> line;               // those who wait, in order of arrival
     std::atomic<size_t> waiting{0};          // how many there are, without those away
-    std::atomic<int64_t> leastUsed{0};       // the least time used by one of them
+    // The least time used by one of them. The holder reads it without the guard,
+    // so it is atomic; but some 32-bit processors (ARMv6, for instance) have no
+    // atomic access to 64 bits, and need another library for it. There it is a
+    // normal variable, and turnIsOver() takes the guard.
+#if ATOMIC_LLONG_LOCK_FREE == 2
+    std::atomic<int64_t> leastUsed{0};
+    inline int64_t getLeastUsed() { return leastUsed.load(std::memory_order_relaxed); }
+    inline void setLeastUsed(int64_t time) { leastUsed.store(time, std::memory_order_relaxed); }
+#else
+    int64_t leastUsed = 0;
+    inline int64_t getLeastUsed() { return leastUsed; }
+    inline void setLeastUsed(int64_t time) { leastUsed = time; }
+#endif
     Waiter *pool = NULL;                     // waiters to be reused
     int64_t turnStart = 0;                   // when the current turn began
     bool protectedTurn = false;              // the current turn cannot be interrupted
