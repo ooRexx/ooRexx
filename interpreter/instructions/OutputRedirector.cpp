@@ -134,21 +134,9 @@ void OutputRedirector::flushBuffer()
 {
     if (bufferedData != OREF_NULL)
     {
-        // On Windows, there seems to be a boundary condition that causes
-        // a dangling '\r' on the last read buffer. If we have this at the end
-        // of the buffer, we need to chop that off.
-        if (bufferedData->endsWith('\r'))
-        {
-            // yep, all but the last part of the tail is a complete line,
-            // and we need to step over the first buffer character
-            Protected<RexxString> newLine = new_string(bufferedData->getStringData(), bufferedData->getLength() - 1);
-            writeLine(newLine);
-        }
-        // the dangling buffer is all data
-        else
-        {
-            writeLine(bufferedData);
-        }
+        // this is the last line, and it has no line end. If it ends with a '\r',
+        // that is data, as it is for LINEIN (bug #2330)
+        writeLine(bufferedData);
     }
     bufferedData = OREF_NULL;
 }
