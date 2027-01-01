@@ -143,6 +143,13 @@ class ObjectHeader
      inline bool isDeadObject() { return (flags & DeadObject) != 0; }
      inline void setDeadObject() { flags = DeadObject; }     // nothing else, above all not the mark of an old object
      inline void clearDeadObject() { flags &= ~DeadObject; }
+     // an expression term's depth (see ExpressionDepth.hpp).  It is here because a new
+     // field would move the others, and programs compiled by RexxC contain them as they are
+     // (bug #2376).  An older release may have left anything in termDepth(), not in the flag.
+     inline uint16_t termDepth() { return halfWords[1]; }
+     inline void setTermDepth(uint16_t d, bool check) { halfWords[1] = d;
+         if (check) { flags |= CheckStackBit; } else { flags &= ~CheckStackBit; } }
+     inline bool isTermStackChecked() { return (flags & CheckStackBit) != 0; }
      inline void initHeader(size_t l, size_t mark)
      {
          objectSize = l;
@@ -168,12 +175,14 @@ class ObjectHeader
          UninitPending    =  0x0080,    // we have an uninit operation pending
          HasUninit        =  0x0100,    // this object has an uninit method
          DeadObject       =  0x0200,    // this is a dead object
+         CheckStackBit    =  0x0400,    // an expression term that checks the stack
      };
 
      size_t    objectSize;              // allocated size of the object
      union
      {
           uint16_t      flags;           // the object flag/type information
+          uint16_t      halfWords[2];    // the flags, and the depth of an expression term
           uintptr_t     sizePadding;     // padding to make sure this is a full pointer size
      };
 
@@ -302,6 +311,9 @@ class RexxInternalObject : public RexxVirtualBase
     inline bool   isObjectMarked(size_t markword) { return header.isObjectMarked(markword); }
     inline void   setObjectMark(size_t markword) { header.setObjectMark(markword); }
     inline void   clearObjectMark() { header.clearObjectMark(); }
+    inline uint16_t termDepth() { return header.termDepth(); }
+    inline void   setTermDepth(uint16_t d, bool check) { header.setTermDepth(d, check); }
+    inline bool   isTermStackChecked() { return header.isTermStackChecked(); }
     inline bool   isObjectLive(size_t mark) { return header.isObjectLive(mark); }
     inline bool   isObjectDead(size_t mark) { return header.isObjectDead(mark); }
     inline bool   isOldSpace() { return header.isOldSpace(); }

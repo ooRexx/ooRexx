@@ -66,25 +66,11 @@ uint32_t ExpressionDepth::of(RexxInternalObject *term)
     {
         return 0;
     }
-    if (term->isObjectType(T_UnaryOperatorTerm) || term->isObjectType(T_BinaryOperatorTerm))
+    if (term->isObjectType(T_UnaryOperatorTerm) || term->isObjectType(T_BinaryOperatorTerm) ||
+        term->isObjectType(T_MessageSendTerm) || term->isObjectType(T_FunctionCallTerm) ||
+        term->isObjectType(T_QualifiedFunction) || term->isObjectType(T_ListTerm))
     {
-        return ((RexxExpressionOperator *)term)->expressionDepth();
-    }
-    if (term->isObjectType(T_MessageSendTerm))
-    {
-        return ((RexxExpressionMessage *)term)->expressionDepth();
-    }
-    if (term->isObjectType(T_FunctionCallTerm))
-    {
-        return ((RexxExpressionFunction *)term)->expressionDepth();
-    }
-    if (term->isObjectType(T_QualifiedFunction))
-    {
-        return ((QualifiedFunction *)term)->expressionDepth();
-    }
-    if (term->isObjectType(T_ListTerm))
-    {
-        return ((RexxExpressionList *)term)->expressionDepth();
+        return term->termDepth();
     }
     return 0;
 }

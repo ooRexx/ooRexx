@@ -72,6 +72,10 @@ protected:
     {
         MAGICNUMBER = 11111,           // remains constant from release-to-release
         METAVERSION = 43               // gets updated when internal form changes
+                                       // (any field added to, moved in or removed from a class that
+                                       // is saved with a program: expression terms, instructions,
+                                       // PackageClass...).  Better not to change it: the programs
+                                       // compiled by other releases would not run (bug #2376)
     };
 
 
