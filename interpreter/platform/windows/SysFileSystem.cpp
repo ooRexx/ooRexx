@@ -659,11 +659,14 @@ bool SysFileSystem::checkCurrentFile(const char *name, FileNameBuffer &resolvedN
 {
     if (getFullPathName(name, resolvedName))
     {
-        // if this is a real file vs. a directory, make sure we return
-        // the long name value in the correct casing
+        // this must be a real file vs. a directory
         if (isFile(resolvedName))
         {
-            getLongName(resolvedName);
+            // getFullPathName() passes these names through as they are
+            if (strncmp(resolvedName, "\\\\?\\", 4) == 0)
+            {
+                getLongName(resolvedName);
+            }
             return true;
         }
     }
@@ -692,15 +695,164 @@ bool SysFileSystem::searchPath(const char *name, const char *path, FileNameBuffe
 
     if (searchOnPath(name, path, NULL, resolvedName))
     {
-        // if this is a file, return the long name
+        // searchOnPath() gives the long name already
         if (isFile(resolvedName))
         {
-            getLongName(resolvedName);
             return true;
         }
     }
     resolvedName = "";
     return false;        // not found
+}
+
+
+/**
+ * The length of the root of a qualified name: a drive, or \\server\share,
+ * perhaps after \\?\ or \\.\ (then also \\?\UNC\server\share).
+ *
+ * @param name   The qualified name.
+ *
+ * @return The length, without the delimiter that follows.
+ */
+static size_t rootLength(const char *name)
+{
+    const char *p = name;
+    bool unc = false;
+    if (strncmp(p, "\\\\?\\", 4) == 0 || strncmp(p, "\\\\.\\", 4) == 0)
+    {
+        p += 4;
+        if (_strnicmp(p, "UNC\\", 4) == 0)
+        {
+            p += 4;
+            unc = true;
+        }
+    }
+    else if (strncmp(p, "\\\\", 2) == 0)
+    {
+        p += 2;
+        unc = true;
+    }
+    p += strcspn(p, "\\");
+    if (unc && *p == '\\')
+    {
+        p++;
+        p += strcspn(p, "\\");
+    }
+    return p - name;
+}
+
+
+/**
+ * Get the name of an existing file from Windows, in one step.  Windows gives
+ * the final path, after following the links to directories, junctions, and
+ * subst and network drives of the name: then it is another name, and not the
+ * one wanted.
+ *
+ * @param name   The qualified name, without short (8.3) names.  It is updated
+ *               if Windows gives the same name, in another case or not.
+ *
+ * @return true if the name is now as it is on the disk, false otherwise.
+ */
+static bool finalName(FileNameBuffer &name)
+{
+    // opening a device can have effects
+    if (strncmp(name, "\\\\.\\", 4) == 0)
+    {
+        return false;
+    }
+
+    // no access is asked for, so a file in use, or one that we cannot read, is no problem
+    HANDLE file = CreateFile(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+
+    AutoFileNameBuffer path(name);
+    DWORD length = GetFinalPathNameByHandle(file, path, (DWORD)path.capacity(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length > (DWORD)path.capacity())
+    {
+        path.ensureCapacity(length);
+        length = GetFinalPathNameByHandle(file, path, (DWORD)path.capacity(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    }
+    CloseHandle(file);
+    if (length == 0 || length > (DWORD)path.capacity())
+    {
+        return false;
+    }
+
+    // the answer is \\?\C:\... or \\?\UNC\server\share\...
+    if (strncmp(name, "\\\\?\\", 4) != 0)
+    {
+        if (strncmp(path, "\\\\?\\UNC\\", 8) == 0)
+        {
+            path.shiftLeft(6);
+            path.at(0) = '\\';
+        }
+        else
+        {
+            path.shiftLeft(4);
+        }
+    }
+
+    if (CompareString(LOCALE_INVARIANT, NORM_IGNORECASE | SORT_STRINGSORT | LOCALE_USE_CP_ACP, name, -1, path, -1) != CSTR_EQUAL)
+    {
+        return false;
+    }
+
+    // the root stays as it is: the server can come in any case
+    name.truncate(rootLength(name));
+    name += (const char *)path + rootLength(path);
+    return true;
+}
+
+
+/**
+ * Replace each part of the name of an existing file with the name it has on
+ * the disk (bug #1683).  GetLongPathName() only does this for the parts that
+ * could be a short (8.3) name.
+ *
+ * Links, junctions, and subst and network drives keep their own names, and so
+ * does \\server\share.
+ *
+ * @param name   The qualified name, updated in place.
+ */
+static void nameOnDisk(FileNameBuffer &name)
+{
+    if (finalName(name))
+    {
+        return;
+    }
+
+    // ask for the parts one by one, after the root
+    const char *part = (const char *)name + rootLength(name);
+    AutoFileNameBuffer stored(name);     // the parts already done
+    stored = (const char *)name;
+    stored.truncate(part - (const char *)name);
+
+    while (*part == '\\')
+    {
+        part++;
+        size_t partLength = strcspn(part, "\\");
+        stored += '\\';
+        size_t done = stored.length();
+        stored += part;
+        stored.truncate(done + partLength);
+        part += partLength;
+
+        // this fails after a delimiter at the end, and for what is in a
+        // directory that we cannot list: that part stays as it is
+        WIN32_FIND_DATA findData;
+        HANDLE hFind = FindFirstFile(stored, &findData);
+        if (hFind != INVALID_HANDLE_VALUE)
+        {
+            stored.truncate(done);
+            stored += findData.cFileName;
+            FindClose(hFind);
+        }
+    }
+    name = (const char *)stored;
 }
 
 
@@ -715,9 +867,10 @@ void SysFileSystem::getLongName(FileNameBuffer &fullName)
 {
     // GetLongPathName() and friends do not give a consistent case for the
     // drive letter, so uppercase it if this path does have one.
-    if (fullName.length() >= 2 && fullName.at(1) == ':')
+    size_t drive = strncmp(fullName, "\\\\?\\", 4) == 0 ? 4 : 0;
+    if (fullName.length() >= drive + 2 && fullName.at(drive + 1) == ':')
     {
-        fullName.at(0) = toupper(fullName.at(0));
+        fullName.at(drive) = toupper(fullName.at(drive));
     }
 
     // a pipe has no other name, and GetLongPathName() would connect to it
@@ -734,22 +887,11 @@ void SysFileSystem::getLongName(FileNameBuffer &fullName)
 
     }
 
-    // if we got a result, then do a search for the file and
-    // truncate this to just the file name.
+    // if we got a result, this has no short names now, but the case
+    // can still be wrong.
     if (length != 0)
     {
-        WIN32_FIND_DATA findData;
-        HANDLE hFind = FindFirstFile(fullName, &findData);
-        if (hFind != INVALID_HANDLE_VALUE)
-        {
-            const char *p = strrchr((const char *)fullName, '\\');
-            if (p != NULL)
-            {
-                fullName.truncate((p - fullName) + 1);
-                fullName += findData.cFileName;
-            }
-            FindClose(hFind);
-        }
+        nameOnDisk(fullName);
     }
     // we're processing a path that does not exist. Try to resolve as much of this as we can
     else
@@ -793,8 +935,7 @@ void SysFileSystem::getProperPathCase(FileNameBuffer &fullName)
         buffer.truncate(prefixLength);
 
         // now try to see if we can resolve the full name for this section. If
-        // we can, then do the FindFirstFile trick to ensure the last bit is in the
-        // correct case
+        // we can, then get it in the correct case
         DWORD length = GetLongPathName(buffer, buffer, (DWORD)buffer.capacity());
         if (length > (DWORD)buffer.capacity())
         {
@@ -802,27 +943,14 @@ void SysFileSystem::getProperPathCase(FileNameBuffer &fullName)
             length = GetLongPathName(buffer, buffer, length);
         }
 
-        // if we got a result, then do a search for the file and
-        // truncate this to just the file name.
         if (length != 0)
         {
-            WIN32_FIND_DATA findData;
-            HANDLE hFind = FindFirstFile(buffer, &findData);
-            if (hFind != INVALID_HANDLE_VALUE)
-            {
-                p = strrchr((const char *)buffer, '\\');
-                if (p != NULL)
-                {
-                    buffer.truncate((p - buffer) + 1);
-                    buffer += findData.cFileName;
-                }
-                FindClose(hFind);
-                // add the sections we skipped to the part we we able to resolve
-                buffer += (const char *)fullName + prefixLength;
-                // and return this full name
-                fullName = buffer;
-                return;
-            }
+            nameOnDisk(buffer);
+            // add the sections we skipped to the part we were able to resolve
+            buffer += (const char *)fullName + prefixLength;
+            // and return this full name
+            fullName = buffer;
+            return;
         }
     }
 }
