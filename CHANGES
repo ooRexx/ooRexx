@@ -62,633 +62,649 @@ SourceForge, i.e. the Bugs tracker, the Feature Requests tracker, etc.
   ----
   https://sourceforge.net/p/oorexx/bugs/nnnn
 
-   1: # 2350 Security fixes: File setWritable, SysFileCopy, rxsock, smtp.cls and rxftp.cls
+   1: # 2376 A program compiled by 5.0.0 to 5.2.0 crashes the interpreter when it is run or required
+             (entered by Jon Wolfers on       2027-01-01     ->       2027-01-01    )
+   2: # 2372 SysFileCopy and SysFileMove: set the mode and the times on the file that was written (Unix)
+             (entered by Josep Maria Blasco on       2026-12-31     ->       2026-12-31    )
+   3: # 2366 Windows: Stream~arrayin at the end of a file loses a register of its callers (MSVC 19.52)
+             (entered by Josep Maria Blasco on       2026-12-31     ->       2026-12-31    )
+   4: # 2363 CHARIN after CHARS returns a wrong character and loses one on a NOBUFFER stream
+             (entered by Moritz Hoffmann on       2026-12-31     ->       2027-01-01    )
+   5: # 2354 File~setWritable and setReadOnly can give one file another file's mode
+             (entered by Moritz Hoffmann on       2026-12-30     ->       2026-12-31    )
+   6: # 2352 rxftp.cls shows the passwords of SITE PSWD in its trace
+             (entered by Moritz Hoffmann on       2026-12-29     ->       2026-12-30    )
+   7: # 2351 mime.cls writes line ends in a header value as they are
+             (entered by Moritz Hoffmann on       2026-12-29     ->       2026-12-30    )
+   8: # 2350 Security fixes: File setWritable, SysFileCopy, rxsock, smtp.cls and rxftp.cls
              (entered by Josep Maria Blasco on       2026-12-29     ->       2026-12-29    )
-   2: # 2349 Array sort crashes when a comparison removes an item from the array
+   9: # 2349 Array sort crashes when a comparison removes an item from the array
              (entered by Josep Maria Blasco on       2026-12-29     ->       2026-12-29    )
-   3: # 2342 Creating streams or using file names when storage runs out aborts the interpreter
+  10: # 2342 Creating streams or using file names when storage runs out aborts the interpreter
              (entered by Josep Maria Blasco on       2026-12-26     ->       2026-12-26    )
-   4: # 2341 WASI: an empty file name is the current directory, and SysRmDir("") removes it
+  11: # 2341 WASI: an empty file name is the current directory, and SysRmDir("") removes it
              (entered by Josep Maria Blasco on       2026-12-26     ->       2026-12-26    )
-   5: # 2340 WebAssembly: an endless recursion of a SETMETHOD method of a directory ends the program
+  12: # 2340 WebAssembly: an endless recursion of a SETMETHOD method of a directory ends the program
              (entered by Josep Maria Blasco on       2026-12-26     ->       2026-12-26    )
-   6: # 2339 rxftp.cls: security fixes, and transfers that hang
+  13: # 2339 rxftp.cls: security fixes, and transfers that hang
              (entered by Josep Maria Blasco on       2026-12-26     ->       2026-12-26    )
-   7: # 2338 rxapi heap corruption: double free of the server start command line
+  14: # 2338 rxapi heap corruption: double free of the server start command line
              (entered by Mark Gaubatz on       2026-12-25     ->       2026-12-26    )
-   8: # 2337 yaml.cls: toYaml writes invalid YAML for a list of tables, and anchored lists are read as strings
+  15: # 2337 yaml.cls: toYaml writes invalid YAML for a list of tables, and anchored lists are read as strings
              (entered by Josep Maria Blasco on       2026-12-25     ->       2026-12-25    )
-   9: # 2336 ARRAYIN splits long lines on Unix
+  16: # 2336 ARRAYIN splits long lines on Unix
              (entered by Josep Maria Blasco on       2026-12-25     ->       2026-12-25    )
-  10: # 2335 hostemu: EXECIO DISKW doesn't empty an existing file on Windows, and DISKR can't read a read-only file on Unix
+  17: # 2335 hostemu: EXECIO DISKW doesn't empty an existing file on Windows, and DISKR can't read a read-only file on Unix
              (entered by Josep Maria Blasco on       2026-12-25     ->       2026-12-25    )
-  11: # 2333 A compound variable with several long tail pieces overwrites memory, and crashes the interpreter (SIGSEGV)
+  18: # 2333 A compound variable with several long tail pieces overwrites memory, and crashes the interpreter (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-25     ->       2026-12-25    )
-  12: # 2332 CommandContext~raise('FAILURE', .nil) raises NOSTRING instead of FAILURE when NOSTRING is trapped
+  19: # 2332 CommandContext~raise('FAILURE', .nil) raises NOSTRING instead of FAILURE when NOSTRING is trapped
              (entered by Moritz Hoffmann on       2026-12-25     ->       2026-12-26    )
-  13: # 2331 A command handler's output is lost if the same stem is input and output and the handler ends with a condition
+  20: # 2331 A command handler's output is lost if the same stem is input and output and the handler ends with a condition
              (entered by Moritz Hoffmann on       2026-12-25     ->       2026-12-25    )
-  14: # 2329 hostemu: EXECIO loses data: long lines, lines with a NUL, big counts, SKIP before LIFO, write errors
+  21: # 2329 hostemu: EXECIO loses data: long lines, lines with a NUL, big counts, SKIP before LIFO, write errors
              (entered by Moritz Hoffmann on       2026-12-24     ->       2026-12-25    )
-  15: # 2328 rxftp: ftpGet empties the local file if the server refuses the download
+  22: # 2328 rxftp: ftpGet empties the local file if the server refuses the download
              (entered by Moritz Hoffmann on       2026-12-24     ->       2026-12-26    )
-  16: # 2327 File~writeLines and File~writeChars empty the file before an error in the data is raised
+  23: # 2327 File~writeLines and File~writeChars empty the file before an error in the data is raised
              (entered by Moritz Hoffmann on       2026-12-24     ->       2026-12-25    )
-  17: # 2326 A program that writes to a full disk can hang forever, or lose data without an error
+  24: # 2326 A program that writes to a full disk can hang forever, or lose data without an error
              (entered by Moritz Hoffmann on       2026-12-24     ->       2026-12-26    )
-  18: # 2323 Directory and StringTable: an assignment message without a value stores a stray object
+  25: # 2323 Directory and StringTable: an assignment message without a value stores a stray object
              (entered by Moritz Hoffmann on       2026-12-24     ->       2026-12-24    )
-  19: # 2321 RegularExpression: a pattern with very many parentheses or alternatives overflows the stack (SIGSEGV)
+  26: # 2321 RegularExpression: a pattern with very many parentheses or alternatives overflows the stack (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  20: # 2320 A native method set with SETMETHOD can overflow the stack (SIGSEGV)
+  27: # 2320 A native method set with SETMETHOD can overflow the stack (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  21: # 2319 The process aborts if closing a stream fails after a RAISE that the caller traps
+  28: # 2319 The process aborts if closing a stream fails after a RAISE that the caller traps
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  22: # 2318 A method of a built-in class crashes (SIGSEGV) or returns garbage when run on an object of another class
+  29: # 2318 A method of a built-in class crashes (SIGSEGV) or returns garbage when run on an object of another class
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  23: # 2317 NEW with a scope override creates a broken instance of a built-in class, which crashes (SIGSEGV)
+  30: # 2317 NEW with a scope override creates a broken instance of a built-in class, which crashes (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  24: # 2316 Crash (SIGSEGV) when an ==, AVAILABLE or SETMETHOD method returns no value
+  31: # 2316 Crash (SIGSEGV) when an ==, AVAILABLE or SETMETHOD method returns no value
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-24    )
-  25: # 2315 Native API: a Directory or StringTable used before its superclass's INIT crashes the interpreter (SIGSEGV)
+  32: # 2315 Native API: a Directory or StringTable used before its superclass's INIT crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-23    )
-  26: # 2314 ** loses the sign of an exponent between -1 and 0 that rounds to -1
+  33: # 2314 ** loses the sign of an exponent between -1 and 0 that rounds to -1
              (entered by Moritz Hoffmann on       2026-12-23     ->       2026-12-23    )
-  27: # 2313 A subclass whose INIT uses the collection before calling its superclass crashes the interpreter (SIGSEGV)
+  34: # 2313 A subclass whose INIT uses the collection before calling its superclass crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-23    )
-  28: # 2312 A subclass of Supplier whose INIT does not call its superclass crashes the interpreter (SIGSEGV)
+  35: # 2312 A subclass of Supplier whose INIT does not call its superclass crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-23    )
-  29: # 2311 Terminate() writes in an interpreter instance that the garbage collector may have freed
+  36: # 2311 Terminate() writes in an interpreter instance that the garbage collector may have freed
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-23    )
-  30: # 2310 The interpreter crashes at start if rexx.img has extra bytes at the end, or is truncated
+  37: # 2310 The interpreter crashes at start if rexx.img has extra bytes at the end, or is truncated
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-26    )
-  31: # 2309 RexxQueue~empty crashes (SIGSEGV) if the INIT of a subclass does not call its superclass
+  38: # 2309 RexxQueue~empty crashes (SIGSEGV) if the INIT of a subclass does not call its superclass
              (entered by Josep Maria Blasco on       2026-12-23     ->       2026-12-23    )
-  32: # 2306 CommandContext: isRedirected, isValid and variables are UNGUARDED, unlike the other documented methods
+  39: # 2306 CommandContext: isRedirected, isValid and variables are UNGUARDED, unlike the other documented methods
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-26    )
-  33: # 2305 Ctrl-C can crash the interpreter (SIGSEGV) if an activity waits for the result of another one
+  40: # 2305 Ctrl-C can crash the interpreter (SIGSEGV) if an activity waits for the result of another one
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-26    )
-  34: # 2304 Running a truncated compiled program crashes the interpreter (SIGSEGV)
+  41: # 2304 Running a truncated compiled program crashes the interpreter (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-23    )
-  35: # 2302 SockSelect crashes if a stem item is not a valid socket number
+  42: # 2302 SockSelect crashes if a stem item is not a valid socket number
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-23    )
-  36: # 2301 Unix: SysGetgrnam and SysGetgrgid crash (SIGSEGV) for a group that does not exist
+  43: # 2301 Unix: SysGetgrnam and SysGetgrgid crash (SIGSEGV) for a group that does not exist
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-23    )
-  37: # 2300 RegularExpression: MATCH, POS and PARSE crash after UNINIT (SIGSEGV)
+  44: # 2300 RegularExpression: MATCH, POS and PARSE crash after UNINIT (SIGSEGV)
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-23    )
-  38: # 2299 SysStemSort: a wrong stem.0 exhausts memory instead of raising error 40.924
+  45: # 2299 SysStemSort: a wrong stem.0 exhausts memory instead of raising error 40.924
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-26    )
-  39: # 2298 OPEN BINARY without RECLENGTH on a new file fails, but leaves the stream READY; the next LINEOUT crashes (SIGFPE)
+  46: # 2298 OPEN BINARY without RECLENGTH on a new file fails, but leaves the stream READY; the next LINEOUT crashes (SIGFPE)
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-23    )
-  40: # 2296 Garbage in the text of an error message, or a crash (SIGSEGV): the text is not protected from the garbage collector
+  47: # 2296 Garbage in the text of an error message, or a crash (SIGSEGV): the text is not protected from the garbage collector
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-23    )
-  41: # 2295 Windows: LINES() and CHARS() of a named pipe are always 0; Unix: they never return for a FIFO opened for WRITE
+  48: # 2295 Windows: LINES() and CHARS() of a named pipe are always 0; Unix: they never return for a FIFO opened for WRITE
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  42: # 2294 Canceling an Alarm at the moment it expires can crash the interpreter
+  49: # 2294 Canceling an Alarm at the moment it expires can crash the interpreter
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  43: # 2293 Unix: SysWaitEventSem can wait forever if SysResetEventSem is called before it returns
+  50: # 2293 Unix: SysWaitEventSem can wait forever if SysResetEventSem is called before it returns
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  44: # 2292 Output is lost after .stdout~open("write") or .stderr~open("write")
+  51: # 2292 Output is lost after .stdout~open("write") or .stderr~open("write")
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  45: # 2291 A new stream object for STDOUT overwrites earlier output if STDOUT is a file
+  52: # 2291 A new stream object for STDOUT overwrites earlier output if STDOUT is a file
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  46: # 2290 Unix: every second LINEOUT to a FIFO fails with "Illegal seek", and data is lost
+  53: # 2290 Unix: every second LINEOUT to a FIFO fails with "Illegal seek", and data is lost
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  47: # 2289 Writing to a stream after reading from it can overwrite the wrong lines
+  54: # 2289 Writing to a stream after reading from it can overwrite the wrong lines
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  48: # 2288 API headers: OSELF does not compile in C, SET_REXX_VALUE does not compile at all, and SSIZE_MIN is wrong
+  55: # 2288 API headers: OSELF does not compile in C, SET_REXX_VALUE does not compile at all, and SSIZE_MIN is wrong
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  49: # 2287 Unix: "write append" and "write replace" are ignored for a file that can be written but not read
+  56: # 2287 Unix: "write append" and "write replace" are ignored for a file that can be written but not read
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  50: # 2286 Unix: SysFileCopy empties the target if the source is a directory or another hard link to the same file
+  57: # 2286 Unix: SysFileCopy empties the target if the source is a directory or another hard link to the same file
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  51: # 2285 An error raised while a stream is closed, during another error, crashes the interpreter (SIGSEGV) or replaces that error
+  58: # 2285 An error raised while a stream is closed, during another error, crashes the interpreter (SIGSEGV) or replaces that error
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  52: # 2284 Unix: RC of an ADDRESS ... WITH command is wrong if SysWait() in another activity collects its process
+  59: # 2284 Unix: RC of an ADDRESS ... WITH command is wrong if SysWait() in another activity collects its process
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  53: # 2283 ERRORTEXT: error 40.912 is not trapped if the OBJECTNAME method of the argument raises an error
+  60: # 2283 ERRORTEXT: error 40.912 is not trapped if the OBJECTNAME method of the argument raises an error
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  54: # 2282 CommandContext~raise("SYNTAX") crashes if the ISA method of the additional object returns .true
+  61: # 2282 CommandContext~raise("SYNTAX") crashes if the ISA method of the additional object returns .true
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  55: # 2281 Unix: ADDRESS ... WITH commands running at the same time can block each other forever
+  62: # 2281 Unix: ADDRESS ... WITH commands running at the same time can block each other forever
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  56: # 2280 Crash (SIGSEGV) when the messageComplete method of a notification target raises an error
+  63: # 2280 Crash (SIGSEGV) when the messageComplete method of a notification target raises an error
              (entered by Moritz Hoffmann on       2026-12-22     ->       2026-12-24    )
-  57: # 2279 Loading many packages can crash the interpreter (SIGSEGV): a new package is not protected from the garbage collector
+  64: # 2279 Loading many packages can crash the interpreter (SIGSEGV): a new package is not protected from the garbage collector
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  58: # 2278 LINEOUT, LINEIN, QUEUED... crash the interpreter if .OUTPUT, .INPUT, .ERROR or .STDQUE is not in .LOCAL
+  65: # 2278 LINEOUT, LINEIN, QUEUED... crash the interpreter if .OUTPUT, .INPUT, .ERROR or .STDQUE is not in .LOCAL
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  59: # 2277 SysWait() (Unix) with no child process: a random number, or it never returns
+  66: # 2277 SysWait() (Unix) with no child process: a random number, or it never returns
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  60: # 2276 MimeMultiPart~new does not accept the type argument that rxsock documents
+  67: # 2276 MimeMultiPart~new does not accept the type argument that rxsock documents
              (entered by Josep Maria Blasco on       2026-12-22     ->       2026-12-22    )
-  61: # 2275 The arguments of a StackFrame are not protected from the garbage collector: crash (SIGSEGV) or a wrong object
+  68: # 2275 The arguments of a StackFrame are not protected from the garbage collector: crash (SIGSEGV) or a wrong object
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  62: # 2274 Package~options("SetOptions", ...) crashes the interpreter (SIGSEGV) after some hundreds of calls
+  69: # 2274 Package~options("SetOptions", ...) crashes the interpreter (SIGSEGV) after some hundreds of calls
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  63: # 2273 The interpreter crashes (SIGSEGV) after many conditions trapped with SIGNAL ON
+  70: # 2273 The interpreter crashes (SIGSEGV) after many conditions trapped with SIGNAL ON
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  64: # 2272 StreamSocket: charOut and lineOut must return the number of characters written, as in 5.2.0
+  71: # 2272 StreamSocket: charOut and lineOut must return the number of characters written, as in 5.2.0
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  65: # 2271 PARSE: after a <n pattern the position does not go back to where it was (since 5.0.0)
+  72: # 2271 PARSE: after a <n pattern the position does not go back to where it was (since 5.0.0)
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  66: # 2270 EXIT with a value after REPLY, in deep internal calls, crashes the interpreter (SIGSEGV)
+  73: # 2270 EXIT with a value after REPLY, in deep internal calls, crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  67: # 2269 Windows: Ctrl+C while LINEIN, PULL or CHARIN waits for the console: the HALT comes late, or is lost
+  74: # 2269 Windows: Ctrl+C while LINEIN, PULL or CHARIN waits for the console: the HALT comes late, or is lost
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  68: # 2268 Windows: a stream's name written //./name loses its prefix (//./pipe/name becomes pipe\name)
+  75: # 2268 Windows: a stream's name written //./name loses its prefix (//./pipe/name becomes pipe\name)
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  69: # 2267 caselessCompareTo and the caseless sorts put characters above '7F'x before the ASCII ones
+  76: # 2267 caselessCompareTo and the caseless sorts put characters above '7F'x before the ASCII ones
              (entered by Josep Maria Blasco on       2026-12-21     ->       2026-12-21    )
-  70: # 2266 TRANSLATE with a null input table: the result depends on how the null string was obtained
+  77: # 2266 TRANSLATE with a null input table: the result depends on how the null string was obtained
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-21    )
-  71: # 2265 Windows: a stream cannot open a named pipe (\\.\pipe\name)
+  78: # 2265 Windows: a stream cannot open a named pipe (\\.\pipe\name)
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-20    )
-  72: # 2264 RAISE in deep internal calls crashes the interpreter (SIGSEGV)
+  79: # 2264 RAISE in deep internal calls crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-20    )
-  73: # 2263 D2X and D2C crash with a number with a very small exponent
+  80: # 2263 D2X and D2C crash with a number with a very small exponent
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-20    )
-  74: # 2262 Unix: opening a device or a FIFO for READ fails with ERROR:2
+  81: # 2262 Unix: opening a device or a FIFO for READ fails with ERROR:2
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-20    )
-  75: # 2261 The parser keeps two objects that the garbage collector can reclaim: crash with compound variables of many tails
+  82: # 2261 The parser keeps two objects that the garbage collector can reclaim: crash with compound variables of many tails
              (entered by Josep Maria Blasco on       2026-12-20     ->       2026-12-20    )
-  76: # 2260 Windows build: ooDialog.cls is not made again when one of its source files changes
+  83: # 2260 Windows build: ooDialog.cls is not made again when one of its source files changes
              (entered by Josep Maria Blasco on       2026-12-19     ->       2026-12-19    )
-  77: # 2259 ooDialog: addPage and insertPage on an open property sheet crash, and removePage leaves the wrong pages
+  84: # 2259 ooDialog: addPage and insertPage on an open property sheet crash, and removePage leaves the wrong pages
              (entered by Josep Maria Blasco on       2026-12-19     ->       2026-12-19    )
-  78: # 2258 ooDialog cross platform bugs
+  85: # 2258 ooDialog cross platform bugs
              (entered by Tom Dyer on       2026-12-19     ->       2026-12-20    )
-  79: # 2257 OLE and rxwinsys (Windows): names, texts and registry values longer than the buffers they are copied to
+  86: # 2257 OLE and rxwinsys (Windows): names, texts and registry values longer than the buffers they are copied to
              (entered by Josep Maria Blasco on       2026-12-18     ->       2026-12-19    )
-  80: # 2256 ooDialog: a damaged .bmp file is read past its end, and other sizes that are not checked
+  87: # 2256 ooDialog: a damaged .bmp file is read past its end, and other sizes that are not checked
              (entered by Josep Maria Blasco on       2026-12-18     ->       2026-12-18    )
-  81: # 2255 ooDialog: the keywords of a tool bar button's style and state, and of the tool bar's extended style, are lost or wrong
+  88: # 2255 ooDialog: the keywords of a tool bar button's style and state, and of the tool bar's extended style, are lost or wrong
              (entered by Josep Maria Blasco on       2026-12-18     ->       2026-12-18    )
-  82: # 2254 ooDialog: three fixed-size buffers overflow: long font name, long name of a resource DLL, long argument of ooDialog.exe
+  89: # 2254 ooDialog: three fixed-size buffers overflow: long font name, long name of a resource DLL, long argument of ooDialog.exe
              (entered by Josep Maria Blasco on       2026-12-18     ->       2026-12-18    )
-  83: # 2253 ooDialog: locate() crashes when the name of the caller's package has no directory
+  90: # 2253 ooDialog: locate() crashes when the name of the caller's package has no directory
              (entered by Josep Maria Blasco on       2026-12-18     ->       2026-12-18    )
-  84: # 2252 ooRexx does not build on DragonFly BSD
+  91: # 2252 ooRexx does not build on DragonFly BSD
              (entered by Josep Maria Blasco on       2026-12-17     ->       2026-12-17    )
-  85: # 2251 Unix: LINES() and CHARS() of the standard input can be 1 when it is /dev/null
+  92: # 2251 Unix: LINES() and CHARS() of the standard input can be 1 when it is /dev/null
              (entered by Josep Maria Blasco on       2026-12-17     ->       2026-12-17    )
-  86: # 2250 ADDRESS ... WITH INPUT USING: crash when the MAKEARRAY method of the object returns an Array with empty items
+  93: # 2250 ADDRESS ... WITH INPUT USING: crash when the MAKEARRAY method of the object returns an Array with empty items
              (entered by Josep Maria Blasco on       2026-12-16     ->       2026-12-17    )
-  87: # 2249 Unix: SysFileDelete and .File~delete don't delete a broken symbolic link, and SysFileDelete answers 13 for a file that does not exist
+  94: # 2249 Unix: SysFileDelete and .File~delete don't delete a broken symbolic link, and SysFileDelete answers 13 for a file that does not exist
              (entered by Josep Maria Blasco on       2026-12-16     ->       2026-12-16    )
-  88: # 2248 Unix: two errors in the timeouts of EventSemaphore~wait and MutexSemaphore~acquire
+  95: # 2248 Unix: two errors in the timeouts of EventSemaphore~wait and MutexSemaphore~acquire
              (entered by Josep Maria Blasco on       2026-12-16     ->       2026-12-16    )
-  89: # 2247 Unix: SysQueryProcess("PGID") returns the process group of the parent
+  96: # 2247 Unix: SysQueryProcess("PGID") returns the process group of the parent
              (entered by Josep Maria Blasco on       2026-12-15     ->       2026-12-16    )
-  90: # 2246 Unix: a program started with nohup ends on Ctrl-C or SIGTERM without raising HALT
+  97: # 2246 Unix: a program started with nohup ends on Ctrl-C or SIGTERM without raising HALT
              (entered by Josep Maria Blasco on       2026-12-15     ->       2026-12-15    )
-  91: # 2245 SysGetKey (Unix): after one call, Ctrl-C, SIGTERM and SIGHUP loop for ever
+  98: # 2245 SysGetKey (Unix): after one call, Ctrl-C, SIGTERM and SIGHUP loop for ever
              (entered by Josep Maria Blasco on       2026-12-15     ->       2026-12-15    )
-  92: # 2244 OLE: a Rexx array cannot be passed to a VARIANT* parameter (error 5, "System resources exhausted")
+  99: # 2244 OLE: a Rexx array cannot be passed to a VARIANT* parameter (error 5, "System resources exhausted")
              (entered by Josep Maria Blasco on       2026-12-15     ->       2026-12-15    )
-  93: # 2243 OLE: typed safe arrays are converted wrong in both directions (wrong values, out-of-bounds reads and writes)
+ 100: # 2243 OLE: typed safe arrays are converted wrong in both directions (wrong values, out-of-bounds reads and writes)
              (entered by Josep Maria Blasco on       2026-12-15     ->       2026-12-15    )
-  94: # 2241 WindowsEventLog~readRecords: bytes from 0x80 up in the binary data of an event are returned as "ff"
+ 101: # 2241 WindowsEventLog~readRecords: bytes from 0x80 up in the binary data of an event are returned as "ff"
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-15    )
-  95: # 2240 WindowsEventLog~readRecords: stack buffer overflow reading an event with more than 100 insertion strings
+ 102: # 2240 WindowsEventLog~readRecords: stack buffer overflow reading an event with more than 100 insertion strings
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-15    )
-  96: # 2239 WindowsEventLog~clear: heap buffer overflow with a long backup file name
+ 103: # 2239 WindowsEventLog~clear: heap buffer overflow with a long backup file name
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-15    )
-  97: # 2238 WindowsProgramManager: buffer overflows with long names (deleteDesktopIcon, addDesktopIcon, addShortCut, deleteGroup, showGroup, deleteItem)
+ 104: # 2238 WindowsProgramManager: buffer overflows with long names (deleteDesktopIcon, addDesktopIcon, addShortCut, deleteGroup, showGroup, deleteItem)
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-15    )
-  98: # 2237 Windows: rexxhide and rexxpaws overflow a stack buffer with long arguments or long error messages
+ 105: # 2237 Windows: rexxhide and rexxpaws overflow a stack buffer with long arguments or long error messages
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
-  99: # 2236 Windows: long commands overflow the command buffer and kill the interpreter
+ 106: # 2236 Windows: long commands overflow the command buffer and kill the interpreter
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 100: # 2235 Activity::generateRandomNumberSeed: signed int overflow once the process has used a few minutes of CPU
+ 107: # 2235 Activity::generateRandomNumberSeed: signed int overflow once the process has used a few minutes of CPU
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 101: # 2234 SysTempFileName: signed overflow with more than 9 filler characters
+ 108: # 2234 SysTempFileName: signed overflow with more than 9 filler characters
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 102: # 2233 Unix: ADDRESS ... WITH OUTPUT and ERROR, interrupted: double free, crash
+ 109: # 2233 Unix: ADDRESS ... WITH OUTPUT and ERROR, interrupted: double free, crash
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 103: # 2232 Macrospace load/save: an uninitialized flag can make it delete the file
+ 110: # 2232 Macrospace load/save: an uninitialized flag can make it delete the file
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 104: # 2231 Error display: member call through a NULL currentRexxFrame
+ 111: # 2231 Error display: member call through a NULL currentRexxFrame
              (entered by Josep Maria Blasco on       2026-12-14     ->       2026-12-14    )
- 105: # 2230 A HASHCODE method that returns a string: misaligned read in `RexxString::getObjectHashCode`
+ 112: # 2230 A HASHCODE method that returns a string: misaligned read in `RexxString::getObjectHashCode`
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 106: # 2229 Two activities that `::requires` the same file at the same time can both translate it
+ 113: # 2229 Two activities that `::requires` the same file at the same time can both translate it
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 107: # 2228 `::ROUTINE ... EXTERNAL` in a second package gets the first package's routine object
+ 114: # 2228 `::ROUTINE ... EXTERNAL` in a second package gets the first package's routine object
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 108: # 2227 orxclassic1.c registers subcommand handlers with an 8-byte user area
+ 115: # 2227 orxclassic1.c registers subcommand handlers with an 8-byte user area
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 109: # 2226 Stream SEEK and OPEN ... RECLENGTH accept some numbers that are too big
+ 116: # 2226 Stream SEEK and OPEN ... RECLENGTH accept some numbers that are too big
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 110: # 2225 hostemu: EXECIO overflows two fixed buffers (a long STEM name, a 1024-character token)
+ 117: # 2225 hostemu: EXECIO overflows two fixed buffers (a long STEM name, a 1024-character token)
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 111: # 2224 SysFileTree.testGroup: TEST_TREE_DIRECTORY fails on Windows when the temporary directory holds an AF_UNIX socket
+ 118: # 2224 SysFileTree.testGroup: TEST_TREE_DIRECTORY fails on Windows when the temporary directory holds an AF_UNIX socket
              (entered by Josep Maria Blasco on       2026-12-13     ->       2026-12-13    )
- 112: # 2223 On Unix, CHARS and LINES lose a character of a pipe or a FIFO
+ 119: # 2223 On Unix, CHARS and LINES lose a character of a pipe or a FIFO
              (entered by Josep Maria Blasco on       2026-12-12     ->       2026-12-12    )
- 113: # 2222 rxsock: SockGetHostByName and SockGetHostByAddr crash when several threads resolve at the same time; SockGetHostId can answer an uninitialised address on Unix
+ 120: # 2222 rxsock: SockGetHostByName and SockGetHostByAddr crash when several threads resolve at the same time; SockGetHostId can answer an uninitialised address on Unix
              (entered by Josep Maria Blasco on       2026-12-11     ->       2026-12-12    )
- 114: # 2221 With two activities, each call to a native method can cost up to 50 ms (regression of r13188)
+ 121: # 2221 With two activities, each call to a native method can cost up to 50 ms (regression of r13188)
              (entered by Josep Maria Blasco on       2026-12-11     ->       2026-12-12    )
- 115: # 2220 FILESPEC ends the process on Windows when a colon follows the last directory delimiter
+ 122: # 2220 FILESPEC ends the process on Windows when a colon follows the last directory delimiter
              (entered by Josep Maria Blasco on       2026-12-11     ->       2026-12-13    )
- 116: # 2219 ooDialog: RETURN with a value after REPLY in EventNotification.cls; two examples fail
+ 123: # 2219 ooDialog: RETURN with a value after REPLY in EventNotification.cls; two examples fail
              (entered by Josep Maria Blasco on       2026-12-11     ->       2026-12-20    )
- 117: # 2218 Unix: export, set and unset in the same process free memory they do not own, leave freed entries in the environment, and overflow a stack buffer
+ 124: # 2218 Unix: export, set and unset in the same process free memory they do not own, leave freed entries in the environment, and overflow a stack buffer
              (entered by Josep Maria Blasco on       2026-12-10     ->       2026-12-10    )
- 118: # 2217 EXIT in a CALL ON handler, and pending CALL ON handlers, with DO ... FINALLY
+ 125: # 2217 EXIT in a CALL ON handler, and pending CALL ON handlers, with DO ... FINALLY
              (entered by Josep Maria Blasco on       2026-12-10     ->       2026-12-10    )
- 119: # 2216 A deeply nested expression crashes (SIGSEGV) instead of raising Error 11.1 when it is evaluated deep in a recursion
+ 126: # 2216 A deeply nested expression crashes (SIGSEGV) instead of raising Error 11.1 when it is evaluated deep in a recursion
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-10    )
- 120: # 2215 TRACE and ADDRESS set in an INTERPRET are lost when it ends by RAISE, or when a CATCH clause outside catches its error
+ 127: # 2215 TRACE and ADDRESS set in an INTERPRET are lost when it ends by RAISE, or when a CATCH clause outside catches its error
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-09    )
- 121: # 2214 The error of a RAISE in an internal routine is located at the CALL when a FINALLY clause of a caller runs first
+ 128: # 2214 The error of a RAISE in an internal routine is located at the CALL when a FINALLY clause of a caller runs first
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-09    )
- 122: # 2213 A RAISE typed at an interactive trace pause inside a block with CATCH or FINALLY: the error is not shown, or ends the program
+ 129: # 2213 A RAISE typed at an interactive trace pause inside a block with CATCH or FINALLY: the error is not shown, or ends the program
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-09    )
- 123: # 2212 EXIT in a CALL ON handler is ignored when another trap action is pending from the same clause
+ 130: # 2212 EXIT in a CALL ON handler is ignored when another trap action is pending from the same clause
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-10    )
- 124: # 2211 A CALL ON trap pending in INTERPRET is lost when a CATCH clause outside catches a condition
+ 131: # 2211 A CALL ON trap pending in INTERPRET is lost when a CATCH clause outside catches a condition
              (entered by Josep Maria Blasco on       2026-12-09     ->       2026-12-09    )
- 125: # 2210 CATCH SYNTAX does not catch an error raised while a pending CALL ON or SIGNAL ON trap is processed
+ 132: # 2210 CATCH SYNTAX does not catch an error raised while a pending CALL ON or SIGNAL ON trap is processed
              (entered by Josep Maria Blasco on       2026-12-08     ->       2026-12-09    )
- 126: # 2209 Unix: QUALIFY() resolves ".." wrongly after a name starting with a dot, and after a double slash
+ 133: # 2209 Unix: QUALIFY() resolves ".." wrongly after a name starting with a dot, and after a double slash
              (entered by Josep Maria Blasco on       2026-12-08     ->       2026-12-08    )
- 127: # 2208 CHARIN of a large file is 17 times slower than C on Windows when the file is not in the cache
+ 134: # 2208 CHARIN of a large file is 17 times slower than C on Windows when the file is not in the cache
              (entered by Josep Maria Blasco on       2026-12-08     ->       2026-12-08    )
- 128: # 2206 SysFileTree Incorrectly Returns Old Attributes Instead of New Upon Change
+ 135: # 2206 SysFileTree Incorrectly Returns Old Attributes Instead of New Upon Change
              (entered by Rod Damron on       2026-12-05     ->       2026-12-05    )
- 129: # 2205 RAISE SYNTAX can raise 98.941 instead, or crash the interpreter: its RC and default ADDITIONAL array are not protected from garbage collection
+ 136: # 2205 RAISE SYNTAX can raise 98.941 instead, or crash the interpreter: its RC and default ADDITIONAL array are not protected from garbage collection
              (entered by Rony G. Flatscher on       2026-12-04     ->       2026-12-10    )
- 130: # 2204 SysTextScreenRead.testGroup: TEST_SCREENREAD_COL_TOO_HIGH passes the number of rows as the column
+ 137: # 2204 SysTextScreenRead.testGroup: TEST_SCREENREAD_COL_TOO_HIGH passes the number of rows as the column
              (entered by Josep Maria Blasco on       2026-12-04     ->       2026-12-04    )
- 131: # 2203 Inappropriate use of user_define error codes in interpreter code.
+ 138: # 2203 Inappropriate use of user_define error codes in interpreter code.
              (entered by Rick McGuire on       2026-12-03     ->       2026-12-20    )
- 132: # 2202 CATCH SYNTAX misses the error of an untrapped RAISE HALT or NOMETHOD once the blocks have been left; traceback loses its indentation
+ 139: # 2202 CATCH SYNTAX misses the error of an untrapped RAISE HALT or NOMETHOD once the blocks have been left; traceback loses its indentation
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 133: # 2201 A FINALLY clause that runs after RETURN, EXIT, SIGNAL or RAISE typed at an interactive trace pause runs as if still in the pause
+ 140: # 2201 A FINALLY clause that runs after RETURN, EXIT, SIGNAL or RAISE typed at an interactive trace pause runs as if still in the pause
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 134: # 2200 Trapping the error that a message object's RESULT raises again changes its errorCondition
+ 141: # 2200 Trapping the error that a message object's RESULT raises again changes its errorCondition
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 135: # 2199 A number as a RAISE/THROW description, or as a message name, is not taken as a string
+ 142: # 2199 A number as a RAISE/THROW description, or as a message name, is not taken as a string
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 136: # 2198 A failed message send is never settled when its condition leaves through a FINALLY clause
+ 143: # 2198 A failed message send is never settled when its condition leaves through a FINALLY clause
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 137: # 2197 THROW typed at an interactive trace pause crashes the interpreter (SIGSEGV)
+ 144: # 2197 THROW typed at an interactive trace pause crashes the interpreter (SIGSEGV)
              (entered by Josep Maria Blasco on       2026-12-02     ->       2026-12-02    )
- 138: # 2196 DateParser~parse ignores text after the end of the template
+ 145: # 2196 DateParser~parse ignores text after the end of the template
              (entered by Josep Maria Blasco on       2026-11-29     ->       2026-11-29    )
- 139: # 2195 dateparser.cls: eight small bugs in DateParser and DateFormatter
+ 146: # 2195 dateparser.cls: eight small bugs in DateParser and DateFormatter
              (entered by Josep Maria Blasco on       2026-11-29     ->       2026-11-29    )
- 140: # 2194 ORX_BLD_LVL cannot be given from outside: a build from an svn export is r0
+ 147: # 2194 ORX_BLD_LVL cannot be given from outside: a build from an svn export is r0
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
- 141: # 2193 hostemu: cmdparse.cpp warns about string literals passed to yyerror
+ 148: # 2193 hostemu: cmdparse.cpp warns about string literals passed to yyerror
              (entered by Josep Maria Blasco on       2026-11-25     ->       2026-11-25    )
- 142: # 2192 Rexx Parser: the targets of ADDRESS ... WITH STREAM and USING are not children of the instruction
+ 149: # 2192 Rexx Parser: the targets of ADDRESS ... WITH STREAM and USING are not children of the instruction
              (entered by Josep Maria Blasco on       2026-11-25     ->       2026-11-25    )
- 143: # 2191 SQLite documentation error - ooSQLite.1.0.0.9974 Release Notes
+ 150: # 2191 SQLite documentation error - ooSQLite.1.0.0.9974 Release Notes
              (entered by W.W. Turner III  (Bill) on       2026-11-25     ->       2026-11-30    )
- 144: # 2190 Unix: TIME('O') is wrong for some hours around every DST change
+ 151: # 2190 Unix: TIME('O') is wrong for some hours around every DST change
              (entered by Josep Maria Blasco on       2026-11-24     ->       2026-11-24    )
- 145: # 2189 COMMAND of a .NativeCommandHandler with a .CommandContext made by ~new crashes
+ 152: # 2189 COMMAND of a .NativeCommandHandler with a .CommandContext made by ~new crashes
              (entered by Josep Maria Blasco on       2026-11-24     ->       2026-11-24    )
- 146: # 2188 ::ROUTINE ... EXTERNAL "REGISTERED lib entry" accepts a new-style routine of an ooRexx package, and calling it crashes
+ 153: # 2188 ::ROUTINE ... EXTERNAL "REGISTERED lib entry" accepts a new-style routine of an ooRexx package, and calling it crashes
              (entered by Josep Maria Blasco on       2026-11-24     ->       2026-11-25    )
- 147: # 2187 Memory allocator: allocations over 512 bytes and in the large segment set can get quadratic
+ 154: # 2187 Memory allocator: allocations over 512 bytes and in the large segment set can get quadratic
              (entered by Josep Maria Blasco on       2026-11-24     ->       2026-11-24    )
- 148: # 2186 No longer able to build with Windows 2026 Community Edition
+ 155: # 2186 No longer able to build with Windows 2026 Community Edition
              (entered by Rick McGuire on       2026-11-23     ->       2026-12-05    )
- 149: # 2185 Unix: RexxUtil semaphore functions crash on a closed or made-up handle
+ 156: # 2185 Unix: RexxUtil semaphore functions crash on a closed or made-up handle
              (entered by Josep Maria Blasco on       2026-11-23     ->       2026-11-23    )
- 150: # 2184 rxregexp: patterns with "*" or "+" next to "|" or another repetition match wrong strings, hang or crash
+ 157: # 2184 rxregexp: patterns with "*" or "+" next to "|" or another repetition match wrong strings, hang or crash
              (entered by Josep Maria Blasco on       2026-11-23     ->       2026-11-23    )
- 151: # 2183 rxregexp: a set range ending at '7f'x hangs, and ranges with bytes above '7f'x or written backwards are wrong
+ 158: # 2183 rxregexp: a set range ending at '7f'x hangs, and ranges with bytes above '7f'x or written backwards are wrong
              (entered by Josep Maria Blasco on       2026-11-23     ->       2026-11-23    )
- 152: # 2182 With HOME unset, "~" in a file name or in "cd ~" crashes the interpreter (Unix)
+ 159: # 2182 With HOME unset, "~" in a file name or in "cd ~" crashes the interpreter (Unix)
              (entered by Josep Maria Blasco on       2026-11-23     ->       2026-11-23    )
- 153: # 2181 Package~loadPackage with a source array that has a hole crashes the interpreter
+ 160: # 2181 Package~loadPackage with a source array that has a hole crashes the interpreter
              (entered by Josep Maria Blasco on       2026-11-23     ->       2026-11-23    )
- 154: # 2180 THROW SYNTAX with a code that is not valid gives errors that name RAISE
+ 161: # 2180 THROW SYNTAX with a code that is not valid gives errors that name RAISE
              (entered by Josep Maria Blasco on       2026-11-21     ->       2026-11-21    )
- 155: # 2179 RAISE SYNTAX with an unknown error number shows the internal number in 98.941 ("93009" for 93.9)
+ 162: # 2179 RAISE SYNTAX with an unknown error number shows the internal number in 98.941 ("93009" for 93.9)
              (entered by Josep Maria Blasco on       2026-11-20     ->       2026-11-20    )
- 156: # 2178 A Ctrl-C does not reach every thread when one of them already has a HALT pending
+ 163: # 2178 A Ctrl-C does not reach every thread when one of them already has a HALT pending
              (entered by Josep Maria Blasco on       2026-11-18     ->       2026-11-18    )
- 157: # 2177 Test suite: only the first assertSyntaxError of a test method ever runs (33 assertions never checked, 4 of them wrong)
+ 164: # 2177 Test suite: only the first assertSyntaxError of a test method ever runs (33 assertions never checked, 4 of them wrong)
              (entered by Josep Maria Blasco on       2026-11-18     ->       2026-11-18    )
- 158: # 2176 TRACE.testGroup: TEST_TRACE_LABEL_WITH_FORWARD depends on thread timing
+ 165: # 2176 TRACE.testGroup: TEST_TRACE_LABEL_WITH_FORWARD depends on thread timing
              (entered by Josep Maria Blasco on       2026-11-17     ->       2026-11-19    )
- 159: # 2175 DATATYPE with a null option reports a NUL character as the value found
+ 166: # 2175 DATATYPE with a null option reports a NUL character as the value found
              (entered by Josep Maria Blasco on       2026-11-17     ->       2026-11-17    )
- 160: # 2174 RAISE ... RETURN/EXIT: the value is missing from the condition object's RESULT entry, except for SYNTAX
+ 167: # 2174 RAISE ... RETURN/EXIT: the value is missing from the condition object's RESULT entry, except for SYNTAX
              (entered by Josep Maria Blasco on       2026-11-15     ->       2026-11-15    )
- 161: # 2173 A socket as standard input is taken for a persistent stream (Unix)
+ 168: # 2173 A socket as standard input is taken for a persistent stream (Unix)
              (entered by Josep Maria Blasco on       2026-11-15     ->       2026-11-15    )
- 162: # 2172 SysGetMessage.testGroup: damaged-catalog tests fail under WASI (isGlibc asks the host)
+ 169: # 2172 SysGetMessage.testGroup: damaged-catalog tests fail under WASI (isGlibc asks the host)
              (entered by Josep Maria Blasco on       2026-11-15     ->       2026-11-15    )
- 163: # 2170 LINEOUT with no string, at the start of a record, writes a whole record of blanks (BINARY RECLENGTH)
+ 170: # 2170 LINEOUT with no string, at the start of a record, writes a whole record of blanks (BINARY RECLENGTH)
              (entered by Josep Maria Blasco on       2026-11-13     ->       2026-11-13    )
- 164: # 2169 Stream~supplier on an unopened transient stream fails with error 93.958
+ 171: # 2169 Stream~supplier on an unopened transient stream fails with error 93.958
              (entered by Josep Maria Blasco on       2026-11-13     ->       2026-11-13    )
- 165: # 2168 SysGetMessage crashes on a damaged message catalog (Linux)
+ 172: # 2168 SysGetMessage crashes on a damaged message catalog (Linux)
              (entered by Josep Maria Blasco on       2026-11-12     ->       2026-11-13    )
- 166: # 2167 GUARD WHEN on a compound variable is never woken when another method assigns it
+ 173: # 2167 GUARD WHEN on a compound variable is never woken when another method assigns it
              (entered by Josep Maria Blasco on       2026-11-12     ->       2026-11-12    )
- 167: # 2166 Writing to a HANDLE:n stream, and several Stream methods after UNINIT, crash the interpreter
+ 174: # 2166 Writing to a HANDLE:n stream, and several Stream methods after UNINIT, crash the interpreter
              (entered by Josep Maria Blasco on       2026-11-12     ->       2026-11-12    )
- 168: # 2165 Package, Routine and Method new/newFile with a native method as context crash the interpreter
+ 175: # 2165 Package, Routine and Method new/newFile with a native method as context crash the interpreter
              (entered by Josep Maria Blasco on       2026-11-12     ->       2026-11-12    )
- 169: # 2164 Subclass/mixinclass with a metaclass whose NEW does not answer a class crashes the interpreter
+ 176: # 2164 Subclass/mixinclass with a metaclass whose NEW does not answer a class crashes the interpreter
              (entered by Josep Maria Blasco on       2026-11-11     ->       2026-11-11    )
- 170: # 2163 Rexx code that runs to build a trace line is traced itself, and recurses until the interpreter crashes
+ 177: # 2163 Rexx code that runs to build a trace line is traced itself, and recurses until the interpreter crashes
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-11    )
- 171: # 2162 A .debugInput whose LINEIN runs under interactive trace recurses until the interpreter crashes
+ 178: # 2162 A .debugInput whose LINEIN runs under interactive trace recurses until the interpreter crashes
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-10    )
- 172: # 2161 A stream that cannot be closed at the end of a program crashes the interpreter
+ 179: # 2161 A stream that cannot be closed at the end of a program crashes the interpreter
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-10    )
- 173: # 2160 A security manager that replaces the REQUIRES name with a non-string object crashes the interpreter
+ 180: # 2160 A security manager that replaces the REQUIRES name with a non-string object crashes the interpreter
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-10    )
- 174: # 2159 A stem passed by name to a native routine can be reclaimed while the routine runs
+ 181: # 2159 A stem passed by name to a native routine can be reclaimed while the routine runs
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-10    )
- 175: # 2158 An error raised in a method that did FORWARD can crash: the forwarded frames are reclaimed
+ 182: # 2158 An error raised in a method that did FORWARD can crash: the forwarded frames are reclaimed
              (entered by Josep Maria Blasco on       2026-11-10     ->       2026-11-10    )
- 176: # 2157 Open Object Rexx 5.2 Crashes on Windows 11 When Copying a Variable as an Object
+ 183: # 2157 Open Object Rexx 5.2 Crashes on Windows 11 When Copying a Variable as an Object
              (entered by Rod Damron on       2026-11-09     ->       2026-11-13    )
- 177: # 2156 Compiled programs do not run on older releases: the required language level is never computed
+ 184: # 2156 Compiled programs do not run on older releases: the required language level is never computed
              (entered by Josep Maria Blasco on       2026-11-09     ->       2026-11-09    )
- 178: # 2155 Language level needs to be bumped to 6.07 for the 5.3.0 release
+ 185: # 2155 Language level needs to be bumped to 6.07 for the 5.3.0 release
              (entered by Josep Maria Blasco on       2026-11-09     ->       2026-11-09    )
- 179: # 2154 Interactive debug, PULL and PARSE LINEIN crash when LINEIN or PULL answers no value
+ 186: # 2154 Interactive debug, PULL and PARSE LINEIN crash when LINEIN or PULL answers no value
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 180: # 2153 SysCloseMutexSem on Windows does not close the semaphore
+ 187: # 2153 SysCloseMutexSem on Windows does not close the semaphore
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 181: # 2152 defineMethods, enhanced and subclass crash when SUPPLIER answers something other than a supplier
+ 188: # 2152 defineMethods, enhanced and subclass crash when SUPPLIER answers something other than a supplier
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 182: # 2151 SysDumpVariables and SysFormatMessage crash when a STRING method raises an error
+ 189: # 2151 SysDumpVariables and SysFormatMessage crash when a STRING method raises an error
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 183: # 2150 A MAKEARRAY method that answers something other than an Array crashes the interpreter
+ 190: # 2150 A MAKEARRAY method that answers something other than an Array crashes the interpreter
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 184: # 2149 A .traceOutput destination that raises an error makes the interpreter crash later
+ 191: # 2149 A .traceOutput destination that raises an error makes the interpreter crash later
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 185: # 2148 A condition object changed by Rexx code crashes the interpreter when ~result or RAISE PROPAGATE raises it again
+ 192: # 2148 A condition object changed by Rexx code crashes the interpreter when ~result or RAISE PROPAGATE raises it again
              (entered by Josep Maria Blasco on       2026-11-08     ->       2026-11-08    )
- 186: # 2147 SysUnix.testGroup: test_SysGetservbyname and test_SysGetservbyport never check the service name
+ 193: # 2147 SysUnix.testGroup: test_SysGetservbyname and test_SysGetservbyport never check the service name
              (entered by Josep Maria Blasco on       2026-11-07     ->       2026-11-09    )
- 187: # 2146 ENDLOCAL crashes the interpreter on Unix after the SETLOCALs are undone, or on the second restore
+ 194: # 2146 ENDLOCAL crashes the interpreter on Unix after the SETLOCALs are undone, or on the second restore
              (entered by Josep Maria Blasco on       2026-11-07     ->       2026-11-07    )
- 188: # 2145 SysCreateMutexSem() with no name crashes the interpreter on Unix
+ 195: # 2145 SysCreateMutexSem() with no name crashes the interpreter on Unix
              (entered by Josep Maria Blasco on       2026-11-06     ->       2026-11-08    )
- 189: # 2144 List~insert and List~put with no item leave an empty entry that crashes removeItem, hasItem and index
+ 196: # 2144 List~insert and List~put with no item leave an empty entry that crashes removeItem, hasItem and index
              (entered by Josep Maria Blasco on       2026-11-06     ->       2026-11-06    )
- 190: # 2143 Stem~hasItem and Stem~index with no argument crash the interpreter
+ 197: # 2143 Stem~hasItem and Stem~index with no argument crash the interpreter
              (entered by Josep Maria Blasco on       2026-11-06     ->       2026-11-06    )
- 191: # 2142 Strict comparison operators sent with no argument crash the interpreter
+ 198: # 2142 Strict comparison operators sent with no argument crash the interpreter
              (entered by Josep Maria Blasco on       2026-11-06     ->       2026-11-06    )
- 192: # 2141 assertSyntaxError should only translate, as its comment says
+ 199: # 2141 assertSyntaxError should only translate, as its comment says
              (entered by Josep Maria Blasco on       2026-11-06     ->       2026-11-06    )
- 193: # 2140 SysListXattr fails on NetBSD and reads past its buffer (TEST_XATTR)
+ 200: # 2140 SysListXattr fails on NetBSD and reads past its buffer (TEST_XATTR)
              (entered by Josep Maria Blasco on       2026-11-05     ->       2026-11-06    )
- 194: # 2139 Tests that expect run-time errors use assertSyntaxError
+ 201: # 2139 Tests that expect run-time errors use assertSyntaxError
              (entered by Josep Maria Blasco on       2026-11-04     ->       2026-11-06    )
- 195: # 2138 OLEObject: error 92.909 names the wrong argument
+ 202: # 2138 OLEObject: error 92.909 names the wrong argument
              (entered by Josep Maria Blasco on       2026-11-03     ->       2026-11-05    )
- 196: # 2137 OLEObject: a long exception description from a COM server overflows a stack buffer
+ 203: # 2137 OLEObject: a long exception description from a COM server overflows a stack buffer
              (entered by Josep Maria Blasco on       2026-11-03     ->       2026-11-05    )
- 197: # 2136 Built-in functions report method errors (93.xxx) instead of their own (40.xxx)
+ 204: # 2136 Built-in functions report method errors (93.xxx) instead of their own (40.xxx)
              (entered by Josep Maria Blasco on       2026-11-03     ->       2026-11-04    )
- 198: # 2135 Unix: an unwritable XDG_RUNTIME_DIR (or TMPDIR) makes every new interpreter wait 2 seconds for rxapi
+ 205: # 2135 Unix: an unwritable XDG_RUNTIME_DIR (or TMPDIR) makes every new interpreter wait 2 seconds for rxapi
              (entered by Josep Maria Blasco on       2026-11-01     ->       2026-11-03    )
- 199: # 2134 RxFuncAdd() incorrectly "loads" an external function that doesn't exist
+ 206: # 2134 RxFuncAdd() incorrectly "loads" an external function that doesn't exist
              (entered by Mark Hessling on       2026-10-31     ->       2026-11-04    )
- 200: # 2133 A CALL ON handler in a method cannot send a private message to SELF
+ 207: # 2133 A CALL ON handler in a method cannot send a private message to SELF
              (entered by Josep Maria Blasco on       2026-10-31     ->       2026-11-02    )
- 201: # 2132 A SYNTAX condition raised again from native code can be garbage collected while it propagates
+ 208: # 2132 A SYNTAX condition raised again from native code can be garbage collected while it propagates
              (entered by Josep Maria Blasco on       2026-10-29     ->       2026-10-31    )
- 202: # 2131 An INTERPRETed SIGNAL ON, CALL ON or ADDRESS WITH in an internal routine changes its caller's settings
+ 209: # 2131 An INTERPRETed SIGNAL ON, CALL ON or ADDRESS WITH in an internal routine changes its caller's settings
              (entered by Josep Maria Blasco on       2026-10-29     ->       2026-10-31    )
- 203: # 2130 RaiseCondition without a result object: the value the native routine returns is lost
+ 210: # 2130 RaiseCondition without a result object: the value the native routine returns is lost
              (entered by Josep Maria Blasco on       2026-10-29     ->       2026-10-31    )
- 204: # 2129 A native routine called through CallRoutine crashes when it uses its caller's variables
+ 211: # 2129 A native routine called through CallRoutine crashes when it uses its caller's variables
              (entered by Josep Maria Blasco on       2026-10-28     ->       2026-10-29    )
- 205: # 2128 A native routine called through CallRoutine takes the native activation below it for its Rexx caller (crash in the garbage collector)
+ 212: # 2128 A native routine called through CallRoutine takes the native activation below it for its Rexx caller (crash in the garbage collector)
              (entered by Josep Maria Blasco on       2026-10-28     ->       2026-10-28    )
- 206: # 2127 Object~request: documentation and behaviour disagree since r12691
+ 213: # 2127 Object~request: documentation and behaviour disagree since r12691
              (entered by Josep Maria Blasco on       2026-10-27     ->       2026-10-31    )
- 207: # 2126 RaiseCondition: "SYNTAX" crashes the process; an untrapped HALT or NOMETHOD is lost
+ 214: # 2126 RaiseCondition: "SYNTAX" crashes the process; an untrapped HALT or NOMETHOD is lost
              (entered by Josep Maria Blasco on       2026-10-27     ->       2026-10-28    )
- 208: # 2125 NewArray() API with a huge size crashes or corrupts the heap
+ 215: # 2125 NewArray() API with a huge size crashes or corrupts the heap
              (entered by Josep Maria Blasco on       2026-10-25     ->       2026-10-27    )
- 209: # 2124 A HALT is sometimes lost: it is posted to a Rexx frame that may be ending
+ 216: # 2124 A HALT is sometimes lost: it is posted to a Rexx frame that may be ending
              (entered by Josep Maria Blasco on       2026-10-24     ->       2026-11-01    )
- 210: # 2123 A non-SYNTAX condition raised by Rexx code called through the API is lost
+ 217: # 2123 A non-SYNTAX condition raised by Rexx code called through the API is lost
              (entered by Josep Maria Blasco on       2026-10-23     ->       2026-10-28    )
- 211: # 2122 IsInstanceOf, IsRoutine and IsMethod can corrupt the heap when asked about a number
+ 218: # 2122 IsInstanceOf, IsRoutine and IsMethod can corrupt the heap when asked about a number
              (entered by Josep Maria Blasco on       2026-10-21     ->       2026-10-23    )
- 212: # 2121 Logic error message is lost when stdout is redirected
+ 219: # 2121 Logic error message is lost when stdout is redirected
              (entered by Josep Maria Blasco on       2026-10-20     ->       2026-10-24    )
- 213: # 2120 SysStemSort crashes (SIGSEGV) when its error is not trapped
+ 220: # 2120 SysStemSort crashes (SIGSEGV) when its error is not trapped
              (entered by Josep Maria Blasco on       2026-10-20     ->       2026-10-22    )
- 214: # 2119 ::OPTIONS ERROR SYNTAX turns any condition raised by a command handler into SYNTAX
+ 221: # 2119 ::OPTIONS ERROR SYNTAX turns any condition raised by a command handler into SYNTAX
              (entered by Josep Maria Blasco on       2026-10-19     ->       2026-10-21    )
- 215: # 2118 Tokenizer takes "1EA+1" as a single constant symbol
+ 222: # 2118 Tokenizer takes "1EA+1" as a single constant symbol
              (entered by Josep Maria Blasco on       2026-10-17     ->       2026-10-26    )
- 216: # 2117 The message "\" sent to .true or .false returns the value itself, not its negation
+ 223: # 2117 The message "\" sent to .true or .false returns the value itself, not its negation
              (entered by Josep Maria Blasco on       2026-10-16     ->       2026-10-17    )
- 217: # 2116 ReleaseGlobalReference adds a global reference instead of removing it and an argument error raised by a native method is invisible to the calling native code
+ 224: # 2116 ReleaseGlobalReference adds a global reference instead of removing it and an argument error raised by a native method is invisible to the calling native code
              (entered by Tom Dyer on       2026-10-15     ->       2026-10-28    )
- 218: # 2115 RexxQueryMacro is called with the kernel lock held: while rxapi answers, every thread stops
+ 225: # 2115 RexxQueryMacro is called with the kernel lock held: while rxapi answers, every thread stops
              (entered by Josep Maria Blasco on       2026-10-14     ->       2026-11-02    )
- 219: # 2114 SELECT CASE: DoBlock is not protected
+ 226: # 2114 SELECT CASE: DoBlock is not protected
              (entered by Josep Maria Blasco on       2026-10-13     ->       2026-10-14    )
- 220: # 2113 I/O redirector ApiContext leaves clearConditions uninitialized
+ 227: # 2113 I/O redirector ApiContext leaves clearConditions uninitialized
              (entered by Josep Maria Blasco on       2026-10-12     ->       2026-10-14    )
- 221: # 2112 Resolving an unknown ADDRESS environment writes into an unanchored object with the kernel lock released
+ 228: # 2112 Resolving an unknown ADDRESS environment writes into an unanchored object with the kernel lock released
              (entered by Josep Maria Blasco on       2026-10-12     ->       2026-10-19    )
- 222: # 2111 AddCommandEnvironment changes the handler table without the interpreter lock
+ 229: # 2111 AddCommandEnvironment changes the handler table without the interpreter lock
              (entered by Josep Maria Blasco on       2026-10-12     ->       2026-10-19    )
- 223: # 2110 32-bit: DATE('F'|'T') and TIME('F'|'T'|'O') never return a RexxInteger; RexxInteger.testGroup fails with UTC
+ 230: # 2110 32-bit: DATE('F'|'T') and TIME('F'|'T'|'O') never return a RexxInteger; RexxInteger.testGroup fails with UTC
              (entered by Josep Maria Blasco on       2026-10-10     ->       2026-10-10    )
- 224: # 2109 OLEObject events: returning a value for an out parameter crashes the interpreter; arguments arrive in reverse order
+ 231: # 2109 OLEObject events: returning a value for an out parameter crashes the interpreter; arguments arrive in reverse order
              (entered by Josep Maria Blasco on       2026-10-10     ->       2026-11-02    )
- 225: # 2108 LoadPackageFromData: a later ::REQUIRES of the package's name fails after a garbage collection
+ 232: # 2108 LoadPackageFromData: a later ::REQUIRES of the package's name fails after a garbage collection
              (entered by Josep Maria Blasco on       2026-10-09     ->       2026-10-30    )
- 226: # 2107 Terminate waits forever if the creating thread called DetachThread
+ 233: # 2107 Terminate waits forever if the creating thread called DetachThread
              (entered by Josep Maria Blasco on       2026-10-09     ->       2026-11-12    )
- 227: # 2106 Linux: entering the interpreter is slow on the process's main thread (pthread_getattr_np reads /proc/self/maps on every call)
+ 234: # 2106 Linux: entering the interpreter is slow on the process's main thread (pthread_getattr_np reads /proc/self/maps on every call)
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-11-07    )
- 228: # 2105 ADDRESS WITH INPUT USING a File object sends no input to the command
+ 235: # 2105 ADDRESS WITH INPUT USING a File object sends no input to the command
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-10-08    )
- 229: # 2104 Condition traps of a native activation are turned off by a nested API call through its context; an untrapped SYNTAX error then crashes the interpreter
+ 236: # 2104 Condition traps of a native activation are turned off by a nested API call through its context; an untrapped SYNTAX error then crashes the interpreter
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-10-30    )
- 230: # 2103 an ending thread uses its Activity after it may have been swept
+ 237: # 2103 an ending thread uses its Activity after it may have been swept
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-10-08    )
- 231: # 2102 pendingUninits never returns to zero
+ 238: # 2102 pendingUninits never returns to zero
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-10-08    )
- 232: # 2101 runUninits() crashes or hangs when an uninit method gives up the kernel lock
+ 239: # 2101 runUninits() crashes or hangs when an uninit method gives up the kernel lock
              (entered by Josep Maria Blasco on       2026-10-08     ->       2026-10-08    )
- 233: # 2100 ReleaseGlobalReference never releases
+ 240: # 2100 ReleaseGlobalReference never releases
              (entered by Josep Maria Blasco on       2026-10-07     ->       2026-10-08    )
- 234: # 2099 SysFileSystem::searchFileName (unix) builds a wrong name for the last PATH entry
+ 241: # 2099 SysFileSystem::searchFileName (unix) builds a wrong name for the last PATH entry
              (entered by Josep Maria Blasco on       2026-10-07     ->       2026-10-08    )
- 235: # 2098 SysFileMove / File~renameTo fail across file systems (temporaryFilename broken)
+ 242: # 2098 SysFileMove / File~renameTo fail across file systems (temporaryFilename broken)
              (entered by Josep Maria Blasco on       2026-10-07     ->       2026-10-08    )
- 236: # 2097 json and yaml test suites don't check for .rexxinfo~executable == .Nil.
+ 243: # 2097 json and yaml test suites don't check for .rexxinfo~executable == .Nil.
              (entered by Josep Maria Blasco on       2026-10-06     ->       2026-10-06    )
- 237: # 2096 SysFileIterator without FNM_CASEFOLD: only uppercase for caseless searches
+ 244: # 2096 SysFileIterator without FNM_CASEFOLD: only uppercase for caseless searches
              (entered by Josep Maria Blasco on       2026-10-04     ->       2026-10-07    )
- 238: # 2095 VariableReference::setValueRexx must return a value
+ 245: # 2095 VariableReference::setValueRexx must return a value
              (entered by Josep Maria Blasco on       2026-10-04     ->       2026-10-07    )
- 239: # 2094 Do not crash when the effective uid has no passwd entry
+ 246: # 2094 Do not crash when the effective uid has no passwd entry
              (entered by Josep Maria Blasco on       2026-10-04     ->       2026-10-07    )
- 240: # 2093 Raise Error 11 instead of crashing on deep internal function recursion
+ 247: # 2093 Raise Error 11 instead of crashing on deep internal function recursion
              (entered by Josep Maria Blasco on       2026-10-04     ->       2026-10-07    )
- 241: # 2092 MutableBuffer extends buffer size when not required
+ 248: # 2092 MutableBuffer extends buffer size when not required
              (entered by Erich on       2026-10-02     ->       2026-10-02    )
- 242: # 2091 rexxmsg.xml: substitution names swapped in 10.003 and 10.007
+ 249: # 2091 rexxmsg.xml: substitution names swapped in 10.003 and 10.007
              (entered by Josep Maria Blasco on       2026-09-30     ->       2026-10-08    )
- 243: # 2090 yaml.cls: wrong line numbers in parse errors, reserved indicators accepted, crash on undeclared tag handle
+ 250: # 2090 yaml.cls: wrong line numbers in parse errors, reserved indicators accepted, crash on undeclared tag handle
              (entered by Josep Maria Blasco on       2026-09-26     ->       2026-09-26    )
- 244: # 2089 Misc DATE() and TIME() errors
+ 251: # 2089 Misc DATE() and TIME() errors
              (entered by Josep Maria Blasco on       2026-09-24     ->       2026-11-10    )
- 245: # 2088 xrange(digits,x) ignores digits
+ 252: # 2088 xrange(digits,x) ignores digits
              (entered by Josep Maria Blasco on       2026-09-23     ->       2026-10-03    )
- 246: # 2087 ADDRESS WITH: ERROR target same as INPUT is not buffered; wrong results, crash or hang
+ 253: # 2087 ADDRESS WITH: ERROR target same as INPUT is not buffered; wrong results, crash or hang
              (entered by Josep Maria Blasco on       2026-09-23     ->       2026-11-07    )
- 247: # 2086 ADDRESS WITH INPUT STEM hangs when stem has 0 elements
+ 254: # 2086 ADDRESS WITH INPUT STEM hangs when stem has 0 elements
              (entered by Josep Maria Blasco on       2026-09-23     ->       2026-11-07    )
- 248: # 2085 Array at method with sparse index array segfaults
+ 255: # 2085 Array at method with sparse index array segfaults
              (entered by Moritz Hoffmann on       2026-08-22     ->       2026-11-07    )
- 249: # 2084 Queuing the same `CALL ON` condition name twice in one clause segfaults when the boundary drains the second copy
+ 256: # 2084 Queuing the same `CALL ON` condition name twice in one clause segfaults when the boundary drains the second copy
              (entered by Moritz Hoffmann on       2026-08-22     ->       2026-11-04    )
- 250: # 2083 POS arg four does not bound the search
+ 257: # 2083 POS arg four does not bound the search
              (entered by Moritz Hoffmann on       2026-08-22     ->       2026-10-09    )
- 251: # 2082 `DATE` accepts day-of-year 0 and then reads `monthNames[-1]`, segfaulting on output style `M`
+ 258: # 2082 `DATE` accepts day-of-year 0 and then reads `monthNames[-1]`, segfaulting on output style `M`
              (entered by Moritz Hoffmann on       2026-08-22     ->       2026-11-07    )
- 252: # 2081 d2c left pads with "00"X, but docs are ambiguous
+ 259: # 2081 d2c left pads with "00"X, but docs are ambiguous
              (entered by Josep Maria Blasco on       2026-08-16     ->       2026-11-10    )
- 253: # 2080 SYMBOL("A23E+2") == "LIT", should be "BAD".
+ 260: # 2080 SYMBOL("A23E+2") == "LIT", should be "BAD".
              (entered by Josep Maria Blasco on       2026-08-12     ->       2026-10-26    )
- 254: # 2079 startInterpreter() requests the kernel lock while holding the resource lock, the pattern removed from terminateInterpreter() for bug #1734
+ 261: # 2079 startInterpreter() requests the kernel lock while holding the resource lock, the pattern removed from terminateInterpreter() for bug #1734
              (entered by Moritz Hoffmann on       2026-07-26     ->       2026-11-07    )
- 255: # 2078 Interpreter::resourceLock is never locked; static initialization order clears its created flag
+ 262: # 2078 Interpreter::resourceLock is never locked; static initialization order clears its created flag
              (entered by Moritz Hoffmann on       2026-07-26     ->       2026-08-09    )
- 256: # 2077 Unix SystemInterpreter::processShutdown() calls Interpreter::processStartup()
+ 263: # 2077 Unix SystemInterpreter::processShutdown() calls Interpreter::processStartup()
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 257: # 2076 Cannot build rexx.img under AddressSanitizer: control stack check trips
+ 264: # 2076 Cannot build rexx.img under AddressSanitizer: control stack check trips
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 258: # 2075 saveMacroSpace() writes uninitialised bytes to the macrospace file
+ 265: # 2075 saveMacroSpace() writes uninitialised bytes to the macrospace file
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-11-03    )
- 259: # 2074 volatile used as a memory barrier in ActivityManager does not order anything
+ 266: # 2074 volatile used as a memory barrier in ActivityManager does not order anything
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 260: # 2073 addWaitingApiActivity() increments waitingAccess and sets waitingForDispatch without queueing
+ 267: # 2073 addWaitingApiActivity() increments waitingAccess and sets waitingForDispatch without queueing
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-11-07    )
- 261: # 2072 InterpreterInstance::terminate() calls ActivityManager::dispatchNext() without the dispatch lock
+ 268: # 2072 InterpreterInstance::terminate() calls ActivityManager::dispatchNext() without the dispatch lock
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 262: # 2071 SysMutex::request() can silently fail to lock; every caller discards the result
+ 269: # 2071 SysMutex::request() can silently fail to lock; every caller discards the result
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 263: # 2070 ODR violation: SysFile::stdin/stdout/stderrHandle defined in both librexx and librexxapi
+ 270: # 2070 ODR violation: SysFile::stdin/stdout/stderrHandle defined in both librexx and librexxapi
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 264: # 2069 FileNameBuffer allocates with new[] but frees with scalar delete (undefined behaviour)
+ 271: # 2069 FileNameBuffer allocates with new[] but frees with scalar delete (undefined behaviour)
              (entered by Moritz Hoffmann on       2026-07-25     ->       2026-08-09    )
- 265: # 2068 Segmentation Fault -- ooRexx 5.0 .0 and 5.2.0 -- linux Mint 22.3
+ 272: # 2068 Segmentation Fault -- ooRexx 5.0 .0 and 5.2.0 -- linux Mint 22.3
              (entered by W.W. Turner III  (Bill) on       2026-06-28     ->       2026-10-22    )
- 266: # 2067 Book build doesn't run under Linux
+ 273: # 2067 Book build doesn't run under Linux
              (entered by Josep Maria Blasco on       2026-06-24     ->       2026-06-25    )
- 267: # 2061 On Windows, DISABLE_NEWLINE_AUTO_RETURN makes some output misaligned
+ 274: # 2061 On Windows, DISABLE_NEWLINE_AUTO_RETURN makes some output misaligned
              (entered by jfaucher on       2026-05-01     ->       2026-11-12    )
- 268: # 2060 USE STRICT ARG breaking change
+ 275: # 2060 USE STRICT ARG breaking change
              (entered by Graham Norris on       2026-04-29     ->       2026-11-13    )
- 269: # 2051 The TEST_REXXINFO_DATE test fails when it straddles a date change
+ 276: # 2051 The TEST_REXXINFO_DATE test fails when it straddles a date change
              (entered by Rene Vincent Jansen on       2026-03-14     ->       2026-10-27    )
- 270: # 2048 Error 25.925 and similar sometimes wrong
+ 277: # 2048 Error 25.925 and similar sometimes wrong
              (entered by Josep Maria Blasco on       2026-02-26     ->       2026-11-07    )
- 271: # 2039 Language level needs to be bumped for the 5.02 release.
+ 278: # 2039 Language level needs to be bumped for the 5.02 release.
              (entered by Rick McGuire on       2025-12-13     ->       2026-12-05    ) ***TODO: [tests]
- 272: # 2029 Buil fails with strict-aliasing violations
+ 279: # 2029 Buil fails with strict-aliasing violations
              (entered by Eli Schwartz on       2025-08-11     ->       2026-11-13    )
- 273: # 2024 Parser issues
+ 280: # 2024 Parser issues
              (entered by Erich on       2025-06-13     ->       2026-11-12    )
- 274: # 2023 Missing Error 11.1
+ 281: # 2023 Missing Error 11.1
              (entered by Till Winkler on       2025-06-12     ->       2026-10-17    )
- 275: # 2020 CALL test case segfaults on OpenBSD
+ 282: # 2020 CALL test case segfaults on OpenBSD
              (entered by Erich on       2025-05-21     ->       2026-11-05    )
- 276: # 2018 Segfault instead of error message for incorrect select statement
+ 283: # 2018 Segfault instead of error message for incorrect select statement
              (entered by Per Olov Jonsson on       2025-05-16     ->       2026-11-04    )
- 277: # 2016 Call ABS "A" produces a 93.943 instead of a 40.11
+ 284: # 2016 Call ABS "A" produces a 93.943 instead of a 40.11
              (entered by Josep Maria Blasco on       2025-04-18     ->       2026-11-04    )
- 278: # 2015 Call Trunc "A" produces a 93.943 instead of a 40.11
+ 285: # 2015 Call Trunc "A" produces a 93.943 instead of a 40.11
              (entered by Josep Maria Blasco on       2025-04-18     ->       2026-11-04    )
- 279: # 2014 call linein test,,3 produces a 93.0
+ 286: # 2014 call linein test,,3 produces a 93.0
              (entered by Josep Maria Blasco on       2025-04-18     ->       2026-11-05    )
- 280: # 2011 Call CharIn ,,-1 produces wrong 88.907 with wrong arg number
+ 287: # 2011 Call CharIn ,,-1 produces wrong 88.907 with wrong arg number
              (entered by Josep Maria Blasco on       2025-04-17     ->       2026-11-05    )
- 281: # 2010 Call ChangeStr a,b,c,.-1 wrong message
+ 288: # 2010 Call ChangeStr a,b,c,.-1 wrong message
              (entered by Josep Maria Blasco on       2025-04-17     ->       2026-11-05    )
- 282: # 2009 Wrong message for CALL BEEP "*"
+ 289: # 2009 Wrong message for CALL BEEP "*"
              (entered by Josep Maria Blasco on       2025-04-17     ->       2026-11-05    )
- 283: # 2007 Wrong second arg to DATATYPE BIF raises 93.915 instead of 40.904
+ 290: # 2007 Wrong second arg to DATATYPE BIF raises 93.915 instead of 40.904
              (entered by Josep Maria Blasco on       2025-04-17     ->       2026-11-04    )
- 284: # 2006 Errors 93.903 wrong for MIN and MAX, incoherent behaviour with respect to 40.5
+ 291: # 2006 Errors 93.903 wrong for MIN and MAX, incoherent behaviour with respect to 40.5
              (entered by Josep Maria Blasco on       2025-04-16     ->       2026-11-04    )
- 285: # 1996 Regex Fail
+ 292: # 1996 Regex Fail
              (entered by m-stgt on       2025-03-05     ->       2026-11-24    )
- 286: # 1966 Wrong error 25.11 for bad ::OPTIONS FORM
+ 293: # 1966 Wrong error 25.11 for bad ::OPTIONS FORM
              (entered by Josep Maria Blasco on       2024-08-20     ->       2026-11-07    )
- 287: # 1964 Text of syntax errors 21.907 and 21.908 wrong
+ 294: # 1964 Text of syntax errors 21.907 and 21.908 wrong
              (entered by Josep Maria Blasco on       2024-08-20     ->       2026-11-07    )
- 288: # 1960 Text of error 46.902 incomplete
+ 295: # 1960 Text of error 46.902 incomplete
              (entered by Josep Maria Blasco on       2024-08-16     ->       2026-11-07    )
- 289: # 1940 SysIsFile under Linux gives wrong result when filename ends with an extra "/"
+ 296: # 1940 SysIsFile under Linux gives wrong result when filename ends with an extra "/"
              (entered by Josep Maria Blasco on       2024-03-05     ->       2026-11-09    )
- 290: # 1937 Crash while evaluating "guard...when" with directive "::options trace"
+ 297: # 1937 Crash while evaluating "guard...when" with directive "::options trace"
              (entered by Rony G. Flatscher on       2024-02-04     ->       2026-11-08    )
- 291: # 1935 Crash when subclassing .StringTable in constructor if ...
+ 298: # 1935 Crash when subclassing .StringTable in constructor if ...
              (entered by Rony G. Flatscher on       2024-02-02     ->       2026-12-23    )
- 292: # 1904 Problem with Do ... Over
+ 299: # 1904 Problem with Do ... Over
              (entered by Gil Barmwater on       2023-06-03     ->       2026-10-27    )
- 293: # 1890 Array delete/insert issues
+ 300: # 1890 Array delete/insert issues
              (entered by Erich on       2023-04-10     ->       2026-11-05    )
- 294: # 1880 Stem objects not properly converting into a string value
+ 301: # 1880 Stem objects not properly converting into a string value
              (entered by Rick McGuire on       2023-04-02     ->       2026-10-27    )
- 295: # 1878 SEEK does not affect WRITE position
+ 302: # 1878 SEEK does not affect WRITE position
              (entered by AvdP on       2023-03-15     ->       2026-11-10    )
- 296: # 1871 Crash while in trace (r12644)
+ 303: # 1871 Crash while in trace (r12644)
              (entered by Rony G. Flatscher on       2023-02-21     ->       2026-11-06    )
- 297: # 1865 Check for current directory bypassed for external routine paths starting with "./" or "../"
+ 304: # 1865 Check for current directory bypassed for external routine paths starting with "./" or "../"
              (entered by Josep Maria Blasco on       2023-01-19     ->       2026-11-09    )
- 298: # 1849 Thread creation crashes interpreter
+ 305: # 1864 Failure building ooRexx for Portable on OpenBSD
+             (entered by Per Olov Jonsson on       2023-01-15     ->       2026-12-31    )
+ 306: # 1849 Thread creation crashes interpreter
              (entered by Erich on       2022-11-20     ->       2026-11-08    )
- 299: # 1837 circular requires: some public classes are not visible
+ 307: # 1837 circular requires: some public classes are not visible
              (entered by jfaucher on       2022-08-09     ->       2026-10-27    )
- 300: # 1813 __DATE__ __TIME__
+ 308: # 1813 __DATE__ __TIME__
              (entered by  on       2022-03-26     ->       2026-10-27    )
- 301: # 1793 EXECIO does not handle lines with embedded '00'x
+ 309: # 1793 EXECIO does not handle lines with embedded '00'x
              (entered by Erich on       2021-11-27     ->       2026-12-25    )
- 302: # 1743 Invalid object if STRING returns a non-String object
+ 310: # 1743 Invalid object if STRING returns a non-String object
              (entered by Erich on       2021-02-09     ->       2026-11-23    )
- 303: # 1742 Stream RECLENGTH 1 issues
+ 311: # 1742 Stream RECLENGTH 1 issues
              (entered by Erich on       2021-02-05     ->       2026-11-12    ) ***TODO: [tests]
- 304: # 1737 Performance degradation
+ 312: # 1737 Performance degradation
              (entered by Walter on       2021-01-13     ->       2026-11-13    )
- 305: # 1736 Intermittent Segfaults
+ 313: # 1736 Intermittent Segfaults
              (entered by Bob Jewett on       2020-12-30     ->       2026-11-08    )
- 306: # 1725 SysFileTree issue with current directory on Windows
+ 314: # 1725 SysFileTree issue with current directory on Windows
              (entered by Erich on       2020-10-31     ->       2026-11-13    )
- 307: # 1711 Same-process Command Environment issues
+ 315: # 1711 Same-process Command Environment issues
              (entered by Erich on       2020-06-20     ->       2026-11-13    )
- 308: # 1650 Hang on Ubuntu Linux with r11909
+ 316: # 1650 Hang on Ubuntu Linux with r11909
              (entered by Rony G. Flatscher on       2019-09-02     ->       2026-11-06    )
- 309: # 1629 rexx.dll locked error when installing from READONLY share
+ 317: # 1629 rexx.dll locked error when installing from READONLY share
              (entered by AvdP on       2019-04-15     ->       2026-11-13    )
- 310: # 1396 Reading beyond EOF returns ERROR:0 for zero-length file
+ 318: # 1396 Reading beyond EOF returns ERROR:0 for zero-length file
              (entered by Erich on       2016-08-23     ->       2026-12-11    )
- 311: # 1317 segfault with more than 8192 characters of argument to rexx program
+ 319: # 1317 segfault with more than 8192 characters of argument to rexx program
              (entered by DangerDan on       2014-11-27     ->       2026-11-06    )
- 312: # 1247 10.000+Operators-Expression Crashes Interpreter
+ 320: # 1247 10.000+Operators-Expression Crashes Interpreter
              (entered by Erich on       2014-02-19     ->       2026-11-07    )
- 313: # 1214 Triggering a segfault with rxqueue('create')
+ 321: # 1214 Triggering a segfault with rxqueue('create')
              (entered by Marc on       2013-11-27     ->       2026-11-05    )
- 314: #  991 crash if subclassing .Supplier without calling init:super
+ 322: #  991 crash if subclassing .Supplier without calling init:super
              (entered by jfaucher on       2011-03-08     ->       2026-12-23    )
 
 
@@ -734,95 +750,97 @@ SourceForge, i.e. the Bugs tracker, the Feature Requests tracker, etc.
   ------------------
   https://sourceforge.net/p/oorexx/documentation/nnn
 
-   1: #  399 bldoc_orx: doc2HTML.rex does not copy the common CSS and images on Linux
+   1: #  402 Railroad Diagrams overflow right margin (and off page) in PDF
+             (entered by Jon Wolfers on       2026-12-31     ->       2026-12-31    )
+   2: #  399 bldoc_orx: doc2HTML.rex does not copy the common CSS and images on Linux
              (entered by Josep Maria Blasco on       2026-12-10     ->       2026-12-10    )
-   2: #  398 Syntax diagrams: redraw with ebnf2svg the ones still drawn by rr, and drop rr
+   3: #  398 Syntax diagrams: redraw with ebnf2svg the ones still drawn by rr, and drop rr
              (entered by Josep Maria Blasco on       2026-11-29     ->       2026-11-29    )
-   3: #  397 DateFormatter and DateParser classes were never documented.
+   4: #  397 DateFormatter and DateParser classes were never documented.
              (entered by Rick McGuire on       2026-11-28     ->       2026-11-29    )
-   4: #  396 rxsock: syntax diagrams (methods with no arguments, optional arguments, SockDropFuncs)
+   5: #  396 rxsock: syntax diagrams (methods with no arguments, optional arguments, SockDropFuncs)
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-   5: #  395 rexxgtk, rxftp, winextensions: syntax diagrams of methods with no arguments drawn with empty parentheses
+   6: #  395 rexxgtk, rxftp, winextensions: syntax diagrams of methods with no arguments drawn with empty parentheses
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-   6: #  394 rxftp: some syntax diagrams don't match rxftp.cls
+   7: #  394 rxftp: some syntax diagrams don't match rxftp.cls
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-   7: #  393 orxncurses: syntax diagrams don't match the methods
+   8: #  393 orxncurses: syntax diagrams don't match the methods
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-   8: #  392 oodialog, oodguide: "How to Read the Syntax Diagrams" still explains the ASCII diagrams
+   9: #  392 oodialog, oodguide: "How to Read the Syntax Diagrams" still explains the ASCII diagrams
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-   9: #  391 oodialog: convert the ASCII syntax diagrams to SVG (part 2)
+  10: #  391 oodialog: convert the ASCII syntax diagrams to SVG (part 2)
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-  10: #  390 oodialog: convert the ASCII syntax diagrams to SVG (part 1)
+  11: #  390 oodialog: convert the ASCII syntax diagrams to SVG (part 1)
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-  11: #  389 rexxgtk: convert the ASCII syntax diagrams to SVG
+  12: #  389 rexxgtk: convert the ASCII syntax diagrams to SVG
              (entered by Josep Maria Blasco on       2026-11-28     ->       2026-11-28    )
-  12: #  388 winextensions: WindowsProgramManager syntax diagrams don't match the methods
+  13: #  388 winextensions: WindowsProgramManager syntax diagrams don't match the methods
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  13: #  387 winextensions: MenuObject documents textOf(id), but the method is textOfId
+  14: #  387 winextensions: MenuObject documents textOf(id), but the method is textOfId
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  14: #  386 winextensions: WindowsManager and WindowObject syntax diagrams
+  15: #  386 winextensions: WindowsManager and WindowObject syntax diagrams
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  15: #  385 winextensions: WindowsRegistry and WindowsClipboard syntax diagrams
+  16: #  385 winextensions: WindowsRegistry and WindowsClipboard syntax diagrams
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  16: #  384 winextensions: the WindowsEventLog syntax diagrams require arguments that are optional
+  17: #  384 winextensions: the WindowsEventLog syntax diagrams require arguments that are optional
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  17: #  383 winextensions: getObject, unknown and two mechanical problems in oleobj.ebnf
+  18: #  383 winextensions: getObject, unknown and two mechanical problems in oleobj.ebnf
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  18: #  382 rxmath: the trigonometric functions do not need their trailing commas
+  19: #  382 rxmath: the trigonometric functions do not need their trailing commas
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  19: #  381 rexxparser: options. is drawn as a keyword in the Highlighter new diagram
+  20: #  381 rexxparser: options. is drawn as a keyword in the Highlighter new diagram
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  20: #  380 rexxextensions: syntax diagrams of YAML, JSON, csvStream and EXECIO do not match the classes
+  21: #  380 rexxextensions: syntax diagrams of YAML, JSON, csvStream and EXECIO do not match the classes
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  21: #  379 unixextensions: syntax diagrams of SysGetgrgid and SysUname do not match the functions
+  22: #  379 unixextensions: syntax diagrams of SysGetgrgid and SysUname do not match the functions
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  22: #  378 rexxref: two image references do not match the case of their SVG files
+  23: #  378 rexxref: two image references do not match the case of their SVG files
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  23: #  377 rexxref, SysGetMessage and SysGetMessageX: a replacement string can be omitted
+  24: #  377 rexxref, SysGetMessage and SysGetMessageX: a replacement string can be omitted
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  24: #  376 rexxref syntax diagrams: draw the default values of optional arguments
+  25: #  376 rexxref syntax diagrams: draw the default values of optional arguments
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  25: #  375 rexxref, Array~insert: the item can be omitted
+  26: #  375 rexxref, Array~insert: the item can be omitted
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  26: #  374 Syntax diagrams: defaults are drawn above the main path; ::CLASS without METACLASS
+  27: #  374 Syntax diagrams: defaults are drawn above the main path; ::CLASS without METACLASS
              (entered by Josep Maria Blasco on       2026-11-27     ->       2026-11-27    )
-  27: #  373 rexxref: the ::CLASS note on option order leaves out PRIVATE and ABSTRACT
+  28: #  373 rexxref: the ::CLASS note on option order leaves out PRIVATE and ABSTRACT
              (entered by Josep Maria Blasco on       2026-11-26     ->       2026-11-26    )
-  28: #  372 rexxref: the DATE and XRANGE syntax diagrams do not match what the functions accept
+  29: #  372 rexxref: the DATE and XRANGE syntax diagrams do not match what the functions accept
              (entered by Josep Maria Blasco on       2026-11-26     ->       2026-11-26    )
-  29: #  371 rexxref: syntax diagram errors in the utility, fundamental and collection classes and in RexxUtil
+  30: #  371 rexxref: syntax diagram errors in the utility, fundamental and collection classes and in RexxUtil
              (entered by Josep Maria Blasco on       2026-11-26     ->       2026-11-26    )
-  30: #  370 rexxref: 37 more syntax diagrams require commas that are optional
+  31: #  370 rexxref: 37 more syntax diagrams require commas that are optional
              (entered by Josep Maria Blasco on       2026-11-26     ->       2026-11-26    )
-  31: #  369 rexxref: nine syntax diagrams require commas that are optional
+  32: #  369 rexxref: nine syntax diagrams require commas that are optional
              (entered by Josep Maria Blasco on       2026-11-26     ->       2026-11-26    )
-  32: #  368 rexxapi, "Building an External Native Library": the function to export on Windows is RexxGetPackage(), not RexxPackageEntry()
+  33: #  368 rexxapi, "Building an External Native Library": the function to export on Windows is RexxGetPackage(), not RexxPackageEntry()
              (entered by Josep Maria Blasco on       2026-11-13     ->       2026-11-13    )
-  33: #  367 Multiple suppliers for same stream
+  34: #  367 Multiple suppliers for same stream
              (entered by Shmuel (Seymour J.) Metz on       2026-09-12     ->       2026-11-13    )
-  34: #  366 docprep doesn't return a usable rc, and setup can't download Liberation Fonts
+  35: #  366 docprep doesn't return a usable rc, and setup can't download Liberation Fonts
              (entered by Josep Maria Blasco on       2026-08-12     ->       2026-08-14    )
-  35: #  365 setSecurityManager method missing protected information
+  36: #  365 setSecurityManager method missing protected information
              (entered by Rony G. Flatscher on       2026-07-14     ->       2026-07-14    )
-  36: #  364 "Chapter 13. The Security Manager": method descriptions mix up .true and .false return values
+  37: #  364 "Chapter 13. The Security Manager": method descriptions mix up .true and .false return values
              (entered by Rony G. Flatscher on       2026-07-12     ->       2026-07-12    )
-  37: #  363 The version of ooDialog distributed in ooRexx 5.2.0 is ooDialog 4.2.3.
+  38: #  363 The version of ooDialog distributed in ooRexx 5.2.0 is ooDialog 4.2.3.
              (entered by m-stgt on       2026-05-08     ->       2026-11-13    )
-  38: #  362 Slight omission in build instructions
+  39: #  362 Slight omission in build instructions
              (entered by Graham Norris on       2026-04-22     ->       2026-11-13    )
-  39: #  359 Rexxref 1.10.2. Whitespace wrong
+  40: #  359 Rexxref 1.10.2. Whitespace wrong
              (entered by Josep Maria Blasco on       2026-03-26     ->       2026-11-12    )
-  40: #  358 rexxref DATE docs wrong for D as input format
+  41: #  358 rexxref DATE docs wrong for D as input format
              (entered by Josep Maria Blasco on       2026-03-24     ->       2026-11-12    )
-  41: #  357 .Message reply() and replyWith() don't mention the return value.
+  42: #  357 .Message reply() and replyWith() don't mention the return value.
              (entered by Rick McGuire on       2026-02-06     ->       2026-11-12    )
-  42: #  344 Add information to TraceObject's "5.4.25.3. *NEW* collector=" documentation
+  43: #  344 Add information to TraceObject's "5.4.25.3. *NEW* collector=" documentation
              (entered by Rony G. Flatscher on       2025-05-19     ->       2026-11-13    )
-  43: #  327 Text of error 25.11 is wrong
+  44: #  327 Text of error 25.11 is wrong
              (entered by Josep Maria Blasco on       2024-08-18     ->       2026-11-13    )
-  44: #  276 Readme updates
+  45: #  276 Readme updates
              (entered by Gil Barmwater on       2020-07-13     ->       2026-11-13    )
-  45: #  174 ::REQUIRES circularity nonobvious failure
+  46: #  174 ::REQUIRES circularity nonobvious failure
              (entered by Geoff Stevens on       2010-12-22     ->       2026-11-13    )
 
 
