@@ -477,7 +477,7 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
     {
         while (len > 0)
         {
-            int blockRead = readBlock(buf + bytesRead, (unsigned int)len);
+            int blockRead = readBlock(buf, (unsigned int)len);
             if (blockRead <= 0)
             {
                 // not get anything?
@@ -493,7 +493,9 @@ bool SysFile::read(char *buf, size_t len, size_t &bytesRead)
                     return false;
                 }
             }
-            // update the length
+            // update the positions (buf is already past the ungetchar, if
+            // there was one)
+            buf += blockRead;
             len -= blockRead;
             bytesRead += blockRead;
         }
