@@ -53,6 +53,9 @@
 // Ctrl+C; see SysFile::readBlock()
 static HANDLE consoleInterruptEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
 
+// the most that we ask a pipe for in one read; see SysFile::readBlock()
+static const unsigned int MAX_PIPE_READ = 65536;
+
 /**
  * Called by the console's control handler after it has posted the HALT of a
  * Ctrl+C, to wake up a console read that is waiting for it.
@@ -63,7 +66,7 @@ void SysFile::consoleInterrupted()
 }
 
 /**
- * _read(), with one addition for the console.
+ * _read(), with one addition for the console and two for pipes.
  *
  * A console read ended by Ctrl+C returns no data, as Ctrl+Z does, and nothing
  * in what it returns tells the two apart.  Windows runs the console's control
@@ -74,6 +77,14 @@ void SysFile::consoleInterrupted()
  * waits a little for the handler.  For a Ctrl+Z, that is the whole wait, once
  * per end of input.
  *
+ * A pipe can send messages.  If it was opened by the name of a machine
+ * (\\machine\pipe\name, also for this machine), a read that takes only a part
+ * of a message fills the buffer, and then fails with ERROR_MORE_DATA: that is
+ * no error for us, and the next read gives what follows.  And on such a pipe,
+ * of messages or not, a read of more than 64K may not return while the other
+ * end has the pipe open, or may lose data, so we ask for 64K at most (our
+ * callers read again if they need more).
+ *
  * @param data   Where to read.
  * @param length The most bytes to read.
  *
@@ -83,7 +94,17 @@ int SysFile::readBlock(void *data, unsigned int length)
 {
     if (!isTTY || consoleInterruptEvent == NULL)
     {
-        return _read(fileHandle, data, length);
+        // a pipe, but not a device
+        if (transient && !device && length > MAX_PIPE_READ)
+        {
+            length = MAX_PIPE_READ;
+        }
+        int result = _read(fileHandle, data, length);
+        if (result == -1 && _doserrno == ERROR_MORE_DATA)
+        {
+            return (int)length;
+        }
+        return result;
     }
     // a Ctrl+C from before this read does not count
     ResetEvent(consoleInterruptEvent);
