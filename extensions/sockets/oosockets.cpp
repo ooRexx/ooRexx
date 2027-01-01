@@ -8817,9 +8817,19 @@ static int schFill(Sock *s, Sch *c, int &err)
 }
 
 // What a step came to: done (status in the outcome), or wait to read or write.
-// SCH_FETCH: the client's handshake waits for something to be fetched (see
-// "Online checking and missing intermediates").
-enum SchWant { SCH_DONE, SCH_READ, SCH_WRITE, SCH_FETCH };
+// SCH_BOTH: a read that has found nothing yet, with something of ours still to
+// go out. SCH_FETCH: the client's handshake waits for something to be fetched
+// (see "Online checking and missing intermediates").
+enum SchWant { SCH_DONE, SCH_READ, SCH_WRITE, SCH_BOTH, SCH_FETCH };
+
+static short schEvents(SchWant want)
+{
+    return want == SCH_READ ? POLLIN : want == SCH_BOTH ? (POLLIN | POLLOUT) : POLLOUT;
+}
+
+// Above this, a read waits until what we have to send has gone: a peer that
+// asks for answers (key updates) and does not read them cannot fill our memory.
+static const size_t SCH_OUT_MAX = 256 * 1024;
 
 struct SchOutcome
 {
@@ -9329,16 +9339,21 @@ static SchWant schRecv(Sock *s, Sch *c, size_t max, std::string &got, SchOutcome
             o.status = TLS_EOF;
             return SCH_DONE;
         }
+        // What is still to go out: an answer after the handshake or, when
+        // another activity writes, its last record. If the socket does not
+        // take it, we read all the same: the peer may be waiting for that
+        // before it reads, and with both ends so, neither would go on.
         int err = 0;
-        int f = schFlush(s, c, err);         // an answer after the handshake, say
+        int f = schFlush(s, c, err);
         if (f < 0)
         {
             return schSocketError(o, err);
         }
-        if (f == 0)
+        if (f == 0 && c->out.size() > SCH_OUT_MAX)
         {
             return SCH_WRITE;
         }
+        short flushWants = f == 0 ? wireWait(s, POLLOUT) : 0;
         if (!c->in.empty() && !c->needMore)
         {
             if (c->postHandshake)
@@ -9414,7 +9429,15 @@ static SchWant schRecv(Sock *s, Sch *c, size_t max, std::string &got, SchOutcome
         int r = schFill(s, c, err);
         if (r == 0)
         {
-            return SCH_READ;
+            if (f == 1)
+            {
+                return SCH_READ;
+            }
+            if (s->outer != nullptr)
+            {
+                s->wireWants = (short)(wireWait(s, POLLIN) | flushWants);
+            }
+            return SCH_BOTH;
         }
         if (r < 0)
         {
@@ -9507,7 +9530,7 @@ static SchOutcome schRun(Sock *s, bool hasDeadline, Clock::time_point deadline, 
             {
                 s->schEnd = std::make_shared<SchOutcome>(out);   // see handshakeEnd
             }
-            wants = wireWait(s, want == SCH_READ ? POLLIN : POLLOUT);
+            wants = wireWait(s, schEvents(want));
         }
         if (want == SCH_FETCH)
         {
@@ -13241,9 +13264,9 @@ static long outerStep(Sock *s, Sock *o, int &err, Call call)
 // What a step of outer's Schannel came to, when it moved no bytes.
 static long outerSchannel(Sock *s, SchWant want, const SchOutcome &out, int &err)
 {
-    if (want == SCH_READ || want == SCH_WRITE)
+    if (want == SCH_READ || want == SCH_WRITE || want == SCH_BOTH)
     {
-        s->wireWants = want == SCH_READ ? POLLIN : POLLOUT;
+        s->wireWants = schEvents(want);
         err = wouldBlockError();
         return -1;
     }
