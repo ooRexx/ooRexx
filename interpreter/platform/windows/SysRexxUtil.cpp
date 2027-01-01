@@ -1255,7 +1255,10 @@ RexxRoutine1(RexxStringObject, SysGetErrorText, int32_t, errnum)
 {
     char *errmsg;
 
-    if (FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, errnum, 0, (LPSTR)&errmsg, 64, NULL) == 0)
+    // some texts have placeholders (%1): there are no values for them here, and
+    // without FORMAT_MESSAGE_IGNORE_INSERTS FormatMessage fails for such a text
+    if (FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                      NULL, errnum, 0, (LPSTR)&errmsg, 64, NULL) == 0)
     {
         return context->NullString();
     }
