@@ -96,7 +96,7 @@ QualifiedFunction::QualifiedFunction(RexxString *n, RexxString *f, size_t argCou
     // check the stack space every so often (bug #1247)
     ExpressionDepthBuilder builder;
     builder.add(arguments, argumentCount);
-    depth = builder.result();
+    builder.setDepth(this);
 }
 
 
@@ -160,7 +160,7 @@ RexxObject *QualifiedFunction::evaluate(RexxActivation *context, ExpressionStack
 
     // a deep expression would run out of stack here, as the arguments are
     // evaluated recursively (bug #1247): check every so often
-    depth.check(context);
+    ExpressionDepth::check(this, context);
 
     // evaluate the arguments first
     RexxInstruction::evaluateArguments(context, stack, arguments, argumentCount);

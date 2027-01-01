@@ -57,20 +57,27 @@ class RexxActivation;
  * are never more than CheckInterval terms between two checks, and the
  * expressions most programs use (less than CheckInterval deep) never check.
  *
- * No constructor: the terms are restored from images and compiled programs
- * without running their constructors (RESTORETYPE), so they set this
- * themselves, with an ExpressionDepthBuilder.
+ * The depth and the result are kept in the object header of the term, not
+ * in a field of its class: a new field would change the form of the programs
+ * compiled by RexxC, which older and newer releases can run (bug #2376).
+ * The terms of a program compiled by a release without them never check.
  */
-struct ExpressionDepth
+class ExpressionDepth
 {
+ public:
     // how many levels of terms may be evaluated without a check: a few
     // dozen evaluate() frames fit easily in the error recovery margin
     static const uint32_t CheckInterval = 32;
+    // the deepest that the header can tell: deeper terms always check
+    static const uint32_t MaxDepth = 65535;
 
-    uint32_t depth;                     // 1 + the depth of the deepest subterm
-    bool     checkStack;                // check the stack before the subterms
-
-    inline void check(RexxActivation *context) { if (checkStack) checkStackSpace(context); }
+    static inline void check(RexxInternalObject *term, RexxActivation *context)
+    {
+        if (term->isTermStackChecked())
+        {
+            checkStackSpace(context);
+        }
+    }
 
     static void checkStackSpace(RexxActivation *context);
     static uint32_t of(RexxInternalObject *term);
@@ -105,13 +112,18 @@ class ExpressionDepthBuilder
         }
     }
 
-    inline ExpressionDepth result()
+    // remember the result in the term
+    inline void setDepth(RexxInternalObject *term)
     {
-        ExpressionDepth r;
-        r.depth = deepest + 1;
-        r.checkStack = shallowest != 0 &&
-            r.depth / ExpressionDepth::CheckInterval > shallowest / ExpressionDepth::CheckInterval;
-        return r;
+        uint32_t depth = deepest + 1;
+        bool checkStack = shallowest != 0 &&
+            depth / ExpressionDepth::CheckInterval > shallowest / ExpressionDepth::CheckInterval;
+        if (depth >= ExpressionDepth::MaxDepth)
+        {
+            depth = ExpressionDepth::MaxDepth;
+            checkStack = true;
+        }
+        term->setTermDepth((uint16_t)depth, checkStack);
     }
 
  private:

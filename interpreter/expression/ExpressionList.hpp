@@ -67,11 +67,8 @@ class RexxExpressionList : public RexxInternalObject
 
     RexxObject *evaluate(RexxActivation*, ExpressionStack *) override;
 
-    inline uint32_t expressionDepth() { return depth.depth; }
-
 protected:
 
-    ExpressionDepth depth;        // how deep this term is, for stack checks
     size_t  expressionCount;      // the number of expressions in our list
     RexxInternalObject *expressions[1];   // the list of epxressions to validate
 };

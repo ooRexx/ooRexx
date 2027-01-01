@@ -100,7 +100,7 @@ RexxExpressionMessage::RexxExpressionMessage(RexxInternalObject *_target, RexxSt
     builder.add(target);
     builder.add(super);
     builder.add(arguments, argumentCount);
-    depth = builder.result();
+    builder.setDepth(this);
 }
 
 
@@ -164,7 +164,7 @@ RexxObject *RexxExpressionMessage::evaluate(RexxActivation *context, ExpressionS
 {
     // a deep expression would run out of stack here, as the terms are
     // evaluated recursively (bug #1247): check every so often
-    depth.check(context);
+    ExpressionDepth::check(this, context);
     // evaluate the target object
     RexxObject *_target = target->evaluate(context, stack);
     RexxClass *_super = OREF_NULL;

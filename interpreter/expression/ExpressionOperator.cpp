@@ -130,7 +130,7 @@ RexxExpressionOperator::RexxExpressionOperator(TokenSubclass op, RexxInternalObj
     ExpressionDepthBuilder builder;
     builder.add(left);
     builder.add(right);
-    depth = builder.result();
+    builder.setDepth(this);
 }
 
 /**
@@ -186,7 +186,7 @@ RexxObject *RexxBinaryOperator::evaluate(RexxActivation *context, ExpressionStac
 {
     // a deep expression would run out of stack here, as the terms are
     // evaluated recursively (bug #1247): check every so often
-    depth.check(context);
+    ExpressionDepth::check(this, context);
     // evaluate both expression terms
     RexxObject *left = left_term->evaluate(context, stack);
     RexxObject *right = right_term->evaluate(context, stack);
@@ -212,7 +212,7 @@ RexxObject *RexxBinaryOperator::evaluate(RexxActivation *context, ExpressionStac
 RexxObject *RexxUnaryOperator::evaluate(RexxActivation *context, ExpressionStack *stack )
 {
     // a long chain of prefix operators is deep too (bug #1247)
-    depth.check(context);
+    ExpressionDepth::check(this, context);
     // we only have a single term to evaluate
     RexxObject *term = left_term->evaluate(context, stack);
     // and forward to the operator type

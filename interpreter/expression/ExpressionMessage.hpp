@@ -68,7 +68,6 @@ class RexxExpressionMessage : public RexxVariableBase
 
     void makeAssignment(LanguageParser *parser);
     bool isDoubleTilde() { return doubleTilde; }
-    inline uint32_t expressionDepth() { return depth.depth; }
 
  protected:
 
@@ -76,7 +75,6 @@ class RexxExpressionMessage : public RexxVariableBase
     RexxString *messageName;             // the message name
     RexxInternalObject *super;           // super class target
     bool   doubleTilde;                  // this is the double tilde form
-    ExpressionDepth depth;               // how deep this term is, for stack checks
     size_t argumentCount;                // number of message arguments
     RexxInternalObject *arguments[1];    // list of argument subexpressions
 };

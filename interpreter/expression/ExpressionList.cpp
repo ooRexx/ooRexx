@@ -79,7 +79,7 @@ RexxExpressionList::RexxExpressionList(size_t count, QueueClass *list)
     // so that evaluate() can check the stack space every so often (bug #1247)
     ExpressionDepthBuilder builder;
     builder.add(expressions, expressionCount);
-    depth = builder.result();
+    builder.setDepth(this);
 }
 
 
@@ -132,7 +132,7 @@ RexxObject *RexxExpressionList::evaluate(RexxActivation *context, ExpressionStac
 
     // a deep expression would run out of stack here, as the expressions are
     // evaluated recursively (bug #1247): check every so often
-    depth.check(context);
+    ExpressionDepth::check(this, context);
 
     // save the top of the stack for popping values off later.
     size_t stacktop = stack->location();
