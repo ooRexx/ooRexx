@@ -1730,6 +1730,13 @@ void Activity::reraiseException(DirectoryClass *exobj)
     // frame traps it, and a collection in between would take it
     conditionobj = exobj;
     RexxActivation *activation = getCurrentRexxFrame();
+    // called through the API (CallRoutine, for example), with no Rexx code
+    // on the new activation stack?  Then it is the Rexx code that called
+    // the native code, as it is when the native code sends a message
+    if (activation == OREF_NULL)
+    {
+        activation = getCallerRexxFrame();
+    }
     // have a target activation?  Replace the
     // package information from the original with the current.
     if (activation != OREF_NULL)
@@ -2285,6 +2292,32 @@ void Activity::createNewActivationStack()
     new_activation->setStackFrameDepth(stackFrameDepth);
     // update the frame information.
     updateFrameMarkers();
+}
+
+
+/**
+ * Get the Rexx activation that the current activation stack was
+ * called from.  Code called through the API runs on a new stack,
+ * and the code on it cannot see the activations below its base.
+ *
+ * @return The closest Rexx activation below the base of the current
+ *         stack, or OREF_NULL if there is none.
+ */
+RexxActivation *Activity::getCallerRexxFrame()
+{
+    for (size_t i = 0; i + 1 < stackFrameDepth; i++)
+    {
+        // the entry below a stack base is the top of the previous stack
+        if (((ActivationBase *)activations->peek(i))->isStackBase())
+        {
+            RexxActivation *caller = ((ActivationBase *)activations->peek(i + 1))->findRexxContext();
+            if (caller != OREF_NULL)
+            {
+                return caller;
+            }
+        }
+    }
+    return OREF_NULL;
 }
 
 

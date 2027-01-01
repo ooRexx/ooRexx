@@ -334,6 +334,7 @@ class Activity : public RexxInternalObject
            void        waitForKernel(bool newActivity);
 
     inline RexxActivation *getCurrentRexxFrame() {return currentRexxFrame;}
+    RexxActivation *getCallerRexxFrame();
     inline void setCallbackParent(RexxActivation *a) {callbackParent = a;}
     inline ActivationBase *getTopStackFrame() { return topStackFrame; }
 
