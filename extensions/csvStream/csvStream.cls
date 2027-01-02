@@ -370,6 +370,8 @@ self~CSVStreamOpen? = .false    /* let uninit know it does not need to close */
 
 if self~fileHasHeaders
 then do                                               /* maintain headers    */
+   blip       = self~qualifier
+   blipBlip   = self~qualifier~copies(2)
    headerText = ''                                    /* prepare header line */
    do i = 1 to self~headers~last
       if   self~headers~field(i) = .nil
@@ -378,7 +380,7 @@ then do                                               /* maintain headers    */
       else headertext = headerText                                          ||,
                         self~delimiter                                      ||,
                         self~qualifier                                      ||,
-                        self~headers~field(i)~name                          ||,
+                        changeStr(blip,self~headers~field(i)~name,blipBlip) ||,
                         self~qualifier
    end /* DO */
    parse var headerText . 2 headerText
