@@ -117,6 +117,8 @@
 /*                  that nobody filled (what remained of NetRexxOptions)      */
 /* 20261229         A syntax error carries the package, parsed up to the      */
 /*                  error, for Highlighter~fragment                           */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -305,7 +307,7 @@
   Do
     package = .Rexx.Package~new(name, source)
     Call Rexx.Package package
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     error = co~additional
     error~in( name )~withSource( source )~setPackage( package )~throw
   End

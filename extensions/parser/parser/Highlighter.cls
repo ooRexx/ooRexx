@@ -110,6 +110,8 @@
 /*                  #2203)                                                    */
 /* 20261229         New method FRAGMENT: a line that is not a program by      */
 /*                  itself, in a context, or as far as the parser goes        */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -280,7 +282,7 @@ Return
 
   Do
     package = .Rexx.Parser~new(name, program, parserOptions)~package
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     error = co~additional
     If \partial Then error~throw
     package = error~package

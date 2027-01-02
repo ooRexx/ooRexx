@@ -51,6 +51,8 @@
 /*                  bad style patch) are a Rexx.Parser.DocumentError, thrown  */
 /*                  as USER REXX.PARSER.DOCUMENTERROR, and no longer a        */
 /*                  SYNTAX 88.900                                             */
+/* 20270102         The condition is USER ParserDocumentError, not USER       */
+/*                  REXX.PARSER.DOCUMENTERROR (bug #2377)                     */
 /*                                                                            */
 /******************************************************************************/
 
@@ -60,7 +62,7 @@
 /*   Not an error in a program (that is a Rexx.Parser.Error), but in the      */
 /*   document that holds it: a code block with no end, an option that does   */
 /*   not exist, a style patch that cannot be read. It is thrown (~throw) as   */
-/*   the USER condition REXX.PARSER.DOCUMENTERROR, with itself as the         */
+/*   the USER condition ParserDocumentError, with itself as the               */
 /*   ADDITIONAL of the condition and its description as the DESCRIPTION.      */
 /*   ReportDocumentError (ErrorHandler.cls) displays it.                      */
 /*                                                                            */
@@ -121,8 +123,8 @@
   If line \== "" Then line += offset
   Return self
 
--- Throw the error: USER REXX.PARSER.DOCUMENTERROR, with this object as
+-- Throw the error: USER ParserDocumentError, with this object as
 -- ADDITIONAL
 ::Method throw
-  Throw User Rexx.Parser.DocumentError Description (self~description) -
+  Throw User ParserDocumentError Description (self~description) -
     Additional (self)

@@ -83,6 +83,8 @@
 /*                  Language Association, as the rest of ooRexx (RFE #878)    */
 /* 20261121         Renamed from rxcheck.rex (RFE #878: rexxtry, rexxcps...)  */
 /* 20261121         A #! line, as the other utilities                         */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -235,7 +237,7 @@ Code:
       When found == 1 Then Say "No errors found, 1 warning."
       Otherwise            Say "No errors found," found "warnings."
     End
-  Catch co = User Rexx.Parser.Error -- An error in FILE, found by the parser
+  Catch co = User ParserError -- An error in FILE, found by the parser
     Exit ErrorHandler( fullPath, source, co, itrace )
   Catch co = Syntax        -- Anything else is an error of this program
    .Error~Say( "Error" co~code "in" co~program", line" co~position":" )

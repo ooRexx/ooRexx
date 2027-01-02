@@ -129,6 +129,8 @@
 /*                  users' programs, not for what ships with ooRexx           */
 /* 20261229         Rexx.Parser.Error~package: the package, parsed up to the  */
 /*                  error (for Highlighter~fragment)                          */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -565,7 +567,7 @@ Return
 /* Generate syntax errors                                                     */
 /*   When we detect a syntax error in the program being parsed, we build a    */
 /*   Rexx.Parser.Error (see below) and throw it as the USER condition         */
-/*   REXX.PARSER.ERROR (THROW, RFE #31), with the error object as its         */
+/*   ParserError (THROW, RFE #31), with the error object as its               */
 /*   ADDITIONAL. A SYNTAX condition is always an error of the parser itself,  */
 /*   or of its caller.                                                        */
 /*                                                                            */
@@ -677,7 +679,7 @@ Return
 /* Rexx.Parser.Error -- a syntax error in the program being parsed            */
 /*                                                                            */
 /*   It is created by Syntax and SyntaxWithHint, and thrown (~throw) as the   */
-/*   USER condition REXX.PARSER.ERROR, with itself as the ADDITIONAL of the   */
+/*   USER condition ParserError, with itself as the ADDITIONAL of the         */
 /*   condition and its description as the DESCRIPTION. On its way up, the     */
 /*   parser (~withSource, ~in) and whoever knows more (the Highlighter, the   */
 /*   fenced code blocks: ~in) complete it and throw it again.                 */
@@ -800,9 +802,9 @@ Return
   Use Strict Arg package
   Return self
 
--- Throw the error: USER REXX.PARSER.ERROR, with this object as ADDITIONAL
+-- Throw the error: USER ParserError, with this object as ADDITIONAL
 ::Method throw
-  Throw User Rexx.Parser.Error Description (self~description) -
+  Throw User ParserError Description (self~description) -
     Additional (self)
 
 /******************************************************************************/

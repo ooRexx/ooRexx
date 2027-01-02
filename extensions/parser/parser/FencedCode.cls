@@ -148,6 +148,8 @@
 /*                  coloured as far as the parser goes, and said on .Error,   */
 /*                  or in the array of the option MENTIONWARNINGS (asked for  */
 /*                  by Rony)                                                  */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -1310,7 +1312,7 @@ MissingEndMarker:
     Do
       highlighter = .Highlighter~new( "<{.rexx} fragment>", source, fragOptions. )
       Return FragmentChip( style, highlighter~fragment( context[1], context[2] ) )
-    Catch User Rexx.Parser.Error
+    Catch User ParserError
       Nop                                -- Not this one
     End
   End
@@ -1480,7 +1482,7 @@ Return
     End
 
     Return FragmentChip( style, html )
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     -- The fragment did not parse: the same chip as below, with the error's
     -- two texts (the generic one and the specific one)
     error = co~additional
@@ -2545,7 +2547,7 @@ BadOptions:
     End
 
     Return highligthter~parse( patches )
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     -- A syntax error in the block: it is in the document, at the line of the
     -- document (the block's own source, given with {source=...}, is a file
     -- of its own)

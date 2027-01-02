@@ -66,6 +66,9 @@
 /* 20261126    1.0  A mistake in the document is a Rexx.Parser.DocumentError  */
 /*                  (USER REXX.PARSER.DOCUMENTERROR), reported by             */
 /*                  ReportDocumentError; IsAParseError is gone                */
+/* 20270102         The conditions are USER ParserError and USER              */
+/*                  ParserDocumentError, not REXX.PARSER.ERROR and            */
+/*                  REXX.PARSER.DOCUMENTERROR (bug #2377)                     */
 /*                                                                            */
 /******************************************************************************/
 
@@ -75,10 +78,10 @@
 
   Do
     Call Main
-  Catch co = User Rexx.Parser.Error -- An error in FILE, found by the parser
+  Catch co = User ParserError -- An error in FILE, found by the parser
     Call ReportParseError co~additional, options.itrace == 1
     Exit - co~additional~major
-  Catch co = User Rexx.Parser.DocumentError -- A mistake in the document
+  Catch co = User ParserDocumentError -- A mistake in the document
     Call ReportDocumentError co~additional, options.itrace == 1
     Exit -88
   Catch co = Syntax                         -- An error of this program
