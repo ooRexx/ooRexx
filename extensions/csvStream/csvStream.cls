@@ -341,7 +341,7 @@ do i = 1 to data~last
                 self~delimiter                                              ||,
                 self~qualifier                                              ||,
                 data[i]~substr(2,data[i]~length-2)~changeStr(blip,blipBlip) ||,
-                self~delimiter
+                self~qualifier
          if   self~fileHasHeaders
          then self~Headers~field(i)~literal = .true
       end /* Do */
