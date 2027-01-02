@@ -1,6 +1,6 @@
 			Readme_ooRexx5.txt
 
-Copyright (c) 2005-2026, Rexx Language Association. All rights reserved.
+Copyright (c) 2005-2027, Rexx Language Association. All rights reserved.
 Portions Copyright (c) 2004, IBM Corporation. All rights reserved.
 
 ===================================================================

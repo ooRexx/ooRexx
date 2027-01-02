@@ -1732,7 +1732,7 @@ if (WIN32)
    set (OOD_MOD_LVL 0)
    set (OOD_BLD_LVL 14022)
    set (OOD_VER_STR "4.3.0.14022")
-   set (OOD_COPY_YEAR "2005-2026")
+   set (OOD_COPY_YEAR "2005-2027")
 
    #################### ooshapes.dll ################
    # Sources for ooshapes.dll
