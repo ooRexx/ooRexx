@@ -142,6 +142,8 @@
 /*                  again at rx1 (ResetBlockIDs), and do not depend on what   */
 /*                  the process built before (bug found by RexxHTTP, under    */
 /*                  mod_orx)                                                  */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -1304,7 +1306,7 @@ MissingEndMarker:
     -- their own rx-* classes.
     Return '<span class="highlight-rexx-'style'"><code class="rexx">' -
            || html || '</code></span>'
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     -- The fragment did not parse: the same chip as below, with the error's
     -- two texts (the generic one and the specific one)
     error = co~additional
@@ -2369,7 +2371,7 @@ BadOptions:
     End
 
     Return highligthter~parse( patches )
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     -- A syntax error in the block: it is in the document, at the line of the
     -- document (the block's own source, given with {source=...}, is a file
     -- of its own)

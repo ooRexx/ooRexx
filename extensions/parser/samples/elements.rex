@@ -74,6 +74,8 @@
 /*                  uses it (RFE #878: modules/ need not be installed)        */
 /* 20261121         Common Public License 1.0, and copyright also of the Rexx */
 /*                  Language Association, as the rest of ooRexx (RFE #878)    */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -83,7 +85,7 @@
 
   Do
     Call Main
-  Catch co = User Rexx.Parser.Error -- An error in FILE, found by the parser
+  Catch co = User ParserError -- An error in FILE, found by the parser
     Exit ErrorHandler( fullPath, source, co, itrace )
   Catch co = Syntax        -- Anything else is an error of this program
    .Error~Say( "Error" co~code "in" co~program", line" co~position":" )

@@ -99,6 +99,8 @@
 /*                  a traceback                                               */
 /* 20261204         A bad patch is SYNTAX 88.934, and the line says its       */
 /*                  message (bug #2203)                                       */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -108,7 +110,7 @@
 
   Do
     Call Main
-  Catch co = User Rexx.Parser.Error -- An error in FILE, found by the parser
+  Catch co = User ParserError -- An error in FILE, found by the parser
     Call ReportParseError co~additional, options.itrace == 1
     Exit - co~additional~major
   Catch co = Syntax                 -- An error of this program

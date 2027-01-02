@@ -115,6 +115,8 @@
 /*                  (set... methods)                                          */
 /* 20261126    1.0  Version 1.0. Rexx.Package~options is gone: an empty set   */
 /*                  that nobody filled (what remained of NetRexxOptions)      */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -301,7 +303,7 @@
   Do
     package = .Rexx.Package~new(name, source)
     Call Rexx.Package package
-  Catch co = User Rexx.Parser.Error
+  Catch co = User ParserError
     co~additional~in( name )~withSource( source )~throw
   End
 

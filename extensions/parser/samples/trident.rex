@@ -72,6 +72,8 @@
 /*                  Language Association, as the rest of ooRexx (RFE #878)    */
 /* 20261123         Moved from bin/ to the samples (RFE #878); requires       */
 /*                  parser/modules/identity.cls, and not print.cls            */
+/* 20270102         The condition is USER ParserError, not USER               */
+/*                  REXX.PARSER.ERROR (bug #2377)                             */
 /*                                                                            */
 /******************************************************************************/
 
@@ -81,7 +83,7 @@
 
   Do
     Call Main
-  Catch co = User Rexx.Parser.Error -- An error in FILE, found by the parser
+  Catch co = User ParserError -- An error in FILE, found by the parser
     Exit ErrorHandler( fullpath, source, co, itrace )
   Catch co = Syntax        -- Anything else is an error of this program
    .Error~Say( "Error" co~code "in" co~program", line" co~position":" )

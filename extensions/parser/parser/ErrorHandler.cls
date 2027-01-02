@@ -72,6 +72,9 @@
 /* 20261126    1.0  The mistakes in a document are a Rexx.Parser.             */
 /*                  DocumentError, thrown as USER REXX.PARSER.DOCUMENTERROR:  */
 /*                  new ReportDocumentError; IsAParseError is gone            */
+/* 20270102         The conditions are USER ParserError and USER              */
+/*                  ParserDocumentError, not REXX.PARSER.ERROR and            */
+/*                  REXX.PARSER.DOCUMENTERROR (bug #2377)                     */
 /*                                                                            */
 /******************************************************************************/
 
@@ -81,7 +84,7 @@
 /* ErrorHandler(name, source, co, itrace) -- Standard error handler           */
 /*                                                                            */
 /* For use by standalone utilities (rexxcheck, highlight...), in a CATCH      */
-/* clause of the condition USER REXX.PARSER.ERROR: co is its condition        */
+/* clause of the condition USER ParserError: co is its condition              */
 /* object, and its ADDITIONAL the Rexx.Parser.Error. Displays the error as    */
 /* ooRexx does, with "name" as the program's name (unless it is ""), and      */
 /* exits with -major, following the ooRexx convention.                        */
@@ -128,7 +131,7 @@
 /* ReportDocumentError(error, itrace) -- Report a Rexx.Parser.DocumentError   */
 /*                                                                            */
 /* For the utilities and the RexxPub pipelines, in a CATCH clause of the      */
-/* condition USER REXX.PARSER.DOCUMENTERROR: a mistake in a document (a bad   */
+/* condition USER ParserDocumentError: a mistake in a document (a bad         */
 /* option, a block with no end), not a bug. Displays the error on .Error,     */
 /* "file:line: message" and the line in error, without a traceback (Rony,     */
 /* 18/10/2026), and, if itrace, the stack frames where it was found.          */
