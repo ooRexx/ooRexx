@@ -117,7 +117,9 @@ class MemoryObject : public RexxInternalObject
     ArrayClass *newObjects(size_t size, size_t count, size_t objectType);
     void        reSize(RexxInternalObject *, size_t);
     void        checkUninit();
-    void        runUninits();
+    void        runUninits(bool all = false);
+    bool        nextUninitObject(ProtectedObject &target);
+    bool        waitForUninits(bool all);
     void        removeUninitObject(RexxInternalObject *obj);
     void        addUninitObject(RexxInternalObject *obj);
     inline void checkUninitQueue() { if (pendingUninits > 0) runUninits(); }
@@ -289,8 +291,13 @@ private:
 
     MapTable         *old2new;           // the table for tracking old2new references.
     IdentityTable    *uninitTable;       // the table of objects with uninit methods
-    size_t            pendingUninits;    // count of objects in the uninit queue
-    bool              processingUninits; // this is set when we are processing the uninit table
+    ArrayClass       *uninitQueue;       // objects taken from the uninit table, whose uninit methods are to be run
+    size_t            uninitQueueNext;   // the position in uninitQueue of the next one to run
+    size_t            pendingUninits;    // count of objects ready for uninit, in the table or in the queue
+    size_t            completedUninits;  // count of uninit methods run so far, to see if there is any progress
+    size_t            stalledUninits;    // completedUninits when a wait last saw no progress
+    bool              processingUninits; // this is set when an activity is running uninit methods
+    bool              runAllUninits;     // the activity that is running them must not stop until all have run
     WeakReference    *weakReferenceList; // list of active weak references
     std::vector<MemorySegment *> segments;  // A tracker for all allocated memory segments
 

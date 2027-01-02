@@ -79,6 +79,7 @@
 #include "MutexSemaphore.hpp"
 #include "SysFile.hpp"
 #include "SysProcess.hpp"
+#include "SysThread.hpp"
 #include <stdio.h>
 #include <stdarg.h>
 
@@ -86,6 +87,16 @@
 // associated primitive behaviour
 // (already restored by memory_init)
 #define RESTORE_CLASS(name, className) The##name##Class = (className *)RexxBehaviour::getPrimitiveBehaviour(T_##name)->restoreClass();
+
+// How long an activity runs the uninit methods of other activities' objects, or
+// waits for the one that is running them, before it goes on with its own work
+// (milliseconds).
+static const uint64_t UninitTimeSlice = 20;
+
+// With more objects than this waiting for their uninit methods, an activity that
+// finds another one running them waits for it, so that objects are not made
+// faster than their uninit methods run.
+static const size_t UninitBacklogLimit = 1000;
 
 // NOTE:  There is just a single memory object in global storage.  We'll define
 // memobj to be the direct address of this memory object.
@@ -195,8 +206,15 @@ void MemoryObject::initialize(bool restoringImage, const char *imageTarget)
     // and our global references table
     globalReferences = new MapTable(Memory::DefaultGlobalReferenceSize);
 
+    // no uninit methods waiting to be run yet
+    uninitQueue = OREF_NULL;
+    uninitQueueNext = 1;
+
     // this is our size of uninit objects awaiting processing.
     pendingUninits = 0;
+    completedUninits = 0;
+    stalledUninits = SIZE_MAX;
+    runAllUninits = false;
 
     // is this image creation?  This will build and save the image, then
     // terminate
@@ -315,7 +333,8 @@ void MemoryObject::collectAndUninit(bool clearStack)
         clearSaveStack();
     }
     collect();
-    runUninits();
+    // all of them, however long it takes
+    runUninits(true);
 }
 
 
@@ -332,75 +351,192 @@ void MemoryObject::lastChanceUninit()
     // we're about to start releasing libraries, so it is critical
     // we don't run any more uninits after this
     uninitTable->empty();
+    // (if another activity is still running them, it goes on with the queue)
+    if (!processingUninits)
+    {
+        uninitQueue = OREF_NULL;
+        pendingUninits = 0;
+    }
 }
 
 
 /**
- * Run any pending uninit methods for this activity.
+ * Run pending uninit methods on this activity.
+ *
+ * The objects may belong to any activity, and there may be thousands of them, so
+ * an activity that just comes by only does this for a time slice, and leaves the
+ * rest to the next one.
+ *
+ * @param all    Run all of them, without a time limit.
  */
-void  MemoryObject::runUninits()
+void MemoryObject::runUninits(bool all)
 {
-    // if we're already processing this, don't try to do this
-    // recursively.
+    // get the current activity for running the uninits
+    Activity *activity = ActivityManager::currentActivity;
+
+    // only one activity at a time runs uninit methods, and never recursively.
     if (processingUninits)
     {
-        return;
+        if (activity->isRunningUninits() || !waitForUninits(all))
+        {
+            return;
+        }
     }
 
     // ok, turn on the interlock
     processingUninits = true;
+    runAllUninits = all;
     verboseMessage("Starting to process pending uninit methods\n");
 
-    // get the current activity for running the uninits
-    Activity *activity = ActivityManager::currentActivity;
-
-    // The uninit methods must not run while we are iterating the uninit table:
-    // an uninit method may give up the kernel lock (a native method always does,
-    // Rexx code does when it yields), and another thread may then add objects
-    // to the table, which can expand it and replace its contents under the
-    // iterator.  So we first move the objects that are ready into an array, and
-    // run their uninit methods once the iteration is complete.
-    Protected<ArrayClass> ready = new_array();
-
-    // scan the uninit table looking for objects that are elegable for collection.
-    for (HashContents::TableIterator iterator = uninitTable->iterator(); iterator.isAvailable();)
-    {
-        RexxInternalObject *uninitObject = iterator.value();
-
-        // was this object already marked for running the uninit?
-        if (uninitObject != OREF_NULL && uninitObject->isReadyForUninit())
-        {
-            // add it to the ready array BEFORE removing it from the table: the
-            // append may expand the array and trigger a garbage collection, and
-            // an object that is in neither place would be swept.  The ready
-            // array keeps it alive until its uninit method has run.
-            ready->append(uninitObject);
-            // now remove this item and advance the iterator.
-            iterator.removeAndAdvance();
-            // remove the pending item count
-            pendingUninits--;
-        }
-        // not processing that item, so just step the iterator
-        else
-        {
-            iterator.next();
-        }
-    }
+    uint64_t started = SysThread::getMillisecondTicks();
 
     // now run the uninit methods, with appropriate error trapping
-    size_t count = ready->items();
     // (a HALT that comes meanwhile is for the interrupted program too)
     activity->beginUninits();
-    for (size_t i = 1; i <= count; i++)
+    ProtectedObject target;
+    while (nextUninitObject(target))
     {
-        UninitDispatcher dispatcher(ready->get(i));
+        UninitDispatcher dispatcher(target);
         activity->run(dispatcher);
+        completedUninits++;
+
+        // always at least one, then until the time is up (unless another activity
+        // has asked meanwhile for all of them)
+        if (!runAllUninits && SysThread::getMillisecondTicks() - started >= UninitTimeSlice)
+        {
+            break;
+        }
     }
     activity->endUninits();
 
     // turn off the interlock
-    processingUninits = false; ;
+    processingUninits = false;
     verboseMessage("Done processing pending uninit methods\n");
+}
+
+
+/**
+ * Get the next object whose uninit method is to be run.
+ *
+ * The uninit methods must not run while we are iterating the uninit table: an
+ * uninit method may give up the kernel lock (a native method always does, Rexx
+ * code does when it yields), and another thread may then add objects to the
+ * table, which can expand it and replace its contents under the iterator.  So we
+ * move all the objects that are ready to a queue, and only look at the table
+ * again when the queue is empty.
+ *
+ * @param target Returns (and protects) the object.
+ *
+ * @return true if there is one, false if none is waiting.
+ */
+bool MemoryObject::nextUninitObject(ProtectedObject &target)
+{
+    if (uninitQueue == OREF_NULL)
+    {
+        if (pendingUninits == 0)
+        {
+            return false;
+        }
+
+        Protected<ArrayClass> ready = new_array(pendingUninits);
+
+        // scan the uninit table looking for objects that are elegable for collection.
+        for (HashContents::TableIterator iterator = uninitTable->iterator(); iterator.isAvailable();)
+        {
+            RexxInternalObject *uninitObject = iterator.value();
+
+            // was this object already marked for running the uninit?
+            if (uninitObject != OREF_NULL && uninitObject->isReadyForUninit())
+            {
+                // add it to the ready array BEFORE removing it from the table: the
+                // append may expand the array and trigger a garbage collection, and
+                // an object that is in neither place would be swept.
+                ready->append(uninitObject);
+                // now remove this item and advance the iterator.
+                iterator.removeAndAdvance();
+            }
+            // not processing that item, so just step the iterator
+            else
+            {
+                iterator.next();
+            }
+        }
+
+        // nothing there: an object may be removed from the table after it was counted.
+        // (Otherwise, do not touch the count: a garbage collection in the append above
+        // may have counted objects in the part of the table that we had already seen.)
+        if (ready->items() == 0)
+        {
+            pendingUninits = 0;
+            return false;
+        }
+        uninitQueue = ready;
+        uninitQueueNext = 1;
+    }
+
+    // take it out of the queue, so that it can be reclaimed once its method has run
+    target = uninitQueue->remove(uninitQueueNext++);
+    pendingUninits--;
+    if (uninitQueue->items() == 0)
+    {
+        uninitQueue = OREF_NULL;
+    }
+    return true;
+}
+
+
+/**
+ * Another activity is running uninit methods: wait for it, if it makes sense.
+ *
+ * If many objects are waiting, an activity that only comes by lets the other one
+ * have the kernel lock for a while: if all of them went on making objects, these
+ * would pile up without limit.
+ *
+ * @param all    This activity wants all the uninit methods to be run.  The other
+ *               one is told not to stop before, and we wait as long as it gets on.
+ *
+ * @return true if this activity has to run uninit methods now.
+ */
+bool MemoryObject::waitForUninits(bool all)
+{
+    Activity *activity = ActivityManager::currentActivity;
+
+    if (all)
+    {
+        runAllUninits = true;
+    }
+    // Do not wait:
+    // - if there are only a few;
+    // - if the last wait saw no uninit method end, and none has ended since.  The
+    //   one that is running may be a long one, or need something that this activity
+    //   holds (a guarded object, for instance);
+    // - if this activity is leaving: an inactive one must not give up the kernel lock.
+    else if (pendingUninits <= UninitBacklogLimit || stalledUninits == completedUninits || activity->isInactive())
+    {
+        return false;
+    }
+
+    do
+    {
+        size_t completed = completedUninits;
+        uint64_t started = SysThread::getMillisecondTicks();
+        do
+        {
+            activity->releaseAccess();
+            SysThread::sleep(1);
+            activity->requestAccess();
+        } while (processingUninits && (all || pendingUninits > UninitBacklogLimit) &&
+                 SysThread::getMillisecondTicks() - started < UninitTimeSlice);
+
+        if (processingUninits && completedUninits == completed)
+        {
+            stalledUninits = completed;
+            return false;
+        }
+    } while (all && processingUninits);
+
+    // the other one has finished; there may be new ones
+    return all;
 }
 
 
@@ -450,6 +586,7 @@ void MemoryObject::markObjects()
     // make the uninit table and the pending uninits queue to keep those
     // objects from getting reclaimed.
     markObjectsMain(uninitTable);
+    markObjectsMain(uninitQueue);
 
     // if we had to expand the live stack previously, we allocated a temporary
     // one from malloc() storage rather than the object heap.  We will hold on

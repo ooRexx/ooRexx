@@ -216,6 +216,7 @@ class Activity : public RexxInternalObject
     // are swallowed. A HALT that comes meanwhile ends the UNINIT method, but it is
     // meant for the program: it is requested again for the code that was interrupted.
     inline void beginUninits() { inUninits = true; haltInUninits = false; haltInUninitsDescription = OREF_NULL; }
+    inline bool isRunningUninits() { return inUninits; }
     inline void endUninits()
     {
         inUninits = false;
